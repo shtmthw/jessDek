@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
-import { aes256gcm } from './pqc';
+import { aes256gcm, kem } from './pqc';
 import acvpInputs from './vectors/acvp/ML-KEM-encapDecap-FIPS203/prompt.json';
 import acvpOutputs from './vectors/acvp/ML-KEM-encapDecap-FIPS203/expectedResults.json';
 import wycheproofFile from './vectors/wycheproof/aes_gcm_test.json';
+import cfrgFile from './vectors/cfrg/mlkem1024_p384.json';
 
 /**
  * Known-answer tests: third-party vectors (see vectors/README.md) against the primitives the suite
@@ -128,6 +129,54 @@ describe('NIST ACVP ML-KEM-1024 vectors (ml_kem1024; the hybrid KEM builds on it
     for (const { input, output } of all) {
       const secret = ml_kem1024.decapsulate(hex(input.c), hex(input.dk));
       expect(bytesToHex(secret), `tcId ${input.tcId}`).toBe(output.k.toLowerCase());
+    }
+  });
+});
+
+// ---- ML-KEM-1024 + P-384, the suite's own KEM: CFRG concrete hybrid KEMs ---------------------
+
+interface HybridVector {
+  seed: string;
+  randomness: string;
+  encapsulation_key: string;
+  decapsulation_key: string;
+  ciphertext: string;
+  shared_secret: string;
+}
+const hybrid = (cfrgFile as unknown as { vectors: HybridVector[] }).vectors;
+
+describe("CFRG MLKEM1024-P384 vectors (the suite's `kem`, combiner included)", () => {
+  it('has all ten vectors, the sizes the handshake uses', () => {
+    expect(hybrid).toHaveLength(10);
+    for (const t of hybrid) {
+      expect(t.encapsulation_key.length / 2).toBe(kem.lengths.publicKey);
+      expect(t.ciphertext.length / 2).toBe(kem.lengths.cipherText);
+    }
+  });
+
+  it('makes the expected key pair from each seed', () => {
+    for (const [i, t] of hybrid.entries()) {
+      const { publicKey, secretKey } = kem.keygen(hexToBytes(t.seed));
+      expect(bytesToHex(publicKey), `vector ${i}`).toBe(t.encapsulation_key);
+      expect(bytesToHex(secretKey), `vector ${i}`).toBe(t.decapsulation_key);
+    }
+  });
+
+  it('encapsulates to the expected ciphertext and shared secret', () => {
+    for (const [i, t] of hybrid.entries()) {
+      const { cipherText, sharedSecret } = kem.encapsulate(
+        hexToBytes(t.encapsulation_key),
+        hexToBytes(t.randomness),
+      );
+      expect(bytesToHex(cipherText), `vector ${i}`).toBe(t.ciphertext);
+      expect(bytesToHex(sharedSecret), `vector ${i}`).toBe(t.shared_secret);
+    }
+  });
+
+  it('decapsulates to the expected shared secret', () => {
+    for (const [i, t] of hybrid.entries()) {
+      const secret = kem.decapsulate(hexToBytes(t.ciphertext), hexToBytes(t.decapsulation_key));
+      expect(bytesToHex(secret), `vector ${i}`).toBe(t.shared_secret);
     }
   });
 });

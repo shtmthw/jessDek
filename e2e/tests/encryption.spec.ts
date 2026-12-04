@@ -99,9 +99,9 @@ test('the relay only ever sees the handshake and ciphertext', async ({ browser }
   // ML-KEM-1024 + P-384 public key or ciphertext. Relay framing adds 1 byte; the tag and the
   // version (2) add 2 more.
   expect(b.relayOut[0]!.length).toBe(1 + 2 + 1665);
-  expect([...b.relayOut[0]!.subarray(0, 3)]).toEqual([1, 0x01, 2]);
+  expect([...b.relayOut[0]!.subarray(0, 3)]).toEqual([1, 0x01, 3]);
   expect(a.relayOut[0]!.length).toBe(1 + 2 + 1665);
-  expect([...a.relayOut[0]!.subarray(0, 3)]).toEqual([1, 0x02, 2]);
+  expect([...a.relayOut[0]!.subarray(0, 3)]).toEqual([1, 0x02, 3]);
   const wire = [...a.relayOut, ...b.relayOut];
   expect(wire.length).toBeGreaterThan(3);
   for (const frame of wire) {

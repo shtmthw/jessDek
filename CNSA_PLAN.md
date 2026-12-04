@@ -1,7 +1,7 @@
 # CNSA_PLAN.md: CNSA 2.0 cryptography and device keys
 
-> **Status (2026-12-04):** phase A is done and committed (16ac3cb). **Phase B is done**: built and
-> tested, not yet committed. Phases C1 and C2 are planned below. [CRYPTO.md](CRYPTO.md) describes
+> **Status (2026-12-04):** phases A (16ac3cb), B (4e37cb1), the review fixes of §3a (3fcde0a) and
+> the hardening of §3b are done and committed. Phases C1 and C2 are planned below. [CRYPTO.md](CRYPTO.md) describes
 > the result and the rules every job follows. Paths are relative to the repo root.
 
 ## 0. In one minute
@@ -46,7 +46,7 @@ approve every contact.
   `@noble/post-quantum`), `kdf` (HKDF-SHA-384), `aes256gcm` (WebCrypto, JS fallback on plain HTTP).
   Tested in `pqc.test.ts`, including HKDF against WebCrypto's own HKDF-SHA-384.
 - `apps/web/src/features/media/secure.ts` uses it. Handshake frames are now
-  `tag ‖ version ‖ body` (1665-byte public key and ciphertext), version 1 (version 2 after §3a).
+  `tag ‖ version ‖ body` (1665-byte public key and ciphertext), version 1 (2 after §3a, 3 after §3b).
 - Cost: the lazy `secure` chunk is 21.5 KB gzipped (was 18.5 KB with X-Wing). A handshake is about
   15 ms of CPU. SHA-384 already sits in the main bundle (+2.4 KB gzipped) because phase B needs it
   there.
@@ -158,6 +158,17 @@ From a review of phases A and B, applied in one change:
   insecure: the page's code arrives unauthenticated there, so encryption only stops passive
   recording.
 
+## 3b. Hardening after the review of §3a (Opus) — done 2026-12-04
+
+- **A zero byte ends the key-derivation label.** `info` = `jessdek/v1/<context>` ‖ 0x00 ‖ `extra`.
+  The two labels were only kept apart by happening to differ early ("media" and "message"); with the
+  separator, no label and `extra` can run together into another label's input, whatever contexts
+  come later. Handshake version 2 → 3, exported as `HANDSHAKE_VERSION`.
+- **Known-answer vectors for the suite's own KEM.** The 10 MLKEM1024-P384 vectors from the CFRG
+  concrete hybrid KEMs draft (`vectors/cfrg/mlkem1024_p384.json`) check key generation,
+  encapsulation and decapsulation of `kem` itself, so the step that combines ML-KEM's and P-384's
+  secrets is checked too, not only ML-KEM. All 10 matched on the first run.
+
 ## 4. Phase C1: device keys, protocol and data (crypto: Opus)
 
 **Suite.** `pqc.ts` gains `sign` (ML-DSA-87, FIPS 204, from `@noble/post-quantum/ml-dsa.js`) and
@@ -199,8 +210,8 @@ keygen 2 ms, sign 6 ms, verify 2 ms. The public key is 2592 bytes and a signatur
 - The store exposes a small API for C2: list per person, `approve`, `reject`, `fingerprint`,
   `pendingFor(userId)`, and change events.
 
-**Handshake version 3** (`secure.ts`; version 2 is §3a's key binding).
-- HELLO = `tag ‖ 3 ‖ KEM public key ‖ signature`. ACCEPT = `tag ‖ 3 ‖ KEM ciphertext ‖ signature`.
+**Handshake version 4** (`secure.ts`; 2 is §3a's key binding, 3 is §3b's separator).
+- HELLO = `tag ‖ 4 ‖ KEM public key ‖ signature`. ACCEPT = `tag ‖ 4 ‖ KEM ciphertext ‖ signature`.
 - The requester signs `"jessDek media hello v2" ‖ requestId ‖ requester user and device ‖ holder
   user and device ‖ KEM public key`.
 - The holder signs the hash of that data plus the KEM ciphertext.
@@ -231,7 +242,7 @@ keygen 2 ms, sign 6 ms, verify 2 ms. The public key is 2592 bytes and a signatur
 ## 6. Order
 
 1. ~~Commit phase A (with the earlier post-quantum work).~~ Done (16ac3cb).
-2. ~~B on Sonnet.~~ Done; commit it before starting C1.
+2. ~~B on Sonnet.~~ Done (4e37cb1), then the review fixes (3fcde0a) and hardening (§3b).
 3. C1 on Opus.
 4. C2 on Sonnet.
 

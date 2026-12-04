@@ -21,10 +21,10 @@ describe('the CNSA 1.0 + 2.0 hybrid suite', () => {
     const secret = new Uint8Array(32).map((_, i) => i * 7);
     const extra = utf8('a handshake transcript');
 
-    it('is standard HKDF-SHA-384 with the info `jessdek/v1/<context>` ‖ extra', async () => {
+    it('is standard HKDF-SHA-384 with the info `jessdek/v1/<context>` ‖ 0x00 ‖ extra', async () => {
       const base = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveBits']);
       for (const context of ['media', 'message'] as const) {
-        const info = join(utf8(`jessdek/v1/${context}`), extra);
+        const info = join(utf8(`jessdek/v1/${context}`), new Uint8Array([0]), extra);
         const expected = await crypto.subtle.deriveBits(
           { name: 'HKDF', hash: 'SHA-384', salt: new Uint8Array(0), info },
           base,

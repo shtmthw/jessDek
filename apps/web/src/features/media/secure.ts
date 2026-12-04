@@ -15,9 +15,10 @@ import { HANDSHAKE_TIMEOUT_MS } from './limits';
  *   holder → requester   ACCEPT  0x02 ‖ version ‖ KEM ciphertext (1665 bytes)
  * The KEM is ML-KEM-1024 + P-384: an attacker has to break both. Both ends turn the shared secret
  * into one AES-256-GCM key with HKDF-SHA-384, and the key also depends on the whole handshake: its
- * HKDF info is `jessdek/v1/media` ‖ SHA-384(HELLO frame ‖ ACCEPT frame), the frames in full, tag and
- * version included. A key only works for the exact exchange that produced it, so a handshake
- * altered in transit (or one whose version or tag was rewritten) ends in two different keys.
+ * HKDF info is `jessdek/v1/media` ‖ 0x00 ‖ SHA-384(HELLO frame ‖ ACCEPT frame), the frames in
+ * full, tag and version included. A key only works for the exact exchange that produced it, so a
+ * handshake altered in transit (or one whose version or tag was rewritten) ends in two different
+ * keys.
  *
  * After that every frame is AES-256-GCM(type(1) ‖ payload). Nonces are implicit: a direction byte,
  * three zero bytes, then a 64-bit frame counter. Both pipes are ordered and reliable, so a dropped,
@@ -33,8 +34,9 @@ const ACCEPT = 0x02;
 /**
  * Bumped whenever the handshake or the suite changes; a mismatch fails the handshake.
  * 1: the key came from the shared secret alone. 2: it also depends on the whole handshake.
+ * 3: a zero byte ends the key-derivation label (`kdf` in @/lib/pqc).
  */
-const VERSION = 2;
+export const HANDSHAKE_VERSION = 3;
 const TEXT = 0;
 const BINARY = 1;
 const FROM_REQUESTER = 0x01;
@@ -80,7 +82,7 @@ const ownBuffer = (bytes: Uint8Array): ArrayBuffer =>
 function tagged(tag: number, body: Uint8Array): Uint8Array {
   const frame = new Uint8Array(2 + body.length);
   frame[0] = tag;
-  frame[1] = VERSION;
+  frame[1] = HANDSHAKE_VERSION;
   frame.set(body, 2);
   return frame;
 }
@@ -89,7 +91,7 @@ function untag(frame: Frame, tag: number, length: number): Uint8Array {
   if (typeof frame === 'string' || frame.byteLength !== 2 + length)
     throw new HandshakeError('PROTOCOL');
   const bytes = new Uint8Array(frame);
-  if (bytes[0] !== tag || bytes[1] !== VERSION) throw new HandshakeError('PROTOCOL');
+  if (bytes[0] !== tag || bytes[1] !== HANDSHAKE_VERSION) throw new HandshakeError('PROTOCOL');
   return bytes.subarray(2);
 }
 

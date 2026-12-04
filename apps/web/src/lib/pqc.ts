@@ -32,12 +32,16 @@ export const kem = ml_kem1024_p384;
 /** What a derived key is for. Each job has its own, so one job's key can never be another's. */
 export type KdfContext = 'media' | 'message';
 
+/** Ends the label in a key derivation's `info`. Labels are ASCII, so they never contain it. */
+const SEPARATOR = new Uint8Array([0]);
+
 /**
  * Key derivation: HKDF (RFC 5869) with SHA-384, separated by job. The HKDF `info` is the label
- * `jessdek/v1/<context>` followed by `extra`, so the same secret gives unrelated keys for media and
- * for messages. Photo and video transfers use `'media'`; chat-message encryption must use
- * `'message'` (CRYPTO.md §3). No context is a prefix of another, which keeps label and `extra`
- * from running together.
+ * `jessdek/v1/<context>`, a zero byte, then `extra`, so the same secret gives unrelated keys for
+ * media and for messages. Photo and video transfers use `'media'`; chat-message encryption must use
+ * `'message'` (CRYPTO.md §3). Labels never contain a zero byte, so the first one marks where the
+ * label ends: no label and `extra` can run together into another label's input, whatever contexts
+ * are added later.
  *
  * `extra` ties the key to its session. Pass the hash of the whole handshake (`transcriptHash`), so
  * a key only works for the exact exchange that produced it.
@@ -52,7 +56,7 @@ export const kdf = (
     sha384,
     secret,
     undefined,
-    concatBytes(new TextEncoder().encode(`jessdek/v1/${context}`), extra),
+    concatBytes(new TextEncoder().encode(`jessdek/v1/${context}`), SEPARATOR, extra),
     length,
   );
 

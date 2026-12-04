@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { kem } from '@/lib/pqc';
 import { HANDSHAKE_TIMEOUT_MS } from './limits';
-import { HandshakeError, SEAL_OVERHEAD, secureChannel, sessionKey } from './secure';
+import {
+  HANDSHAKE_VERSION,
+  HandshakeError,
+  SEAL_OVERHEAD,
+  secureChannel,
+  sessionKey,
+} from './secure';
 import { pair } from './testChannels';
 
 type Frame = string | ArrayBuffer;
@@ -87,9 +93,9 @@ describe('post-quantum channel', () => {
   it('opens with an ML-KEM-1024 + P-384 handshake, then the pipe only carries ciphertext', async () => {
     const { raw, holder, requester } = await sealedPair();
     // HELLO: tag, version, KEM public key. ACCEPT: tag, version, KEM ciphertext.
-    expect(head(raw.requester.sent[0]!)).toEqual([0x01, 2]);
+    expect(head(raw.requester.sent[0]!)).toEqual([0x01, 3]);
     expect((raw.requester.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665);
-    expect(head(raw.holder.sent[0]!)).toEqual([0x02, 2]);
+    expect(head(raw.holder.sent[0]!)).toEqual([0x02, 3]);
     expect((raw.holder.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665);
 
     const atHolder = received(holder);
@@ -239,7 +245,7 @@ describe('post-quantum channel', () => {
     const frame = (tag: number, body: Uint8Array) => {
       const bytes = new Uint8Array(2 + body.length);
       bytes[0] = tag;
-      bytes[1] = 2; // the handshake version
+      bytes[1] = HANDSHAKE_VERSION;
       bytes.set(body, 2);
       return bytes;
     };
@@ -257,7 +263,7 @@ describe('post-quantum channel', () => {
       const accepted = secureChannel(ok.holder, 'holder');
       ok.requester.send(frame(0x01, publicKey).buffer);
       await accepted;
-      expect(head(ok.holder.sent[0]!)).toEqual([0x02, 2]);
+      expect(head(ok.holder.sent[0]!)).toEqual([0x02, 3]);
 
       for (const [label, corrupt] of attacks) {
         const bad = publicKey.slice();

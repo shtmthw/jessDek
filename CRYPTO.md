@@ -11,7 +11,7 @@
 | Job | Algorithm | In `pqc.ts` |
 | --- | --- | --- |
 | Key exchange | **ML-KEM-1024** (FIPS 203, CNSA 2.0) **+ ECDH P-384** (CNSA 1.0), as the CFRG's MLKEM1024-P384 hybrid; breaking it takes breaking both | `kem` |
-| Key derivation | **HKDF-SHA-384** (RFC 5869), separated by job: `kdf(context, secret, extra)` with the info `jessdek/v1/<context>` ‖ `extra`, where the context is `'media'` or `'message'` | `kdf`, `transcriptHash` |
+| Key derivation | **HKDF-SHA-384** (RFC 5869), separated by job: `kdf(context, secret, extra)` with the info `jessdek/v1/<context>` ‖ 0x00 ‖ `extra`, where the context is `'media'` or `'message'` | `kdf`, `transcriptHash` |
 | Encryption | **AES-256-GCM** (WebCrypto; the same cipher in JavaScript on plain-HTTP pages) | `aes256gcm` |
 | Hashing | **SHA-384** (file hashes; `digest.ts` below) | `fileHash`, re-exported from `lib/digest.ts` |
 | Signatures | **ML-DSA-87** (FIPS 204; planned: [CNSA_PLAN.md](CNSA_PLAN.md) phase C) | — |
@@ -37,7 +37,9 @@ reason.
 
 **Known-answer tests** run the primitives against third-party vectors (`apps/web/src/lib/vectors/`,
 with their sources in its README): Wycheproof's AES-GCM vectors against both `aes256gcm` backends,
-and NIST ACVP's ML-KEM-1024 encapsulation and decapsulation vectors against `ml_kem1024`.
+NIST ACVP's ML-KEM-1024 encapsulation and decapsulation vectors against `ml_kem1024`, and the CFRG
+concrete hybrid KEMs draft's MLKEM1024-P384 vectors against the suite's own `kem` (so the step that
+combines the two secrets is checked too).
 
 The ML-KEM code (`@noble/post-quantum`) hasn't had an independent audit yet. The P-384 half comes
 from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today's protection.
