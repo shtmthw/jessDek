@@ -41,6 +41,15 @@ NIST ACVP's ML-KEM-1024 encapsulation and decapsulation vectors against `ml_kem1
 concrete hybrid KEMs draft's MLKEM1024-P384 vectors against the suite's own `kem` (so the step that
 combines the two secrets is checked too).
 
+**Attack tests** play an attacker against each job, and every attack must fail:
+`apps/web/src/lib/pqc.attacks.test.ts` (the primitives, including a quantum computer breaking either
+half of the key exchange), `apps/web/src/features/media/attacks.test.ts` (eavesdroppers, an active
+pipe, handshake downgrades, a malicious holder) and `apps/server/test/attacks.test.ts` (session
+tokens and passwords). One test there is marked KNOWN GAP: a man-in-the-middle by an active relay
+still succeeds until device keys (phase C1), and must be inverted then. `scripts/crypto-canaries.py`
+breaks the crypto on purpose, one way at a time, and fails unless an attack test catches each break.
+Run it after any change to the suite.
+
 The ML-KEM code (`@noble/post-quantum`) hasn't had an independent audit yet. The P-384 half comes
 from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today's protection.
 
