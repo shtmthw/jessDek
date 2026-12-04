@@ -28,7 +28,7 @@ import type { MediaItem } from '@/lib/messages';
 import { spring } from '@/lib/motion';
 import { formatClock, formatDayLabel } from '@/lib/time';
 import { Linkify } from '../Linkify';
-import { imageSha, toRef } from './items';
+import { imageDigest, toRef } from './items';
 import { blurDataUrl, useMediaUrl } from './MediaTile';
 import { ProgressRing } from './ProgressRing';
 
@@ -125,14 +125,14 @@ function useViewport() {
 
 /** Whether the file itself is on this device, and its URL. */
 function useItemFile(item: MediaItem, conversationId: string) {
-  const download = useDownload(item.sha256);
+  const download = useDownload(item.digest);
   store.useStoreVersion();
   const ready =
     Boolean(item.local && !item.local.preparing) ||
-    Boolean(item.sha256 && store.has(item.sha256, conversationId)) ||
+    Boolean(item.digest && store.has(item.digest, conversationId)) ||
     download?.status === 'ready';
   const src = useMediaUrl(
-    item.sha256,
+    item.digest,
     item.kind === 'IMAGE' ? item.local?.previewUrl : undefined,
     ready,
   );
@@ -166,18 +166,18 @@ function Slide({
   const { item } = entry;
   const isVideo = item.kind === 'VIDEO';
   const { ready, src, download } = useItemFile(item, conversationId);
-  const poster = useMediaUrl(imageSha(item), item.local?.previewUrl, isVideo);
+  const poster = useMediaUrl(imageDigest(item), item.local?.previewUrl, isVideo);
   const blur = blurDataUrl(item.thumbhash);
   const first = firstName(entry.senderName);
 
   // Chrome plays H.264 MOV files when they're labelled MP4.
   const [videoUrl, setVideoUrl] = useState<string | undefined>();
   useEffect(() => {
-    if (!isVideo || !ready || !src || !item.sha256) return setVideoUrl(undefined);
+    if (!isVideo || !ready || !src || !item.digest) return setVideoUrl(undefined);
     if (item.mimeType !== 'video/quicktime') return setVideoUrl(src);
     let url: string | undefined;
     let live = true;
-    void store.get(item.sha256).then((blob) => {
+    void store.get(item.digest).then((blob) => {
       if (!blob || !live) return;
       url = URL.createObjectURL(new Blob([blob], { type: 'video/mp4' }));
       setVideoUrl(url);
@@ -186,7 +186,7 @@ function Slide({
       live = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [isVideo, ready, src, item.sha256, item.mimeType]);
+  }, [isVideo, ready, src, item.digest, item.mimeType]);
 
   const waiting = download?.status === 'unavailable';
   const failed = download?.status === 'failed';
@@ -409,7 +409,7 @@ export default function MediaViewer({
       const nref = n ? toRef(n.item) : null;
       if (!nref || n!.item.local) continue;
       if (n!.item.kind === 'IMAGE') ensure(nref, 'FILE', conversationId, PRIORITY.prefetch);
-      else if (n!.item.posterSha256) ensure(nref, 'POSTER', conversationId, PRIORITY.prefetch);
+      else if (n!.item.posterDigest) ensure(nref, 'POSTER', conversationId, PRIORITY.prefetch);
     }
   }, [item, index, entries, conversationId]);
 
@@ -807,7 +807,7 @@ export default function MediaViewer({
     }
   }, [safeName, item.mimeType]);
   async function share() {
-    const blob = item.sha256 ? await store.get(item.sha256) : undefined;
+    const blob = item.digest ? await store.get(item.digest) : undefined;
     if (!blob) return;
     try {
       await navigator.share({ files: [new File([blob], safeName, { type: item.mimeType })] });

@@ -14,8 +14,8 @@ export interface MediaItem {
   size: number;
   thumbhash?: string | null;
   attachmentId?: string;
-  sha256?: string;
-  posterSha256?: string | null;
+  digest?: string;
+  posterDigest?: string | null;
   posterSize?: number | null;
   posterMime?: string | null;
   /** Your own pending send: shown from the file on this device. */

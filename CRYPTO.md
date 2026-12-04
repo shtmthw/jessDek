@@ -12,13 +12,18 @@
 | Key exchange | **ML-KEM-1024 + ECDH P-384**, as the CFRG's MLKEM1024-P384 hybrid (FIPS 203 + an NSA-approved curve; breaking it takes breaking both) | `kem` |
 | Key derivation | **HKDF-SHA-384** (RFC 5869) | `kdf` |
 | Encryption | **AES-256-GCM** (WebCrypto; the same cipher in JavaScript on plain-HTTP pages) | `aes256gcm` |
-| Hashing | **SHA-384** (planned: [CNSA_PLAN.md](CNSA_PLAN.md) phase B) | — |
+| Hashing | **SHA-384** (file hashes; `digest.ts` below) | `fileHash`, re-exported from `lib/digest.ts` |
 | Signatures | **ML-DSA-87** (FIPS 204; planned: [CNSA_PLAN.md](CNSA_PLAN.md) phase C) | — |
 
 Why these: quantum computers break today's public-key cryptography (RSA, elliptic curves) outright,
 so key exchange and signatures need the new lattice algorithms. They only halve the strength of
 symmetric cryptography (Grover's algorithm), so AES and SHA need 256- and 384-bit sizes. CNSA 2.0
 asks for the strongest parameter sets of each: ML-KEM-1024, ML-DSA-87, AES-256, SHA-384.
+
+`fileHash` lives in `apps/web/src/lib/digest.ts`, not in `pqc.ts` itself, and `pqc.ts` re-exports it. The
+reason is bundle size: hashing runs in the first page's worker and composer, while `pqc.ts` pulls in
+ML-KEM and loads with the first transfer. Code that runs early imports `digest.ts`; the import
+never points back from `digest.ts` to `pqc.ts`.
 
 The ML-KEM code (`@noble/post-quantum`) hasn't had an independent audit yet. The P-384 half comes
 from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today's protection.
@@ -28,7 +33,7 @@ from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today
 | Job | What it uses | Post-quantum | CNSA 2.0 |
 | --- | --- | --- | --- |
 | Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, every frame sealed (`apps/web/src/features/media/secure.ts`) | Yes | Yes. The handshake isn't authenticated until phase C |
-| File hashes (integrity of photos and videos) | SHA-256 | Yes (128-bit even against quantum search) | After phase B, for new files. Files sent before keep SHA-256: the server never had them, so they can't be re-hashed |
+| File hashes (integrity of photos and videos) | **SHA-384** for every new file (`apps/web/src/lib/digest.ts`). Files sent before keep their SHA-256 hash: the server never had the bytes, so it can't re-hash them. A digest is lowercase hex, and its length says which algorithm made it: 96 characters is SHA-384, 64 is SHA-256 (`digestAlgorithm`). The server accepts only 96 on a new upload, and receivers check each file with its own algorithm | Yes (SHA-256 keeps 128-bit security even against quantum search) | Yes for new files. Files sent before still use SHA-256 |
 | Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
 | Passwords | argon2id | Yes | Not covered by CNSA 2.0. Its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays |
 | Random ids and secrets | The browser's and Node's secure random generators | Yes | — |

@@ -1,4 +1,5 @@
 import * as ops from './ops';
+import type { DigestAlgorithm } from '@/lib/digest';
 import type { ProcessedImage, SinkResult } from './ops';
 
 /**
@@ -65,13 +66,16 @@ export function processImage(file: Blob, opts: { hd: boolean }): Promise<Process
   return ops.processImage(file, opts);
 }
 
-/** The receiving side of a download, living in the worker. Keyed by the file's hash. */
+/** The receiving side of a download, living in the worker. Keyed by the file's digest. */
 export const sink = {
-  /** The chunk is transferred (zero-copy): don't touch it afterwards. */
-  write(key: string, chunk: ArrayBuffer): void {
-    const p = call<number>('sinkWrite', [key, chunk], [chunk]);
+  /**
+   * The chunk is transferred (zero-copy): don't touch it afterwards. `algorithm` is the one the
+   * file's expected digest belongs to (`digestAlgorithm`); the sink starts hashing with it.
+   */
+  write(key: string, chunk: ArrayBuffer, algorithm: DigestAlgorithm): void {
+    const p = call<number>('sinkWrite', [key, chunk, algorithm], [chunk]);
     if (p) p.catch(() => undefined);
-    else ops.sinkWrite(key, chunk);
+    else ops.sinkWrite(key, chunk, algorithm);
   },
   finish(key: string, mime: string): Promise<SinkResult> {
     return (

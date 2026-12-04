@@ -6,7 +6,7 @@ import { uuidv4 } from './peerId';
 import { IMAGE_INPUT_MAX_BYTES, MAX_DIMENSION, POSTER, VIDEO_METADATA_TIMEOUT_MS } from './limits';
 import * as work from './worker';
 
-/** Getting a picked file ready to send: checks, re-encoding, poster frames, ThumbHash, SHA-256. */
+/** Getting a picked file ready to send: checks, re-encoding, poster frames, ThumbHash, SHA-384. */
 
 export type Limits = Pick<MediaConfig, 'maxAttachments' | 'maxImageBytes' | 'maxVideoBytes'>;
 
@@ -122,7 +122,7 @@ interface PreparedBase {
   size: number;
   width: number;
   height: number;
-  sha256: string;
+  digest: string;
   thumbhash: string | null;
   previewUrl: string;
 }
@@ -132,7 +132,7 @@ export interface PreparedImage extends PreparedBase {
 export interface PreparedVideo extends PreparedBase {
   kind: 'VIDEO';
   durationMs: number;
-  poster: { blob: Blob; mime: string; size: number; sha256: string };
+  poster: { blob: Blob; mime: string; size: number; digest: string };
 }
 export type PreparedAttachment = PreparedImage | PreparedVideo;
 
@@ -181,7 +181,7 @@ async function prepareImage(
   if (out.blob.size > cfg.maxImageBytes)
     throw new PrepareError(messages.tooBigPhoto(file.name, cfg.maxImageBytes));
   await assertSignature(out.blob, out.mime, file.name);
-  const sha256 = await work.hash(out.blob);
+  const digest = await work.hash(out.blob);
   return {
     kind: 'IMAGE',
     file: out.blob,
@@ -190,7 +190,7 @@ async function prepareImage(
     size: out.blob.size,
     width: out.width,
     height: out.height,
-    sha256,
+    digest,
     thumbhash: out.thumbhash,
     previewUrl,
   };
@@ -271,7 +271,7 @@ async function prepareVideo(file: File, mime: string): Promise<PreparedVideo> {
     } catch {
       throw new PrepareError(messages.videoUnreadable(file.name));
     }
-    const [sha256, posterSha256] = await Promise.all([work.hash(file), work.hash(poster)]);
+    const [digest, posterDigest] = await Promise.all([work.hash(file), work.hash(poster)]);
     return {
       kind: 'VIDEO',
       file,
@@ -281,10 +281,10 @@ async function prepareVideo(file: File, mime: string): Promise<PreparedVideo> {
       width: w,
       height: h,
       durationMs: Math.round(duration * 1000),
-      sha256,
+      digest,
       thumbhash: thumb.hash,
       previewUrl: URL.createObjectURL(poster),
-      poster: { blob: poster, mime: poster.type, size: poster.size, sha256: posterSha256 },
+      poster: { blob: poster, mime: poster.type, size: poster.size, digest: posterDigest },
     };
   } finally {
     video.removeAttribute('src');
@@ -302,16 +302,16 @@ export function toInput(a: PreparedAttachment): AttachmentInput {
     size: a.size,
     width: a.width,
     height: a.height,
-    sha256: a.sha256,
+    digest: a.digest,
     thumbhash: a.thumbhash,
   };
   return a.kind === 'VIDEO'
     ? {
         ...base,
         durationMs: a.durationMs,
-        posterSha256: a.poster.sha256,
+        posterDigest: a.poster.digest,
         posterSize: a.poster.size,
         posterMime: a.poster.mime,
       }
-    : { ...base, durationMs: null, posterSha256: null, posterSize: null, posterMime: null };
+    : { ...base, durationMs: null, posterDigest: null, posterSize: null, posterMime: null };
 }

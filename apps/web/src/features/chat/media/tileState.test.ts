@@ -10,9 +10,14 @@ const photo: MediaItem = {
   mimeType: 'image/webp',
   name: 'p',
   size: 5,
-  sha256: 'p-sha',
+  digest: 'p-digest',
 };
-const video: MediaItem = { ...photo, kind: 'VIDEO', sha256: 'v-sha', posterSha256: 'poster-sha' };
+const video: MediaItem = {
+  ...photo,
+  kind: 'VIDEO',
+  digest: 'v-digest',
+  posterDigest: 'poster-digest',
+};
 const dl = (status: Download['status'], progress = 0): Download => ({
   key: 'k',
   attachmentId: 'a',
@@ -42,7 +47,7 @@ describe('deriveView: photos', () => {
     expect(deriveView(photo, { image: dl('failed') }, none).phase).toBe('failed');
   });
   it('is ready when the file is already on this device or is your own send', () => {
-    expect(deriveView(photo, {}, (s) => s === 'p-sha').phase).toBe('ready');
+    expect(deriveView(photo, {}, (s) => s === 'p-digest').phase).toBe('ready');
     expect(
       deriveView({ ...photo, local: { previewUrl: 'blob:x', preparing: false } }, {}, none).phase,
     ).toBe('ready');
@@ -63,7 +68,7 @@ describe('deriveView: videos', () => {
       phase: 'idle',
       imageReady: true,
     });
-    expect(deriveView(video, {}, (s) => s === 'poster-sha')).toMatchObject({
+    expect(deriveView(video, {}, (s) => s === 'poster-digest')).toMatchObject({
       phase: 'idle',
       imageReady: true,
     });

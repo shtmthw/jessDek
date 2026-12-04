@@ -1,15 +1,15 @@
 # CNSA_PLAN.md: CNSA 2.0 cryptography and device keys
 
-> **Status (2026-12-04):** phase A is built and tested (uncommitted). Phases B, C1 and C2 are
-> planned below. [CRYPTO.md](CRYPTO.md) describes the result and the rules every job follows. Paths
-> are relative to the repo root.
+> **Status (2026-12-04):** phase A is done and committed (16ac3cb). **Phase B is done**: built and
+> tested, not yet committed. Phases C1 and C2 are planned below. [CRYPTO.md](CRYPTO.md) describes
+> the result and the rules every job follows. Paths are relative to the repo root.
 
 ## 0. In one minute
 
 - jessDek moves to the NSA's **CNSA 2.0** algorithms, in one shared suite (`apps/web/src/lib/pqc.ts`):
   ML-KEM-1024 + P-384 key exchange, HKDF-SHA-384, AES-256-GCM, SHA-384, ML-DSA-87.
 - **A (done):** photo and video transfers use the suite.
-- **B:** new photo and video hashes become SHA-384. Old ones stay SHA-256.
+- **B (done):** new photo and video hashes become SHA-384. Old ones stay SHA-256.
 - **C:** every device gets an ML-DSA-87 key and signs its side of each transfer's handshake. A
   device someone hasn't approved gets nothing, so a server can't slip in a fake device. People can
   compare fingerprints, and manage their devices in Settings.
@@ -49,7 +49,7 @@ approve every contact.
   15 ms of CPU. SHA-384 already sits in the main bundle (+2.4 KB gzipped) because phase B needs it
   there.
 
-## 3. Phase B: SHA-384 file hashes (mechanical: Sonnet)
+## 3. Phase B: SHA-384 file hashes (mechanical: Sonnet) — done 2026-12-04
 
 Every new photo, video and poster is hashed with SHA-384. Files sent before keep their SHA-256
 hash forever: the server never had the bytes, so it can't re-hash them. Receivers check each file
@@ -105,6 +105,31 @@ nothing. Rename the field in the BroadcastChannel messages too.
 
 **B11. Docs.** In DIRCOM.md, step 2, step 8 and the "Hashing" row. In CRYPTO.md, the hashing rows.
 Leave MEDIA_PLAN.md (historical).
+
+**As built (2026-12-04).** B1–B11 as written, plus:
+- `lib/digest.ts` exports `fileHash`, `legacyFileHash`, `digestAlgorithm` and `newHasher(algorithm)`
+  (a streaming hasher). `pqc.ts` re-exports `fileHash`. Nothing in the main bundle imports `pqc.ts`.
+  Checked with a production build: the lazy `secure` chunk is byte for byte the same size as before
+  (57,467 B), the main chunk grew 0.6 KB and the media worker 5 KB (SHA-384 shares SHA-512's core).
+- The sink gets the algorithm with every chunk: `sinkWrite(key, chunk, algorithm)`; the first one
+  starts the hasher. `SinkResult.sha256` became `digest`. A digest of an unknown length fails
+  `fetchOver` as `HASH` before it asks the holder for anything. If nothing arrived, `digest` is `''`
+  (the size check fails first anyway).
+- IndexedDB: version 2, store `files` (keyPath `digest`, same `byConversation` index).
+  `upgradeDatabase()` in `store.ts` copies the old `blobs` records one at a time with a cursor,
+  then deletes `blobs`, all in the version-change transaction. On any error it aborts, so the
+  database stays at version 1 exactly as it was and the next page load tries again. BroadcastChannel
+  messages carry `digest`; ones from a tab still on the old version (`sha`) are ignored.
+  A tab left open on the old version can't open the version-2 database until it is reloaded.
+- Tests added: server refuses 64-character and uppercase digests on upload; an old row (inserted
+  with Prisma) is still listed and still requestable; `fetchOver` verifies SHA-384 and SHA-256
+  files, fails a mismatch for each, and fails an unknown length as `HASH` (`transfer.test.ts`);
+  `digest.test.ts` (against WebCrypto); `store.upgrade.test.ts` (keeps version-1 records, rolls
+  back when the copy fails, creates version 2 on a fresh browser). The upgrade was also run by hand
+  in headless Chromium: three 4 MiB files and a poster, 30 ms, and a forced failure left version 1
+  untouched.
+- `e2e/tests/media.spec.ts` reads IndexedDB directly, so it now opens the `files` store.
+- Verified: typecheck, lint, server (168) and web (273) tests, e2e `media` and `encryption` (8).
 
 **Costs:** JS SHA-384 measured 97 MiB/s against 224 MiB/s for SHA-256. It runs in the worker, so
 big videos take longer to prepare and verify but the page doesn't stutter. Tabs left open across
@@ -181,8 +206,8 @@ keygen 2 ms, sign 6 ms, verify 2 ms. The public key is 2592 bytes and a signatur
 
 ## 6. Order
 
-1. Commit phase A (with the earlier post-quantum work).
-2. B on Sonnet.
+1. ~~Commit phase A (with the earlier post-quantum work).~~ Done (16ac3cb).
+2. ~~B on Sonnet.~~ Done; commit it before starting C1.
 3. C1 on Opus.
 4. C2 on Sonnet.
 

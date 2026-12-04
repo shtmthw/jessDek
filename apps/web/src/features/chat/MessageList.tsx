@@ -320,7 +320,7 @@ const MessageRow = memo(function MessageRow({
   const [enters] = useState(fresh);
   const media = message.attachments?.length ? message.attachments : null;
   const sharing = useSharingSummary(
-    mine && media ? media.flatMap((m) => [m.sha256, m.posterSha256 ?? undefined]) : [],
+    mine && media ? media.flatMap((m) => [m.digest, m.posterDigest ?? undefined]) : [],
   );
   const wrap = useRef<HTMLDivElement>(null);
   const serverId = serverIdOf(message);

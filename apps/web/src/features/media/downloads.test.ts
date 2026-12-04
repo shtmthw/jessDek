@@ -36,8 +36,8 @@ vi.mock('./fetch', async (orig) => ({
   resetSink: vi.fn(),
 }));
 vi.mock('./store', () => ({
-  hasAsync: async (sha: string) => m.have.has(sha),
-  urlFor: async (sha: string) => `blob:${sha}`,
+  hasAsync: async (digest: string) => m.have.has(digest),
+  urlFor: async (digest: string) => `blob:${digest}`,
   put: m.put,
 }));
 vi.mock('./config', () => ({ getMediaConfig: () => m.config }));
@@ -46,14 +46,14 @@ vi.mock('./prefs', () => ({ getPref: () => m.relayOnly }));
 const downloads = await import('./downloads');
 
 let n = 0;
-const att = (sha = `sha-${++n}`) => ({
-  id: `att-${sha}`,
-  sha256: sha,
+const att = (digest = `digest-${++n}`) => ({
+  id: `att-${digest}`,
+  digest: digest,
   size: 10,
   mimeType: 'image/webp',
 });
 const channel = { close: vi.fn() };
-const status = (sha: string) => downloads.getDownload(sha)?.status;
+const status = (digest: string) => downloads.getDownload(digest)?.status;
 const until = (fn: () => boolean) => vi.waitFor(() => expect(fn()).toBe(true), { timeout: 2000 });
 
 function candidates(count: number) {
@@ -83,18 +83,18 @@ describe('downloads', () => {
     const a = att();
     candidates(0);
     downloads.ensure(a, 'FILE', 'c1');
-    await until(() => status(a.sha256) === 'unavailable');
+    await until(() => status(a.digest) === 'unavailable');
 
     candidates(1);
     m.waitForHave.mockResolvedValue(holder('alice-tab'));
     downloads.onPresence('alice');
-    await until(() => status(a.sha256) === 'ready');
-    expect(downloads.getDownload(a.sha256)).toMatchObject({
-      url: `blob:${a.sha256}`,
+    await until(() => status(a.digest) === 'ready');
+    expect(downloads.getDownload(a.digest)).toMatchObject({
+      url: `blob:${a.digest}`,
       transport: 'p2p',
     });
     expect(m.put).toHaveBeenCalledWith(
-      a.sha256,
+      a.digest,
       expect.any(Blob),
       'image/webp',
       'c1',
@@ -107,7 +107,7 @@ describe('downloads', () => {
     const a = att();
     candidates(0);
     downloads.ensure(a, 'FILE', 'c1');
-    await until(() => status(a.sha256) === 'unavailable');
+    await until(() => status(a.digest) === 'unavailable');
     downloads.setMembershipResolver(
       (conversationId, userId) => conversationId === 'c1' && userId === 'alice',
     );
@@ -130,11 +130,11 @@ describe('downloads', () => {
 
   it('uses a file another tab of this browser already has', async () => {
     const a = att();
-    m.have.add(a.sha256);
+    m.have.add(a.digest);
     downloads.ensure(a, 'FILE', 'c1');
-    await until(() => status(a.sha256) === 'ready');
+    await until(() => status(a.digest) === 'ready');
     expect(m.wsRequest).not.toHaveBeenCalled();
-    expect(downloads.getDownload(a.sha256)!.transport).toBe('local');
+    expect(downloads.getDownload(a.digest)!.transport).toBe('local');
   });
 
   it('runs at most three at a time, highest priority first', async () => {
@@ -149,18 +149,18 @@ describe('downloads', () => {
       downloads.ensure(f, 'FILE', 'c1', i === 4 ? downloads.PRIORITY.viewer : 50),
     );
     await until(() => releases.length === 3);
-    const busy = () => files.filter((f) => status(f.sha256) === 'downloading').length;
+    const busy = () => files.filter((f) => status(f.digest) === 'downloading').length;
     expect(busy()).toBe(3);
-    expect(status(files[3]!.sha256)).toBe('queued');
-    expect(status(files[4]!.sha256)).toBe('queued');
+    expect(status(files[3]!.digest)).toBe('queued');
+    expect(status(files[4]!.digest)).toBe('queued');
     // When a slot frees up, the viewer's file goes first even though it was asked for last.
     releases.shift()!();
-    await until(() => status(files[4]!.sha256) === 'downloading');
-    expect(status(files[3]!.sha256)).toBe('queued');
+    await until(() => status(files[4]!.digest) === 'downloading');
+    expect(status(files[3]!.digest)).toBe('queued');
     releases.splice(0).forEach((r) => r());
     await until(() => releases.length === 1);
     releases[0]!();
-    await until(() => files.every((f) => status(f.sha256) === 'ready'));
+    await until(() => files.every((f) => status(f.digest) === 'ready'));
   });
 
   it('skips a holder whose bytes failed, and tries another', async () => {
@@ -171,7 +171,7 @@ describe('downloads', () => {
     );
     m.fetchOver.mockRejectedValueOnce(new TransferError('HASH'));
     downloads.ensure(a, 'FILE', 'c1');
-    await until(() => status(a.sha256) === 'ready');
+    await until(() => status(a.digest) === 'ready');
     expect(m.openChannel.mock.calls.map((c) => c[0])).toEqual(['bad-tab', 'good-tab']);
   });
 
@@ -181,11 +181,11 @@ describe('downloads', () => {
     m.waitForHave.mockResolvedValue(holder('alice-tab'));
     m.fetchOver.mockRejectedValue(new TransferError('CLOSED'));
     downloads.ensure(a, 'FILE', 'c1');
-    await until(() => status(a.sha256) === 'failed');
+    await until(() => status(a.digest) === 'failed');
     expect(m.fetchOver).toHaveBeenCalledTimes(3);
     m.fetchOver.mockResolvedValue(new Blob(['x']));
-    downloads.retry(a.sha256);
-    await until(() => status(a.sha256) === 'ready');
+    downloads.retry(a.digest);
+    await until(() => status(a.digest) === 'ready');
   });
 
   it('goes through the relay when either side hides its IP address', async () => {
@@ -194,14 +194,14 @@ describe('downloads', () => {
     candidates(1);
     m.waitForHave.mockResolvedValue(holder('alice-tab', true)); // the holder hides theirs
     downloads.ensure(a, 'FILE', 'c1');
-    await until(() => status(a.sha256) === 'ready');
+    await until(() => status(a.digest) === 'ready');
     expect(m.openChannel).not.toHaveBeenCalled();
-    expect(downloads.getDownload(a.sha256)!.transport).toBe('relay');
+    expect(downloads.getDownload(a.digest)!.transport).toBe('relay');
 
     m.relayOnly = true; // now we hide ours
     m.waitForHave.mockResolvedValue(holder('alice-tab'));
     downloads.ensure(b, 'FILE', 'c1');
-    await until(() => status(b.sha256) === 'ready');
+    await until(() => status(b.digest) === 'ready');
     expect(m.openChannel).not.toHaveBeenCalled();
     expect(m.openRelayChannel).toHaveBeenCalledTimes(2);
   });
@@ -212,13 +212,13 @@ describe('downloads', () => {
     m.waitForHave.mockResolvedValue(holder('alice-tab'));
     m.openChannel.mockRejectedValue(new PeerError('ICE_TIMEOUT'));
     downloads.ensure(a, 'FILE', 'c1');
-    await until(() => status(a.sha256) === 'ready');
-    expect(downloads.getDownload(a.sha256)!.transport).toBe('relay');
+    await until(() => status(a.digest) === 'ready');
+    expect(downloads.getDownload(a.digest)!.transport).toBe('relay');
 
     const b = att();
     m.config = { relay: false };
     downloads.ensure(b, 'FILE', 'c1');
-    await until(() => status(b.sha256) === 'failed');
+    await until(() => status(b.digest) === 'failed');
     expect(m.openRelayChannel).toHaveBeenCalledTimes(1);
   });
 
@@ -233,18 +233,18 @@ describe('downloads', () => {
         ),
     );
     downloads.ensure(a, 'FILE', 'c1');
-    await until(() => status(a.sha256) === 'downloading');
-    downloads.cancel(a.sha256);
-    await until(() => status(a.sha256) === 'idle');
+    await until(() => status(a.digest) === 'downloading');
+    downloads.cancel(a.digest);
+    await until(() => status(a.digest) === 'idle');
     await new Promise((r) => setTimeout(r, 20));
-    expect(status(a.sha256)).toBe('idle');
+    expect(status(a.digest)).toBe('idle');
   });
 
   it('asks for a video poster by its own hash', async () => {
     const v = {
       ...att('video'),
       mimeType: 'video/mp4',
-      posterSha256: 'poster',
+      posterDigest: 'poster',
       posterSize: 5,
       posterMime: 'image/webp',
     };

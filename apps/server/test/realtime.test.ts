@@ -47,7 +47,7 @@ const EVENTS = `subscription { events {
   ... on TypingStarted { conversationId user { username } }
   ... on PresenceChanged { userId online }
   ... on ConversationUpdated { conversationId conversation { title unreadCount theme themeSetBy { username } memberColors { color } } }
-  ... on MediaRequested { requestId conversationId attachmentId part sha256 fromUserId fromPeerId }
+  ... on MediaRequested { requestId conversationId attachmentId part digest fromUserId fromPeerId }
   ... on MediaSignal { requestId type payload fromUserId fromPeerId }
   ... on UserUpdated { user { username displayName avatarColor avatar } }
   ... on ReactionChanged { conversationId message { id reactions { emoji user { username } } } }
@@ -342,8 +342,8 @@ describe('realtime events', () => {
 describe('media signaling', () => {
   const REQUEST_MEDIA = `mutation($a: ID!, $p: MediaPart!) { requestMedia(attachmentId: $a, part: $p) { requestId candidates } }`;
   const SEND_SIGNAL = `mutation($i: SignalInput!) { sendSignal(input: $i) }`;
-  const SEND_PHOTO = `mutation($c: ID!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: "", attachments: $a) { attachments { id sha256 } } }`;
-  const SHA = 'd'.repeat(64);
+  const SEND_PHOTO = `mutation($c: ID!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: "", attachments: $a) { attachments { id digest } } }`;
+  const DIGEST = 'd'.repeat(96);
   const photo = {
     kind: 'IMAGE',
     mimeType: 'image/webp',
@@ -351,12 +351,12 @@ describe('media signaling', () => {
     size: 1000,
     width: 100,
     height: 100,
-    sha256: SHA,
+    digest: DIGEST,
   };
 
   async function sendPhoto(client: Client, conversationId: string) {
     const res = await client.gql(SEND_PHOTO, { c: conversationId, a: [photo] });
-    return res.data!.sendMessage.attachments[0] as { id: string; sha256: string };
+    return res.data!.sendMessage.attachments[0] as { id: string; digest: string };
   }
   const signal = (
     from: ReturnType<typeof listen>,
@@ -392,7 +392,7 @@ describe('media signaling', () => {
           conversationId: dm.id,
           attachmentId: att.id,
           part: 'FILE',
-          sha256: SHA,
+          digest: DIGEST,
           fromUserId: bobId,
           fromPeerId: pb1,
         },
@@ -401,6 +401,57 @@ describe('media signaling', () => {
     await settle();
     expect(types(b1, 'MediaRequested')).toEqual([]);
     expect(types(e1, 'MediaRequested')).toEqual([]);
+  });
+
+  it('serves a request for an attachment stored with a SHA-256 hash', async () => {
+    const { a, b, dm } = await setup();
+    const [pa, pb] = [randomUUID(), randomUUID()];
+    const holder = listen(a.cookie, pa);
+    const requester = listen(b.cookie, pb);
+    await settle();
+
+    // Sent before SHA-384: the row keeps its 64-character hash.
+    const alice = await prisma.user.findUniqueOrThrow({ where: { username: 'alice' } });
+    const old = 'c'.repeat(64);
+    const oldPoster = 'b'.repeat(64);
+    const stored = await prisma.message.create({
+      data: {
+        conversationId: dm.id,
+        senderId: alice.id,
+        body: '',
+        attachments: {
+          create: [
+            {
+              position: 0,
+              kind: 'VIDEO',
+              mimeType: 'video/mp4',
+              name: 'old.mp4',
+              size: 4000,
+              width: 10,
+              height: 10,
+              durationMs: 500,
+              digest: old,
+              posterDigest: oldPoster,
+              posterSize: 300,
+              posterMime: 'image/webp',
+            },
+          ],
+        },
+      },
+      include: { attachments: true },
+    });
+    const att = stored.attachments[0]!;
+
+    for (const [part, digest] of [
+      ['FILE', old],
+      ['POSTER', oldPoster],
+    ] as const) {
+      const res = await requester.request(REQUEST_MEDIA, { a: att.id, p: part });
+      expect(res.errors).toBeUndefined();
+      expect(res.data!.requestMedia.candidates).toBe(1);
+      await until(() => types(holder, 'MediaRequested').length === (part === 'FILE' ? 1 : 2));
+      expect(types(holder, 'MediaRequested').at(-1)).toMatchObject({ part, digest });
+    }
   });
 
   it('does not let non-members request media', async () => {
@@ -573,7 +624,7 @@ describe('media relay', () => {
       size,
       width: 10,
       height: 10,
-      sha256: 'e'.repeat(64),
+      digest: 'e'.repeat(96),
     };
     const att = (await a.gql(SEND_PHOTO, { c: dm.id, a: [photo] })).data!.sendMessage
       .attachments[0];
@@ -738,7 +789,7 @@ describe('blocks in realtime', () => {
               size: 10,
               width: 1,
               height: 1,
-              sha256: 'f'.repeat(64),
+              digest: 'f'.repeat(96),
             },
           ],
         },

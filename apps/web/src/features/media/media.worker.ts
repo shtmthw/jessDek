@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import type { DigestAlgorithm } from '@/lib/digest';
 import * as ops from './ops';
 
 /** Runs the heavy media work off the main thread. Protocol: see worker.ts. */
@@ -7,7 +8,8 @@ type Request = { id: number; op: keyof typeof handlers; args: unknown[] };
 const handlers = {
   hash: (blob: Blob) => ops.hashBlob(blob),
   processImage: (file: Blob, opts: { hd: boolean }) => ops.processImage(file, opts),
-  sinkWrite: (key: string, chunk: ArrayBuffer) => ops.sinkWrite(key, chunk),
+  sinkWrite: (key: string, chunk: ArrayBuffer, algorithm: DigestAlgorithm) =>
+    ops.sinkWrite(key, chunk, algorithm),
   sinkFinish: (key: string, mime: string) => ops.sinkFinish(key, mime),
   sinkAbort: (key: string) => ops.sinkAbort(key),
   sinkClear: () => ops.sinkClear(),

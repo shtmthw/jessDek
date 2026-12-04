@@ -202,9 +202,9 @@ model Attachment {
   width        Int
   height       Int
   durationMs   Int?
-  sha256       String
+  digest       String
   thumbhash    String?
-  posterSha256 String?
+  posterDigest String?
   posterSize   Int?
   posterMime   String?
 

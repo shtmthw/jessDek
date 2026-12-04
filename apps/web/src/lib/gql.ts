@@ -40,9 +40,9 @@ export interface Attachment {
   width: number;
   height: number;
   durationMs: number | null;
-  sha256: string;
+  digest: string;
   thumbhash: string | null;
-  posterSha256: string | null;
+  posterDigest: string | null;
   posterSize: number | null;
   posterMime: string | null;
 }
@@ -219,7 +219,7 @@ export interface MediaRequestedEvent {
   conversationId: string;
   attachmentId: string;
   part: MediaPart;
-  sha256: string;
+  digest: string;
   fromUserId: string;
   fromPeerId: string;
 }
@@ -256,9 +256,9 @@ export const ATTACHMENT_FIELDS = gql`
     width
     height
     durationMs
-    sha256
+    digest
     thumbhash
-    posterSha256
+    posterDigest
     posterSize
     posterMime
   }
@@ -961,7 +961,7 @@ export const EVENTS: Doc<{ events: ChatEvent }> = gql`
         conversationId
         attachmentId
         part
-        sha256
+        digest
         fromUserId
         fromPeerId
       }

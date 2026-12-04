@@ -19,7 +19,7 @@ vi.mock('@/features/media/prepare', async (orig) => {
         size: file.size,
         width: 100,
         height: 80,
-        sha256: 'a'.repeat(64),
+        digest: 'a'.repeat(64),
         thumbhash: null,
         previewUrl: 'blob:preview',
       };

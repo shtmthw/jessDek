@@ -28,14 +28,14 @@ function fromDownload(d: Download | undefined): Phase {
 export function deriveView(
   item: MediaItem,
   dl: { image?: Download; file?: Download },
-  has: (sha: string) => boolean,
+  has: (digest: string) => boolean,
 ): TileView {
   const local = item.local;
   if (local?.preparing)
     return { phase: 'preparing', imageReady: Boolean(local.previewUrl), cancellable: false };
 
   if (item.kind === 'IMAGE') {
-    const done = Boolean(local) || (item.sha256 ? has(item.sha256) : false);
+    const done = Boolean(local) || (item.digest ? has(item.digest) : false);
     const phase = done ? 'ready' : fromDownload(dl.image);
     return {
       phase,
@@ -49,10 +49,10 @@ export function deriveView(
   // Video: the poster frame is the picture; the file itself is what the play button needs.
   const posterReady =
     Boolean(local?.previewUrl) ||
-    (item.posterSha256 ? has(item.posterSha256) : false) ||
+    (item.posterDigest ? has(item.posterDigest) : false) ||
     dl.image?.status === 'ready';
   const fileReady =
-    Boolean(local) || (item.sha256 ? has(item.sha256) : false) || dl.file?.status === 'ready';
+    Boolean(local) || (item.digest ? has(item.digest) : false) || dl.file?.status === 'ready';
   let phase: Phase;
   if (fileReady) phase = 'ready';
   else if (dl.file && dl.file.status !== 'idle') phase = fromDownload(dl.file);

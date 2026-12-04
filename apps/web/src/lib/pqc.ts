@@ -9,7 +9,8 @@ import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
  * next. Changing an algorithm means changing it here, for everything at once. See CRYPTO.md.
  *
  * Only the media layer imports this, and it's loaded with the first transfer, so the app's first
- * paint carries none of it.
+ * paint carries none of it. Anything that has to run earlier (hashing files) lives in digest.ts,
+ * which this file builds on, and which never imports this one.
  */
 
 /**
@@ -24,6 +25,13 @@ export const kem = ml_kem1024_p384;
 /** Key derivation: HKDF (RFC 5869) with SHA-384. */
 export const kdf = (secret: Uint8Array, info: Uint8Array, length = 32): Uint8Array =>
   hkdf(sha384, secret, undefined, info, length);
+
+/**
+ * File hashing: SHA-384. Defined in digest.ts and re-exported here so the whole suite reads in one
+ * place. Code in the main bundle (the media worker, the composer) imports `digest.ts` directly:
+ * importing this file from there would pull ML-KEM into the first page load.
+ */
+export { fileHash } from './digest';
 
 export interface Aead {
   seal(nonce: Uint8Array, plain: Uint8Array): Promise<Uint8Array>;

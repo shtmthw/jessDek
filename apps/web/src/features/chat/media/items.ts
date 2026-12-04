@@ -17,8 +17,8 @@ export function fromAttachment(a: Attachment): MediaItem {
     size: a.size,
     thumbhash: a.thumbhash,
     attachmentId: a.id,
-    sha256: a.sha256,
-    posterSha256: a.posterSha256,
+    digest: a.digest,
+    posterDigest: a.posterDigest,
     posterSize: a.posterSize,
     posterMime: a.posterMime,
   };
@@ -40,8 +40,8 @@ export function fromTray(item: TrayItem, prepared?: PreparedAttachment): MediaIt
     name: p?.name ?? item.source.name,
     size: p?.size ?? item.source.size,
     thumbhash: p?.thumbhash,
-    sha256: p?.sha256,
-    posterSha256: p?.kind === 'VIDEO' ? p.poster.sha256 : null,
+    digest: p?.digest,
+    posterDigest: p?.kind === 'VIDEO' ? p.poster.digest : null,
     posterSize: p?.kind === 'VIDEO' ? p.poster.size : null,
     posterMime: p?.kind === 'VIDEO' ? p.poster.mime : null,
     local: { previewUrl: p?.previewUrl ?? item.previewUrl, preparing: !p },
@@ -50,18 +50,18 @@ export function fromTray(item: TrayItem, prepared?: PreparedAttachment): MediaIt
 
 /** What the download manager needs, once the item has a server id. */
 export function toRef(item: MediaItem): MediaRef | null {
-  if (!item.attachmentId || !item.sha256) return null;
+  if (!item.attachmentId || !item.digest) return null;
   return {
     id: item.attachmentId,
-    sha256: item.sha256,
+    digest: item.digest,
     size: item.size,
     mimeType: item.mimeType,
-    posterSha256: item.posterSha256,
+    posterDigest: item.posterDigest,
     posterSize: item.posterSize,
     posterMime: item.posterMime,
   };
 }
 
 /** The hash of the picture shown for an item: the photo itself, or a video's poster frame. */
-export const imageSha = (item: MediaItem) =>
-  item.kind === 'VIDEO' ? (item.posterSha256 ?? undefined) : item.sha256;
+export const imageDigest = (item: MediaItem) =>
+  item.kind === 'VIDEO' ? (item.posterDigest ?? undefined) : item.digest;

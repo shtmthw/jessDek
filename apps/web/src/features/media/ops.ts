@@ -1,6 +1,6 @@
-import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { rgbaToThumbHash } from 'thumbhash';
+import { fileHash, newHasher, type DigestAlgorithm } from '@/lib/digest';
 import { SNIFF_BYTES } from './format';
 import { HASH_SLICE_BYTES, MAX_DIMENSION, PHOTO, THUMBHASH_MAX } from './limits';
 
@@ -12,9 +12,9 @@ import { HASH_SLICE_BYTES, MAX_DIMENSION, PHOTO, THUMBHASH_MAX } from './limits'
 
 // ---- hashing --------------------------------------------------------------------------------
 
-/** SHA-256 of a Blob, read in slices so a 100 MB video is never in memory at once. */
+/** SHA-384 of a Blob, read in slices so a 100 MB video is never in memory at once. */
 export async function hashBlob(blob: Blob): Promise<string> {
-  const h = sha256.create();
+  const h = fileHash.create();
   for (let offset = 0; offset < blob.size; offset += HASH_SLICE_BYTES) {
     const slice = await blob.slice(offset, offset + HASH_SLICE_BYTES).arrayBuffer();
     h.update(new Uint8Array(slice));
@@ -157,19 +157,22 @@ export async function processImage(file: Blob, opts: { hd: boolean }): Promise<P
 /**
  * Collects a download: chunks arrive transferred (zero-copy), are hashed as they come, and become
  * one Blob at the end. State is kept per key so a dropped transfer resumes where it stopped.
+ * Each file is hashed with the algorithm its expected digest belongs to: SHA-384 for new files,
+ * SHA-256 for ones sent before (lib/digest.ts).
  */
 interface SinkState {
-  hasher: ReturnType<typeof sha256.create>;
+  hasher: ReturnType<typeof newHasher>;
   chunks: ArrayBuffer[];
   received: number;
   head: Uint8Array;
 }
 const sinks = new Map<string, SinkState>();
 
-export function sinkWrite(key: string, chunk: ArrayBuffer): number {
+/** `algorithm` picks the hash when the first chunk of a file arrives; it can't change after that. */
+export function sinkWrite(key: string, chunk: ArrayBuffer, algorithm: DigestAlgorithm): number {
   let s = sinks.get(key);
   if (!s) {
-    s = { hasher: sha256.create(), chunks: [], received: 0, head: new Uint8Array(0) };
+    s = { hasher: newHasher(algorithm), chunks: [], received: 0, head: new Uint8Array(0) };
     sinks.set(key, s);
   }
   const bytes = new Uint8Array(chunk);
@@ -186,7 +189,8 @@ export function sinkWrite(key: string, chunk: ArrayBuffer): number {
 }
 
 export interface SinkResult {
-  sha256: string;
+  /** Hex hash of what arrived, with the algorithm the file's expected digest uses. */
+  digest: string;
   size: number;
   head: Uint8Array;
   blob: Blob;
@@ -197,15 +201,16 @@ export function sinkFinish(key: string, mime: string): SinkResult {
   const s = sinks.get(key);
   sinks.delete(key);
   if (!s) {
+    // Nothing arrived: no hash to speak of, and the size check fails first.
     return {
-      sha256: bytesToHex(sha256(new Uint8Array(0))),
+      digest: '',
       size: 0,
       head: new Uint8Array(0),
       blob: new Blob([], { type: mime }),
     };
   }
   return {
-    sha256: bytesToHex(s.hasher.digest()),
+    digest: bytesToHex(s.hasher.digest()),
     size: s.received,
     head: s.head,
     blob: new Blob(s.chunks, { type: mime }),

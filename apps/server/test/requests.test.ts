@@ -245,7 +245,7 @@ describe('the one message', () => {
       size: 1000,
       width: 10,
       height: 10,
-      sha256: 'a'.repeat(64),
+      digest: 'a'.repeat(96),
     };
     const withPhoto = await alice.gql(SEND_PHOTO, { c: chat.id, b: 'look', a: [photo] });
     expect(code(withPhoto)).toBe('BAD_USER_INPUT');

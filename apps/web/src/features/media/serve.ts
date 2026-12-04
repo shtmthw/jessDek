@@ -9,7 +9,7 @@ import { startServe } from './transfers';
  * check blocks "put a hash guessed from another chat into a fake attachment" (MEDIA_PLAN.md S6).
  */
 export interface Authorization {
-  sha256: string;
+  digest: string;
   conversationId: string;
   requesterPeerId: string;
   requesterUserId: string;
@@ -94,11 +94,11 @@ export function serve(channel: Channel, remotePeerId: string): Promise<void> {
         sendControl(channel, { t: 'error', code: 'UNAUTHORIZED' });
         return finish();
       }
-      if (!(await store.hasAsync(auth.sha256, auth.conversationId))) {
+      if (!(await store.hasAsync(auth.digest, auth.conversationId))) {
         sendControl(channel, { t: 'error', code: 'NOT_FOUND' });
         return finish();
       }
-      const blob = await store.get(auth.sha256);
+      const blob = await store.get(auth.digest);
       if (!blob) {
         sendControl(channel, { t: 'error', code: 'NOT_FOUND' });
         return finish();
@@ -110,7 +110,7 @@ export function serve(channel: Channel, remotePeerId: string): Promise<void> {
 
       const release = await slot();
       if (closed) return release();
-      const share = startServe(auth.sha256, auth.requesterUserId, blob.size, offset);
+      const share = startServe(auth.digest, auth.requesterUserId, blob.size, offset);
       stop = () => {
         share.end();
         release();

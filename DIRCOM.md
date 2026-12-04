@@ -33,7 +33,7 @@ what could have been used instead. Paths are relative to the repo root.
 2. **Prepare.** Photos are decoded, resized to 2048 px on the long edge (4096 px with "HD"), and
    re-encoded as WebP. Re-encoding removes EXIF, GPS and other hidden metadata. Videos are left
    byte for byte; only a poster frame and the duration are taken from them. A tiny blurred preview
-   (ThumbHash) and a SHA-256 hash are computed for each file.
+   (ThumbHash) and a SHA-384 hash are computed for each file.
    
 3. **Send.** The message goes to the server with **metadata only**: type, size, dimensions,
    duration, hash, poster hash and the blurred preview. The file stays in Alice's browser, held in
@@ -53,8 +53,8 @@ what could have been used instead. Paths are relative to the repo root.
    setup messages). Inside it they first agree a fresh key with a post-quantum handshake, then
    stream the file in 64 KiB chunks, each sealed with AES-256-GCM.
    
-8. **Verify.** Bob checks the byte count, the SHA-256 hash and the file's first bytes (its "magic
-   number") against the metadata. Anything wrong is thrown away and another holder is tried.
+8. **Verify.** Bob checks the byte count, the hash (SHA-384, or SHA-256 for files sent before
+   SHA-384 was introduced) and the file's first bytes (its "magic number") against the metadata. Anything wrong is thrown away and another holder is tried.
    
 9. **Keep.** The file is saved in Bob's IndexedDB, tagged with the chat. Bob's browser can now
    answer the next person's request, so a group's photos stay available after the sender goes
@@ -80,12 +80,12 @@ the tab is visible.
 | When a direct link fails | A built-in **in-memory WebSocket relay** at `/media-relay` (the `ws` library) | Works behind strict firewalls with no extra container; frames only pass through memory | TURN (above). A relay that stores the file temporarily (simplest, but breaks "never stored") |
 | End-to-end encryption, on both paths | A **post-quantum layer** (`secure.ts`) inside every transfer. The first frame each way is a handshake with **ML-KEM-1024 + P-384** (CNSA 2.0, from jessDek's shared suite `apps/web/src/lib/pqc.ts`, see [CRYPTO.md](CRYPTO.md)) and a key pair made for that transfer. HKDF-SHA-384 turns the shared secret into an **AES-256-GCM** key (WebCrypto, or the same cipher from `@noble/ciphers` on plain-HTTP pages, which have no WebCrypto). Nonces are a direction byte and a frame counter, never sent | DTLS and TLS agree keys with elliptic curves, which a quantum computer could break later from a recording. Here the server, the relay and the network only ever see public handshake values and ciphertext, and no key passes through the server. The hybrid stays as strong as P-384 even if ML-KEM were broken. A dropped, replayed, reordered or reflected frame fails to decrypt | ML-KEM-1024 alone (NSA's preferred form); X-Wing (ML-KEM-768 + X25519), which is lighter but not CNSA 2.0; signing the handshake with per-device ML-DSA keys, which would also stop a server that rewrites it; a full protocol such as Signal's PQXDH or MLS |
 | Storing files on the device | **IndexedDB** through `idb`, plus a `BroadcastChannel` so tabs of the same browser stay in sync | Holds large Blobs, works in every browser, survives reloads | OPFS (Origin Private File System), better for very large files streamed to disk; the Cache API. localStorage is too small |
-| Hashing | **SHA-256** from `@noble/hashes`, incremental, in a Web Worker | Works on plain-HTTP LAN deployments (WebCrypto's `digest` needs HTTPS); streams 4 MiB slices, so a 100 MB video is never fully in memory twice; no WASM, so the CSP stays simple | WebCrypto `crypto.subtle.digest` (fast, but needs HTTPS and the whole file in memory); BLAKE3 via WASM (faster) |
+| Hashing | **SHA-384** from `@noble/hashes` (`apps/web/src/lib/digest.ts`), incremental, in a Web Worker. A hash is stored as lowercase hex called a *digest*: 96 characters for SHA-384, and 64 for SHA-256, which files sent before SHA-384 keep. The length says which algorithm to check with | Works on plain-HTTP LAN deployments (WebCrypto's `digest` needs HTTPS); streams 4 MiB slices, so a 100 MB video is never fully in memory twice; no WASM, so the CSP stays simple. SHA-384 is CNSA 2.0's hash. The server never held the old files' bytes, so it can't re-hash them | WebCrypto `crypto.subtle.digest` (fast, but needs HTTPS and the whole file in memory); BLAKE3 via WASM (faster) |
 | Resizing photos | `createImageBitmap` (honours EXIF rotation) and **OffscreenCanvas** in a Web Worker, encoded with `convertToBlob` to WebP. Falls back to JPEG, or PNG if the photo has transparency, where WebP encoding isn't supported. GIFs pass through untouched to keep animation | No libraries, off the main thread, and re-encoding strips location data by design | libvips or Squoosh codecs via WASM (better quality per byte, but large downloads); sending originals untouched (keeps GPS data) |
 | Video posters | A hidden `<video>` element, seeked to 10 % (at most 1 s), drawn to a canvas, saved as WebP of at most 512 KiB | No dependencies; works for anything the browser can play. MediaRecorder WebM files with no duration are handled by seeking to the end first | **WebCodecs** (exact frame decoding, and could transcode HEVC to H.264); ffmpeg.wasm (works on anything, but about 25 MB) |
 | Blurred placeholders | **ThumbHash** (about 25 bytes, stored in the database) | Tiny, keeps colours and transparency, and shows the photo's shape before any bytes arrive | BlurHash (similar, no transparency); a single average colour; a tiny JPEG preview (larger) |
 | What the server stores | PostgreSQL via **Prisma**: an `Attachment` row per file, validated with **zod** | Gives unread counts, previews, and offline delivery of the *message*, without bytes | No row at all (purely live; offline people would never know a photo was sent) |
-| Integrity checks | Size, SHA-256 and file-signature sniffing (`format.ts`) | A holder can't send a different file, or an HTML page disguised as a photo | Digital signatures from the sender, which would also prove *who* made the file |
+| Integrity checks | Size, digest (SHA-384, or SHA-256 for older files) and file-signature sniffing (`format.ts`) | A holder can't send a different file, or an HTML page disguised as a photo | Digital signatures from the sender, which would also prove *who* made the file |
 | Download scheduling | A small download manager (`downloads.ts`): one entry per file hash, at most 3 at a time, highest priority first (viewer > on screen > prefetch), 3 attempts, resumes from the last byte | Identical files download once; the photo you open jumps the queue; a dropped link resumes | A Service Worker with Background Fetch (keeps going when the tab is closed, but limited browser support) |
 
 ---

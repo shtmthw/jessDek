@@ -42,10 +42,10 @@ export interface Download {
 /** The attachment metadata a download needs (a subset of the GraphQL Attachment). */
 export interface MediaRef {
   id: string;
-  sha256: string;
+  digest: string;
   size: number;
   mimeType: string;
-  posterSha256?: string | null;
+  posterDigest?: string | null;
   posterSize?: number | null;
   posterMime?: string | null;
 }
@@ -132,12 +132,12 @@ export function ensure(
 ): void {
   const expected: Expected | null =
     part === 'POSTER'
-      ? att.posterSha256 && att.posterSize && att.posterMime
-        ? { sha256: att.posterSha256, size: att.posterSize, mime: att.posterMime }
+      ? att.posterDigest && att.posterSize && att.posterMime
+        ? { digest: att.posterDigest, size: att.posterSize, mime: att.posterMime }
         : null
-      : { sha256: att.sha256, size: att.size, mime: att.mimeType };
+      : { digest: att.digest, size: att.size, mime: att.mimeType };
   if (!expected) return;
-  const key = expected.sha256;
+  const key = expected.digest;
   let e = entries.get(key);
   if (!e) {
     e = {

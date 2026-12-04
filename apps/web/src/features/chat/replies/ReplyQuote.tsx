@@ -13,9 +13,9 @@ function Thumb({
   media: ReplyTo['attachments'][number];
   className?: string;
 }) {
-  const sha = media.kind === 'VIDEO' ? (media.posterSha256 ?? undefined) : media.sha256;
+  const digest = media.kind === 'VIDEO' ? (media.posterDigest ?? undefined) : media.digest;
   // Only ever reads a file already on this device; a quote never starts a download.
-  const url = useMediaUrl(sha, null, true) ?? blurDataUrl(media.thumbhash);
+  const url = useMediaUrl(digest, null, true) ?? blurDataUrl(media.thumbhash);
   return (
     <span
       aria-hidden

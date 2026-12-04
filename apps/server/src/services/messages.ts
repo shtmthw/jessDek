@@ -13,7 +13,9 @@ const captionSchema = z
   .transform((s) => s.trim())
   .pipe(z.string().max(4000, 'Messages can be up to 4000 characters'));
 
-const SHA256 = /^[0-9a-f]{64}$/;
+// New files are hashed with SHA-384 (96 hex characters). Older rows keep their 64-character SHA-256
+// hash and are only read, never accepted here.
+const DIGEST = /^[0-9a-f]{96}$/;
 const THUMBHASH = /^[A-Za-z0-9+/]{1,64}={0,2}$/;
 const dim = z.number().int().min(1).max(16384);
 const fileName = (fallback: string) =>
@@ -39,7 +41,7 @@ const imageSchema = z.object({
     .max(config.media.maxImageBytes, `Photos can be up to ${mb(config.media.maxImageBytes)} MB`),
   width: dim,
   height: dim,
-  sha256: z.string().regex(SHA256, 'Invalid file hash'),
+  digest: z.string().regex(DIGEST, 'Invalid file hash'),
   thumbhash: z.string().regex(THUMBHASH).nullish(),
 });
 const videoSchema = z.object({
@@ -58,9 +60,9 @@ const videoSchema = z.object({
     .int()
     .min(0)
     .max(3 * 60 * 60 * 1000),
-  sha256: z.string().regex(SHA256, 'Invalid file hash'),
+  digest: z.string().regex(DIGEST, 'Invalid file hash'),
   thumbhash: z.string().regex(THUMBHASH).nullish(),
-  posterSha256: z.string().regex(SHA256, 'Invalid poster hash'),
+  posterDigest: z.string().regex(DIGEST, 'Invalid poster hash'),
   posterSize: z.number().int().min(1).max(config.media.maxPosterBytes),
   posterMime: z.enum(['image/jpeg', 'image/webp']),
 });
@@ -78,10 +80,10 @@ const toRow = (a: AttachmentInput, position: number) => ({
   size: a.size,
   width: a.width,
   height: a.height,
-  sha256: a.sha256,
+  digest: a.digest,
   thumbhash: a.thumbhash ?? null,
   durationMs: a.kind === 'VIDEO' ? a.durationMs : null,
-  posterSha256: a.kind === 'VIDEO' ? a.posterSha256 : null,
+  posterDigest: a.kind === 'VIDEO' ? a.posterDigest : null,
   posterSize: a.kind === 'VIDEO' ? a.posterSize : null,
   posterMime: a.kind === 'VIDEO' ? a.posterMime : null,
 });

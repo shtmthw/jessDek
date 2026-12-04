@@ -49,7 +49,7 @@ test('a photo goes device to device without its location', async ({ browser }) =
         const open = indexedDB.open('realtime-media');
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
-          const all = open.result.transaction('blobs').objectStore('blobs').getAll();
+          const all = open.result.transaction('files').objectStore('files').getAll();
           all.onerror = () => reject(all.error);
           all.onsuccess = async () => {
             resolve(

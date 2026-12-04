@@ -313,15 +313,15 @@ function ChatScreen({ id }: { id: string }) {
       // Matching on the text alone would swap two captionless photos, so the files must match too.
       // A send with media can only be paired once its files have been hashed.
       if (p.attachments && !p.prepared) continue;
-      const shas = p.prepared?.map((a) => a.sha256) ?? [];
+      const digests = p.prepared?.map((a) => a.digest) ?? [];
       const echo = messages.slice(start).find(
         (m) =>
           m.sender.id === viewer.id &&
           m.body === p.body &&
           (m.replyTo?.id ?? null) === (p.replyTo?.id ?? null) &&
           sameShas(
-            m.attachments.map((a) => a.sha256),
-            shas,
+            m.attachments.map((a) => a.digest),
+            digests,
           ) &&
           !aliased.has(m.id),
       );
@@ -381,11 +381,11 @@ function ChatScreen({ id }: { id: string }) {
   /** Your files are held for others to download while the send is in flight. */
   function holdForSharing(prepared: PreparedAttachment[]) {
     for (const a of prepared) {
-      mediaStore.holdInMemory(a.sha256, a.file, id);
+      mediaStore.holdInMemory(a.digest, a.file, id);
       if (a.kind === 'VIDEO') {
-        mediaStore.holdInMemory(a.poster.sha256, a.poster.blob, id, true);
-        mediaStore.registerUrl(a.poster.sha256, a.previewUrl); // the bubble keeps the same picture
-      } else mediaStore.registerUrl(a.sha256, a.previewUrl);
+        mediaStore.holdInMemory(a.poster.digest, a.poster.blob, id, true);
+        mediaStore.registerUrl(a.poster.digest, a.previewUrl); // the bubble keeps the same picture
+      } else mediaStore.registerUrl(a.digest, a.previewUrl);
     }
   }
 
@@ -415,8 +415,8 @@ function ChatScreen({ id }: { id: string }) {
       if (prepared) {
         await Promise.all(
           prepared.flatMap((a) => [
-            mediaStore.persist(a.sha256, id, 'sent'),
-            a.kind === 'VIDEO' ? mediaStore.persist(a.poster.sha256, id, 'sent') : undefined,
+            mediaStore.persist(a.digest, id, 'sent'),
+            a.kind === 'VIDEO' ? mediaStore.persist(a.poster.digest, id, 'sent') : undefined,
           ]),
         ).catch(() => undefined); // out of space: it stays shareable from memory for this session
       }
@@ -513,8 +513,8 @@ function ChatScreen({ id }: { id: string }) {
   function discard(tempId: string) {
     const item = pending.find((p) => p.tempId === tempId);
     for (const a of item?.prepared ?? []) {
-      mediaStore.releaseMemory(a.sha256);
-      if (a.kind === 'VIDEO') mediaStore.releaseMemory(a.poster.sha256);
+      mediaStore.releaseMemory(a.digest);
+      if (a.kind === 'VIDEO') mediaStore.releaseMemory(a.poster.digest);
     }
     for (const i of item?.attachments ?? []) if (i.previewUrl) URL.revokeObjectURL(i.previewUrl);
     setPending((p) => p.filter((x) => x.tempId !== tempId));

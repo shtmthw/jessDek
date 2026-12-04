@@ -19,12 +19,12 @@ const listeners = new Set<() => void>();
 
 let version = 0;
 
-function update(sha: string) {
+function update(digest: string) {
   version += 1;
-  const set = serves.get(sha);
+  const set = serves.get(digest);
   if (!set || set.size === 0) {
-    serves.delete(sha);
-    snapshots.delete(sha);
+    serves.delete(digest);
+    snapshots.delete(digest);
   } else {
     let sent = 0;
     let size = 0;
@@ -32,7 +32,7 @@ function update(sha: string) {
       sent += s.sent;
       size += s.size;
     }
-    snapshots.set(sha, {
+    snapshots.set(digest, {
       active: set.size,
       peers: [...new Set([...set].map((s) => s.userId))],
       progress: size ? sent / size : 0,
@@ -41,12 +41,12 @@ function update(sha: string) {
   listeners.forEach((l) => l());
 }
 
-export function startServe(sha: string, userId: string, size: number, offset = 0) {
+export function startServe(digest: string, userId: string, size: number, offset = 0) {
   const serve: Serve = { userId, sent: offset, size };
-  let set = serves.get(sha);
-  if (!set) serves.set(sha, (set = new Set()));
+  let set = serves.get(digest);
+  if (!set) serves.set(digest, (set = new Set()));
   set.add(serve);
-  update(sha);
+  update(digest);
   let last = 0;
   return {
     progress(sent: number) {
@@ -54,32 +54,32 @@ export function startServe(sha: string, userId: string, size: number, offset = 0
       const now = Date.now();
       if (now - last > 100) {
         last = now;
-        update(sha);
+        update(digest);
       }
     },
     end() {
       set.delete(serve);
-      update(sha);
+      update(digest);
     },
   };
 }
 
 export const hasActiveSends = () => serves.size > 0;
 
-export const getSharing = (sha: string) => snapshots.get(sha);
+export const getSharing = (digest: string) => snapshots.get(digest);
 
-export const useSharing = (sha: string | undefined): Sharing | undefined =>
+export const useSharing = (digest: string | undefined): Sharing | undefined =>
   useSyncExternalStore(
     (cb) => {
       listeners.add(cb);
       return () => listeners.delete(cb);
     },
-    () => (sha ? snapshots.get(sha) : undefined),
+    () => (digest ? snapshots.get(digest) : undefined),
     () => undefined,
   );
 
 /** Everything this tab is sending right now for a set of files (a whole album). */
-export function useSharingSummary(shas: ReadonlyArray<string | undefined>): Sharing | undefined {
+export function useSharingSummary(digests: ReadonlyArray<string | undefined>): Sharing | undefined {
   const v = useSyncExternalStore(
     (cb) => {
       listeners.add(cb);
@@ -88,14 +88,14 @@ export function useSharingSummary(shas: ReadonlyArray<string | undefined>): Shar
     () => version,
     () => 0,
   );
-  const key = shas.join(',');
+  const key = digests.join(',');
   return useMemo(() => {
     let active = 0;
     let sent = 0;
     let total = 0;
     const peers = new Set<string>();
-    for (const sha of shas) {
-      const set = sha ? serves.get(sha) : undefined;
+    for (const digest of digests) {
+      const set = digest ? serves.get(digest) : undefined;
       if (!set) continue;
       for (const s of set) {
         active += 1;

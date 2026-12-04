@@ -34,27 +34,27 @@ export function blurDataUrl(hash: string | null | undefined): string | undefined
  * when your own send is confirmed) and looks the rest up.
  */
 export function useMediaUrl(
-  sha: string | undefined,
+  digest: string | undefined,
   local: string | null | undefined,
   want: boolean,
 ): string | undefined {
   const [url, setUrl] = useState<string | undefined>(
-    () => local ?? (sha ? peekUrl(sha) : undefined),
+    () => local ?? (digest ? peekUrl(digest) : undefined),
   );
   useEffect(() => {
     if (local) return setUrl(local);
-    if (!sha || !want) return;
-    const known = peekUrl(sha);
+    if (!digest || !want) return;
+    const known = peekUrl(digest);
     if (known) return setUrl(known);
     let live = true;
-    urlFor(sha).then(
+    urlFor(digest).then(
       (u) => live && setUrl(u),
       () => undefined,
     );
     return () => {
       live = false;
     };
-  }, [sha, local, want]);
+  }, [digest, local, want]);
   return local ?? url;
 }
 
@@ -123,8 +123,8 @@ export function MediaTile({
   onCancel?: () => void;
 }) {
   const isVideo = item.kind === 'VIDEO';
-  const imageSha = isVideo ? (item.posterSha256 ?? undefined) : item.sha256;
-  const src = useMediaUrl(imageSha, item.local?.previewUrl, view.imageReady);
+  const imageDigest = isVideo ? (item.posterDigest ?? undefined) : item.digest;
+  const src = useMediaUrl(imageDigest, item.local?.previewUrl, view.imageReady);
   const blur = blurDataUrl(item.thumbhash);
   const { phase } = view;
   const busy = phase === 'busy';

@@ -67,9 +67,9 @@ export const forgetRequest = (requestId: string) => collected.delete(requestId);
 
 /** Someone in one of our chats wants a file. Answer HAVE only if it's here *for that chat*. */
 export async function handleMediaRequested(event: MediaRequestedEvent): Promise<void> {
-  if (!(await store.hasAsync(event.sha256, event.conversationId))) return;
+  if (!(await store.hasAsync(event.digest, event.conversationId))) return;
   authorize(event.requestId, {
-    sha256: event.sha256,
+    digest: event.digest,
     conversationId: event.conversationId,
     requesterPeerId: event.fromPeerId,
     requesterUserId: event.fromUserId,

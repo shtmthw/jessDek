@@ -20,27 +20,27 @@ describe('media store', () => {
   });
 
   it('keeps one copy for a file in several conversations, and forgets per conversation', async () => {
-    const sha = 'b'.repeat(64);
-    await store.put(sha, blob('same bytes'), 'image/webp', 'c1', 'received');
-    await store.put(sha, blob('same bytes'), 'image/webp', 'c2', 'received');
-    expect(store.has(sha, 'c1') && store.has(sha, 'c2')).toBe(true);
+    const digest = 'b'.repeat(64);
+    await store.put(digest, blob('same bytes'), 'image/webp', 'c1', 'received');
+    await store.put(digest, blob('same bytes'), 'image/webp', 'c2', 'received');
+    expect(store.has(digest, 'c1') && store.has(digest, 'c2')).toBe(true);
     expect((await store.usage()).photos).toBe(1);
 
     await store.forgetConversation('c1');
-    expect(store.has(sha, 'c1')).toBe(false);
-    expect(store.has(sha, 'c2')).toBe(true);
+    expect(store.has(digest, 'c1')).toBe(false);
+    expect(store.has(digest, 'c2')).toBe(true);
 
     await store.forgetConversation('c2');
-    expect(store.has(sha)).toBe(false);
-    expect(await store.get(sha)).toBeUndefined();
+    expect(store.has(digest)).toBe(false);
+    expect(await store.get(digest)).toBeUndefined();
   });
 
   it('serves a held send before it is persisted, then persists it', async () => {
-    const sha = 'c'.repeat(64);
-    store.holdInMemory(sha, blob('pending', 'video/mp4'), 'c1');
-    expect(store.has(sha, 'c1')).toBe(true);
-    expect(await store.hasAsync(sha, 'c1')).toBe(true);
-    await store.persist(sha, 'c1', 'sent');
+    const digest = 'c'.repeat(64);
+    store.holdInMemory(digest, blob('pending', 'video/mp4'), 'c1');
+    expect(store.has(digest, 'c1')).toBe(true);
+    expect(await store.hasAsync(digest, 'c1')).toBe(true);
+    await store.persist(digest, 'c1', 'sent');
     expect(await store.usage()).toMatchObject({ videos: 1, photos: 0, bytes: 7 });
 
     const other = 'd'.repeat(64);

@@ -348,9 +348,9 @@ export const typeDefs = /* GraphQL */ `
     width: Int!
     height: Int!
     durationMs: Int
-    sha256: String!
+    digest: String!
     thumbhash: String
-    posterSha256: String
+    posterDigest: String
     posterSize: Int
     posterMime: String
   }
@@ -363,9 +363,9 @@ export const typeDefs = /* GraphQL */ `
     width: Int!
     height: Int!
     durationMs: Int
-    sha256: String!
+    digest: String!
     thumbhash: String
-    posterSha256: String
+    posterDigest: String
     posterSize: Int
     posterMime: String
   }
@@ -450,7 +450,7 @@ export const typeDefs = /* GraphQL */ `
     conversationId: ID!
     attachmentId: ID!
     part: MediaPart!
-    sha256: String!
+    digest: String!
     fromUserId: ID!
     fromPeerId: ID!
   }

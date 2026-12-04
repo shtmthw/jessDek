@@ -1,9 +1,13 @@
+import { digestAlgorithm } from '@/lib/digest';
 import { parseControl, sendControl, type Channel, type ErrorCode } from './channel';
 import { sniff } from './format';
 import { TRANSFER_IDLE_MS } from './limits';
 import { sink } from './worker';
 
-/** The requester's side of a transfer: receive, then verify size, SHA-256 and file signature. */
+/**
+ * The requester's side of a transfer: receive, then verify size, hash and file signature. The
+ * hash is SHA-384 for new files and SHA-256 for older ones; the expected digest's length says which.
+ */
 export type TransferErrorCode = ErrorCode | 'CLOSED' | 'TIMEOUT' | 'CANCELLED' | 'PROTOCOL';
 
 export class TransferError extends Error {
@@ -18,7 +22,7 @@ export class TransferError extends Error {
 }
 
 export interface Expected {
-  sha256: string;
+  digest: string;
   size: number;
   mime: string;
 }
@@ -88,6 +92,10 @@ export function fetchOver(
     if (signal?.aborted) return reject(new TransferError('CANCELLED'));
     signal?.addEventListener('abort', onAbort);
 
+    // A digest of a length we don't know can't be checked, so nothing from it can be trusted.
+    const algorithm = digestAlgorithm(expected.digest);
+    if (!algorithm) return fail('HASH');
+
     channel.onclose = () => fail('CLOSED');
     channel.onmessage = (data) => {
       bump();
@@ -98,7 +106,7 @@ export function fetchOver(
           return fail('SIZE', 'SIZE');
         }
         target.received += data.byteLength;
-        sink.write(target.key, data); // transferred to the worker: don't touch `data` after this
+        sink.write(target.key, data, algorithm); // transferred to the worker: don't touch `data` after this
         onProgress?.(target.received);
         return;
       }
@@ -133,7 +141,7 @@ export function fetchOver(
       const result = await sink.finish(target.key, expected.mime);
       if (settled) return;
       if (result.size !== expected.size) return fail('SIZE', 'SIZE');
-      if (result.sha256 !== expected.sha256) return fail('HASH', 'HASH');
+      if (result.digest !== expected.digest) return fail('HASH', 'HASH');
       if (!sniff(result.head, expected.mime)) return fail('TYPE', 'TYPE');
       end(() => {
         sendControl(channel, { t: 'ok' });

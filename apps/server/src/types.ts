@@ -37,7 +37,7 @@ export type ServerEvent =
       conversationId: string;
       attachmentId: string;
       part: 'FILE' | 'POSTER';
-      sha256: string;
+      digest: string;
       fromUserId: string;
       fromPeerId: string;
     }

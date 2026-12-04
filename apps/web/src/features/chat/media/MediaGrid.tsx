@@ -6,7 +6,7 @@ import { usePref } from '@/features/media/prefs';
 import { has, useStoreVersion } from '@/features/media/store';
 import { cn } from '@/lib/cn';
 import type { MediaItem } from '@/lib/messages';
-import { imageSha, toRef } from './items';
+import { imageDigest, toRef } from './items';
 import { layoutFor } from './layout';
 import { MediaPill, MediaTile } from './MediaTile';
 import { ScrollRootContext } from './ScrollRoot';
@@ -51,16 +51,16 @@ export function MediaGrid({
 
   // ---- what each tile should show --------------------------------------------------------
   const keys = visibleItems.flatMap((i) => [
-    i.local ? undefined : imageSha(i),
-    i.kind === 'VIDEO' && !i.local ? i.sha256 : undefined,
+    i.local ? undefined : imageDigest(i),
+    i.kind === 'VIDEO' && !i.local ? i.digest : undefined,
   ]);
   const downloads = useDownloads(keys);
   const storeVersion = useStoreVersion();
   const views: TileView[] = useMemo(
     () =>
       visibleItems.map((item, i) =>
-        deriveView(item, { image: downloads[i * 2], file: downloads[i * 2 + 1] }, (sha) =>
-          has(sha, conversationId),
+        deriveView(item, { image: downloads[i * 2], file: downloads[i * 2 + 1] }, (digest) =>
+          has(digest, conversationId),
         ),
       ),
     // `has` reads the store, which announces changes through its version.
@@ -94,7 +94,7 @@ export function MediaGrid({
       const view = views[i]!;
       if (item.kind === 'VIDEO') {
         // Posters always come; the video itself only when the setting and the size allow.
-        if (item.posterSha256 && !view.imageReady) ensure(ref, 'POSTER', conversationId);
+        if (item.posterDigest && !view.imageReady) ensure(ref, 'POSTER', conversationId);
         const auto =
           autoDownload === 'all' &&
           item.size <= AUTO_VIDEO_MAX_BYTES &&
@@ -114,7 +114,7 @@ export function MediaGrid({
     const ref = toRef(item);
     if (!ref) return;
     ensure(ref, 'FILE', conversationId, PRIORITY.viewer);
-    if (item.kind === 'VIDEO' && item.posterSha256)
+    if (item.kind === 'VIDEO' && item.posterDigest)
       ensure(ref, 'POSTER', conversationId, PRIORITY.viewer);
   }
 
@@ -149,7 +149,7 @@ export function MediaGrid({
       className={layout.kind === 'album' ? layout.tiles[i] : undefined}
       onActivate={() => activate(i)}
       onCancel={() => {
-        if (item.sha256) cancel(item.sha256);
+        if (item.digest) cancel(item.digest);
       }}
     />
   ));

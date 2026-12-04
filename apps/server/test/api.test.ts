@@ -587,7 +587,7 @@ describe('profile & health', () => {
   });
 });
 
-const SHA = 'a'.repeat(64);
+const DIGEST = 'a'.repeat(96);
 const photo = (over: Record<string, unknown> = {}) => ({
   kind: 'IMAGE',
   mimeType: 'image/webp',
@@ -595,7 +595,7 @@ const photo = (over: Record<string, unknown> = {}) => ({
   size: 120_000,
   width: 1600,
   height: 900,
-  sha256: SHA,
+  digest: DIGEST,
   thumbhash: 'YJqGPQw7sFlslqhFafSE+Q6oJ1h2iHB2Rw==',
   ...over,
 });
@@ -607,13 +607,13 @@ const video = (over: Record<string, unknown> = {}) => ({
   width: 1280,
   height: 720,
   durationMs: 42_000,
-  sha256: 'b'.repeat(64),
-  posterSha256: 'c'.repeat(64),
+  digest: 'b'.repeat(96),
+  posterDigest: 'c'.repeat(96),
   posterSize: 20_000,
   posterMime: 'image/webp',
   ...over,
 });
-const ATTACHMENT_FIELDS = `id kind mimeType name size width height durationMs sha256 thumbhash posterSha256 posterSize posterMime`;
+const ATTACHMENT_FIELDS = `id kind mimeType name size width height durationMs digest thumbhash posterDigest posterSize posterMime`;
 const SEND_MEDIA = `mutation($c: ID!, $b: String!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: $b, attachments: $a) { id body attachments { ${ATTACHMENT_FIELDS} } } }`;
 
 describe('media metadata', () => {
@@ -638,19 +638,19 @@ describe('media metadata', () => {
       width: 1600,
       height: 900,
       durationMs: null,
-      sha256: SHA,
+      digest: DIGEST,
       thumbhash: 'YJqGPQw7sFlslqhFafSE+Q6oJ1h2iHB2Rw==',
-      posterSha256: null,
+      posterDigest: null,
       posterSize: null,
       posterMime: null,
     });
 
     const page = await b.gql(
-      `query($c: ID!) { messages(conversationId: $c) { messages { id attachments { id sha256 } } } }`,
+      `query($c: ID!) { messages(conversationId: $c) { messages { id attachments { id digest } } } }`,
       { c: conv.id },
     );
     // (The chat starts with the message that opened the request.)
-    expect(page.data!.messages.messages.at(-1).attachments[0].sha256).toBe(SHA);
+    expect(page.data!.messages.messages.at(-1).attachments[0].digest).toBe(DIGEST);
     const list = await b.gql(`{ conversations { lastMessage { attachments { id kind } } } }`);
     expect(list.data!.conversations[0].lastMessage.attachments).toEqual([
       { id: msg.attachments[0].id, kind: 'IMAGE' },
@@ -669,19 +669,67 @@ describe('media metadata', () => {
     expect(msg.attachments.map((x: { kind: string }) => x.kind)).toEqual(['VIDEO', 'IMAGE']);
     expect(msg.attachments[0]).toMatchObject({
       durationMs: 42_000,
-      posterSha256: 'c'.repeat(64),
+      posterDigest: 'c'.repeat(96),
       posterSize: 20_000,
       posterMime: 'image/webp',
     });
   });
 
+  it('still lists attachments stored with a SHA-256 hash', async () => {
+    // Rows from before SHA-384 keep their 64-character hash: the server never had the bytes, so it
+    // can't re-hash them, and it only reads them.
+    const { b, conv } = await dm();
+    const alice = await prisma.user.findUniqueOrThrow({ where: { username: 'alice' } });
+    const old = 'd'.repeat(64);
+    const oldPoster = 'e'.repeat(64);
+    const stored = await prisma.message.create({
+      data: {
+        conversationId: conv.id,
+        senderId: alice.id,
+        body: '',
+        attachments: {
+          create: [
+            {
+              position: 0,
+              kind: 'VIDEO',
+              mimeType: 'video/mp4',
+              name: 'old.mp4',
+              size: 5_000_000,
+              width: 1280,
+              height: 720,
+              durationMs: 1000,
+              digest: old,
+              posterDigest: oldPoster,
+              posterSize: 20_000,
+              posterMime: 'image/webp',
+            },
+          ],
+        },
+      },
+    });
+    const page = await b.gql(
+      `query($c: ID!) { messages(conversationId: $c) { messages { id attachments { digest posterDigest } } } }`,
+      { c: conv.id },
+    );
+    expect(page.errors).toBeUndefined();
+    const last = page.data!.messages.messages.at(-1);
+    expect(last.id).toBe(stored.id);
+    expect(last.attachments).toEqual([{ digest: old, posterDigest: oldPoster }]);
+    const list = await b.gql(`{ conversations { lastMessage { attachments { digest } } } }`);
+    expect(list.data!.conversations[0].lastMessage.attachments).toEqual([{ digest: old }]);
+  });
+
   it('validates attachments', async () => {
     const { a, conv } = await dm();
     const cases: Array<[string, unknown[]]> = [
-      ['bad sha', [photo({ sha256: 'xyz' })]],
+      ['bad digest', [photo({ digest: 'xyz' })]],
+      // A tab from before SHA-384: its 64-character SHA-256 hash isn't accepted on a new upload.
+      ['SHA-256 digest', [photo({ digest: 'a'.repeat(64) })]],
+      ['uppercase digest', [photo({ digest: 'A'.repeat(96) })]],
+      ['SHA-256 poster digest', [video({ posterDigest: 'c'.repeat(64) })]],
       ['svg', [photo({ mimeType: 'image/svg+xml' })]],
       ['image over the max', [photo({ size: config.media.maxImageBytes + 1 })]],
-      ['video without poster hash', [video({ posterSha256: null })]],
+      ['video without poster hash', [video({ posterDigest: null })]],
       ['11 attachments', Array.from({ length: 11 }, () => photo())],
       ['IMAGE kind with a video mime', [photo({ mimeType: 'video/mp4' })]],
     ];
@@ -712,6 +760,7 @@ describe('media metadata', () => {
     const attachment = models.find((m) => m.name === 'Attachment')!;
     expect(attachment.fields.map((f) => f.name).sort()).toEqual(
       [
+        'digest',
         'durationMs',
         'height',
         'id',
@@ -722,9 +771,8 @@ describe('media metadata', () => {
         'name',
         'position',
         'posterMime',
-        'posterSha256',
+        'posterDigest',
         'posterSize',
-        'sha256',
         'size',
         'thumbhash',
         'width',
