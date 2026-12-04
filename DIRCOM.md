@@ -112,11 +112,15 @@ the tab is visible.
   publishes the public halves and says which device sent each request. Both sides sign the
   handshake over the request id and both devices' ids and check the other's signature against the
   key *their own browser* trusts, so a server that rewrites the handshake can't sit in the middle.
-  A person's devices are trusted the first time your browser looks at them (the first time a
-  transfer needs them); one added later is held back until approved, a removed one is refused, and a known device
+  A person's devices are trusted the first time your browser looks at them (when a chat with them
+  opens); one added later is held back until approved, a removed one is refused, and a known device
   that shows up with a different key is refused for good. A browser without a device key (the first
   second after sign-in, or a server that refuses it) neither asks nor answers. See
   [CRYPTO.md](CRYPTO.md).
+- **You approve devices in the chat.** A banner ("Bob has a new device · added 2 min ago…") offers
+  Compare code, Approve, Not now and Reject; approving makes waiting transfers try again at once. A
+  tile that is waiting because of a device says so ("Approve Bob's new device to get this", or "This
+  device is still setting up its key") instead of looking stuck, and the viewer says the same.
 - **Plain HTTP is insecure.** The page's own code arrives unauthenticated there, so anyone on the
   path can swap in code that reads everything. Encryption on plain HTTP only stops passive
   recording. Serve jessDek over HTTPS.
@@ -154,8 +158,9 @@ the tab is visible.
   would need Redis (or similar) for events and sticky routing for relays.
 - **No server-side moderation is possible**, because the server never sees content.
 - **Devices are trusted on first look.** The devices someone has when your browser first looks at
-  them (the first time a transfer needs them) are trusted unchecked, so a server already malicious at that
-  moment could add one of its own. Comparing device codes closes that, but nothing makes anyone do it. A new device of someone you already know gets nothing until
+  them (when a chat with them opens) are trusted unchecked, so a server already malicious at that
+  moment could add one of its own. Comparing device codes, on their card or in Group info, closes
+  that, but nothing makes anyone do it. A new device of someone you already know gets nothing until
   it's approved.
 
 ---
@@ -170,5 +175,6 @@ the tab is visible.
 | Server: device keys | `apps/server/src/services/devices.ts` (public keys, who may see them, binding a socket to its device) |
 | Browser: engine | `apps/web/src/features/media/` (`prepare`, `store`, `worker` + `ops`, `peer`, `relay`, `secure`, `serve`, `fetch`, `signals`, `downloads`) |
 | Browser: device keys and trust | `apps/web/src/features/devices/` (`identity`: this browser's key; `trust`: whose devices it trusts) |
+| Browser: device screens | `apps/web/src/features/devices/` (`DeviceNotices`: the chat's banner and warning; `CompareDialog`; `DeviceCodes`: codes on a card and in Group info; `YourDevices`: Settings; `notice`: the new-device toast) |
 | Browser: interface | `apps/web/src/features/chat/media/` (tray, bubble, tiles, viewer), `apps/web/src/features/chat/Composer.tsx` |
-| Tests | `apps/server/test/`, `apps/web/src/features/media/*.test.ts`, `apps/web/src/features/devices/*.test.ts`, `e2e/tests/media.spec.ts`, `e2e/tests/encryption.spec.ts` |
+| Tests | `apps/server/test/`, `apps/web/src/features/media/*.test.ts`, `apps/web/src/features/devices/*.test.ts`, `e2e/tests/media.spec.ts`, `e2e/tests/encryption.spec.ts`, `e2e/tests/devices.spec.ts` |

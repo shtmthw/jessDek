@@ -1,7 +1,9 @@
 # CNSA_PLAN.md: CNSA 2.0 cryptography and device keys
 
 > **Status (2026-12-04):** phases A (16ac3cb), B (4e37cb1), the review fixes of §3a (3fcde0a) and
-> the hardening of §3b are done and committed. Phase C1 is built (§4a, as built); C2 is next. [CRYPTO.md](CRYPTO.md) describes the result and the rules every job follows.
+> the hardening of §3b are done and committed, and so are phases C1 (§4a, d0f9a8c) and C2 (§5a),
+> with their "as built" notes. [CRYPTO.md](CRYPTO.md) describes the result and the rules every job
+> follows.
 > Paths are relative to the repo root.
 
 ## 0. In one minute
@@ -273,14 +275,15 @@ none is set.
 replayed and cross-context signatures; an unapproved device; a key changing under a known device id;
 a requester lured to an untrusted holder. Server: `apps/server/test/devices.test.ts` and the pepper
 attacks. Unit: `apps/web/src/features/devices/*.test.ts`. `scripts/crypto-canaries.py` has nine more
-breaks (22 in all), each caught. The e2e for devices comes with C2's screens.
+breaks (22 in all), each caught. e2e: `e2e/tests/devices.spec.ts` (written against the trust store
+directly; C2 moved it onto the screens, see §5a).
 
-**Left for C2.** Call `refreshDevices(userId)` when a chat opens, to tighten first sight (for now a
-person is first looked at when a transfer needs them). A device that's pending holds back photos
-silently: tiles should say why (the download's `error` is `'UNTRUSTED_DEVICE'`, or `'NO_DEVICE'`
-while this browser has no key yet).
+**Left for C2 (done, §5a).** Calling `refreshDevices(userId)` when a chat opens tightens first sight
+(before, a person was first looked at when a transfer needed them). A device that's pending held
+back photos silently; tiles now say why (the download's `error` is `'UNTRUSTED_DEVICE'`, or
+`'NO_DEVICE'` while this browser has no key yet).
 
-## 5. Phase C2: device keys, screens (UI: Sonnet)
+## 5. Phase C2: device keys, screens (UI: Sonnet) — done, as built in §5a
 
 - **Approval banner** in chats with that person: "Bob has a new device · added 2 min ago. Photos and
   videos won't go to or from it until you approve." Actions: **Compare code**, **Approve**,
@@ -291,12 +294,72 @@ while this browser has no key yet).
 - A toast when one of your accounts signs in on a new device.
 - e2e for each, then docs: CRYPTO.md (signatures row, known limits), DIRCOM.md, README.
 
+## 5a. Phase C2 as built (Sonnet) — 2026-12-04
+
+Built as planned in §5, on the C1 API only (`devicesFor`, `pendingFor`, `approve`, `reject`,
+`fingerprintFor`, `onTrustChange`, `refreshDevices`, `getDevice`, `onDeviceChange`, all from
+`@/features/devices`, plus `MY_DEVICES` and `REMOVE_DEVICE`). Nothing changed in `pqc.ts`,
+`secure.ts`, the trust rules in `trust.ts` or the server's device checks.
+
+**Files** (`apps/web/src/features/devices/`): `useDevices.ts` (hooks over the trust store),
+`DeviceNotices.tsx` (the chat's banner and warning), `CompareDialog.tsx`, `DeviceCodes.tsx` (a
+person's codes, as a dialog and as a row), `YourDevices.tsx` (Settings), `Fingerprint.tsx` (the
+code, in six groups of five), `decisions.ts` (approve and reject, with their toasts), `notice.ts` (the
+toast's rule) and `testkit.ts` (a stand-in for the trust store in component tests). Touched
+elsewhere: `chat/ChatView.tsx`, `chat/GroupInfoDialog.tsx`, `chat/media/` (tile text),
+`card/CardDialog.tsx`, `card/CardPage.tsx`, `settings/SettingsPage.tsx`,
+`realtime/EventsProvider.tsx`, `lib/time.ts` (`formatAgo`).
+
+**What it does, and where it went beyond or differed from §5.**
+- **Banner.** One at a time per chat, the device that has waited longest, with "N more waiting after
+  this" when there are others. "Not now" hides it until the page is reloaded (in memory, for every
+  chat); it decides nothing. **Compare code** shows the new device's code and this device's, with
+  "They match · Approve" and "They don't match" (which rejects). A device whose key changed gets its
+  own warning (always shown, no buttons, can't be put off); a pending device whose key also changed
+  is only a warning. The banner is hidden when the server has media off and in message requests.
+- **First sight at chat open.** `ChatView` calls `refreshDevices` for each other member, one after
+  another, when the conversation is on screen (the store throttles repeats to once per 10 s per
+  person). Note the C1 rule that an empty list at first look still counts as seen: a person who has
+  no device yet at that moment gets their first one as a banner afterwards.
+- **Tiles.** `deriveView` reports `blocked: 'untrusted' | 'nodevice'` for a waiting download whose
+  error is `UNTRUSTED_DEVICE` or `NO_DEVICE`; the pill and the tile's accessible name say why
+  ("Approve Alice's new device to get this", "Approve a new device to get this" in a group, "Approve
+  your other device in Settings to get this" for your own, "This device is still setting up its
+  key"), and so does the viewer. Approving calls `retryUnavailable()`, so the photo comes at once
+  instead of at the next 60 s retry.
+- **Codes.** A **Device codes** button beside Copy link on a person’s card (dialog and `/@name` page) and a **Device
+  codes** item in each member's menu in Group info open a list of their devices, each with its code,
+  its standing, and Approve / Reject (or "Approve after all" for a rejected one; nothing for a key
+  that changed). The row is only there once this browser knows of a device of theirs: calling
+  `refreshDevices` for a stranger would make an empty list count as "seen" (the server returns `[]`
+  for people you share nothing with), so only chats ask.
+- **Settings → Your devices** (also reachable at `/settings#devices`). Each device: "This device" /
+  "Another device", added and last seen (or "Active now"), its standing, Remove. This device's code
+  is always shown; others' behind "Show code". Beyond §5: **Approve** for one of your own other
+  devices that's waiting, because C1 holds those back too and nothing else could release them. The
+  list fetches itself again when your account gains or loses a device. Remove asks first; removing
+  this device is the sign-out (`logout()`).
+- **Toast.** `DeviceAdded` for your own user id and a device that isn't this browser's: "New device
+  on your account", with Review → Settings → Your devices.
+- **Removing isn't revoking.** A removed device whose browser is still signed in makes a new key and
+  reconnects (C1), so contacts have to approve it again; signing out there ends it. The confirmation
+  says so, and CRYPTO.md lists it under known limits.
+
+**Tests.** Unit: `DeviceNotices`, `CompareDialog`, `DeviceCodes`, `YourDevices`, `Fingerprint`,
+`useDevices` and `notice` (against `testkit.ts`), `MediaGrid.blocked` (the tile text),
+`tileState` and `time`. e2e (`e2e/tests/devices.spec.ts`, no longer writing to the trust store):
+approval through the banner (a new device gets nothing until then, a removed one is refused); compare
+codes, the tile's reason and approval from the dialog with the photo arriving without a reload; "Not
+now" and Reject; a key changed under a device (the e2e database is edited with `runSql`) is
+blocked and can't be approved; the codes on a card and in Group info equal the ones in Settings;
+Settings → Your devices end to end; the toast.
+
 ## 6. Order
 
 1. ~~Commit phase A (with the earlier post-quantum work).~~ Done (16ac3cb).
 2. ~~B on Sonnet.~~ Done (4e37cb1), then the review fixes (3fcde0a) and hardening (§3b).
-3. ~~C1 on Opus.~~ Done (§4a).
-4. C2 on Sonnet.
+3. ~~C1 on Opus.~~ Done (§4a, d0f9a8c).
+4. ~~C2 on Sonnet.~~ Done (§5a).
 
 B and C1 touch some of the same files (`schema.prisma`, `gql.ts`, `signals.ts`), so run them one
 after the other, not in parallel.

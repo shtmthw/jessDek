@@ -133,14 +133,14 @@ export function MediaGrid({
 
   const stuck = views.findIndex((v) => v.phase === 'unavailable' || v.phase === 'failed');
   const stuckPhase = stuck >= 0 ? (views[stuck]!.phase as 'unavailable' | 'failed') : null;
-  const waitingText = stuckPhase ? pillText(stuckPhase, who) : undefined;
+  const waitingText = stuckPhase ? pillText(stuckPhase, who, views[stuck]!.blocked) : undefined;
 
   const tiles = visibleItems.map((item, i) => (
     <MediaTile
       key={item.key}
       item={item}
       view={views[i]!}
-      waiting={pillText('unavailable', who)}
+      waiting={pillText('unavailable', who, views[i]!.blocked)}
       name={senderName}
       alt={item.kind === 'VIDEO' ? `Video poster from ${senderName}` : `Photo from ${senderName}`}
       extra={

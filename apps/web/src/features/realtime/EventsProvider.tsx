@@ -8,7 +8,8 @@ import {
 import { useEffect, useRef, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
-import { onDeviceAdded, onDeviceRemoved, startDevices } from '@/features/devices';
+import { getDevice, onDeviceAdded, onDeviceRemoved, startDevices } from '@/features/devices';
+import { ownDeviceNotice } from '@/features/devices/notice';
 import {
   handleMediaRequested,
   handleMediaSignal,
@@ -258,9 +259,20 @@ export function EventsProvider({ children }: { children: ReactNode }) {
         case 'MediaSignal':
           handleMediaSignal(event);
           break;
-        case 'DeviceAdded':
+        case 'DeviceAdded': {
           void onDeviceAdded(event.device);
+          // Your own account got a device that isn't this browser: say so, in case it isn't you.
+          const notice = ownDeviceNotice(event.device, viewer.id, getDevice()?.deviceId);
+          if (notice)
+            toast(notice.title, {
+              description: notice.description,
+              action: {
+                label: notice.action,
+                onClick: () => navigateRef.current('/settings#devices'),
+              },
+            });
           break;
+        }
         case 'DeviceRemoved':
           void onDeviceRemoved(event.userId, event.deviceId);
           break;

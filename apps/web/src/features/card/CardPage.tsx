@@ -5,6 +5,7 @@ import { Link } from 'react-router';
 import { Button, buttonClass } from '@/components/Button';
 import { Wordmark } from '@/components/Wordmark';
 import { Skeleton } from '@/components/Skeleton';
+import { DeviceCodesButton } from '@/features/devices/DeviceCodes';
 import { spring } from '@/lib/motion';
 import { DealtCard } from './CardDialog';
 import { CardView, type CardUser } from './CardView';
@@ -100,13 +101,19 @@ export function CardPage({
               </Button>
             </>
           ) : (
-            <Button
-              variant="secondary"
-              className="flex-1"
-              onClick={() => void copyCardLink(username)}
-            >
-              <Link2 className="size-4" /> Copy link
-            </Button>
+            <>
+              <Button
+                variant="secondary"
+                className="flex-1"
+                onClick={() => void copyCardLink(username)}
+              >
+                <Link2 className="size-4" /> Copy link
+              </Button>
+              {/* Their devices' codes, once this browser knows of any (it learns them in a chat). */}
+              {signedIn ? (
+                <DeviceCodesButton userId={state.user.id} name={state.user.displayName} />
+              ) : null}
+            </>
           )}
         </div>
       ) : null}

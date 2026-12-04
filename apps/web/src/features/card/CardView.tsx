@@ -37,6 +37,8 @@ import { StickerArt, STICKER_BOX } from './stickers';
 import { CARD_H, CARD_W, cardTheme, fitSize, PAD, type CardTheme } from './theme';
 
 export interface CardUser {
+  /** Known for people from the server; the Device codes button needs it. */
+  id?: string;
   username: string;
   displayName: string;
   avatar: string | null;

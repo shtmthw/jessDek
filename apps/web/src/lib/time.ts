@@ -54,3 +54,19 @@ export function formatLastSeen(iso: string, now = new Date()): string {
   if (days === 1) return `Last seen yesterday`;
   return `Last seen ${monthDay(new Date(iso))}`;
 }
+
+/**
+ * How long ago something happened, as a phrase that follows "added" or "seen": "just now",
+ * "2 min ago", "3 hr ago", "yesterday", then a date. Empty for a time that can't be read.
+ */
+export function formatAgo(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const min = Math.floor(Math.max(0, now.getTime() - d.getTime()) / 60_000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const days = daysAgo(d, now);
+  if (days <= 0) return `${Math.floor(min / 60)} hr ago`;
+  if (days === 1) return 'yesterday';
+  return d.getFullYear() === now.getFullYear() ? monthDay(d) : `${monthDay(d)}, ${d.getFullYear()}`;
+}

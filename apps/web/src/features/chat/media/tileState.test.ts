@@ -1,6 +1,6 @@
 import type { Download } from '@/features/media/downloads';
 import type { MediaItem } from '@/lib/messages';
-import { deriveView, pillText } from './tileState';
+import { blockedBy, deriveView, pillText, viewerWaitingText } from './tileState';
 
 const photo: MediaItem = {
   key: 'a',
@@ -114,6 +114,74 @@ describe('pillText', () => {
     );
     expect(pillText('failed', { dm: true, mine: false, firstName: 'Alice' })).toBe(
       'Couldn’t load · Retry',
+    );
+  });
+});
+
+describe('waiting on a device key', () => {
+  const waiting = (error?: string): Download => ({ ...dl('unavailable'), error });
+
+  it('knows which errors are about devices', () => {
+    expect(blockedBy(waiting('UNTRUSTED_DEVICE'))).toBe('untrusted');
+    expect(blockedBy(waiting('NO_DEVICE'))).toBe('nodevice');
+    expect(blockedBy(waiting())).toBeUndefined();
+    expect(blockedBy(waiting('SOMETHING_ELSE'))).toBeUndefined();
+    expect(blockedBy(undefined)).toBeUndefined();
+    // Only a download that is waiting is blocked: a retry in flight is just busy.
+    expect(blockedBy({ ...dl('locating'), error: 'UNTRUSTED_DEVICE' })).toBeUndefined();
+  });
+
+  it('puts the reason on a waiting photo, and only then', () => {
+    expect(deriveView(photo, { image: waiting('UNTRUSTED_DEVICE') }, none)).toMatchObject({
+      phase: 'unavailable',
+      blocked: 'untrusted',
+    });
+    expect(deriveView(photo, { image: waiting('NO_DEVICE') }, none).blocked).toBe('nodevice');
+    expect(deriveView(photo, { image: waiting() }, none).blocked).toBeUndefined();
+    expect(deriveView(photo, { image: dl('ready') }, none).blocked).toBeUndefined();
+    // Once the file is on this device, an old error means nothing.
+    expect(
+      deriveView(photo, { image: waiting('UNTRUSTED_DEVICE') }, (s) => s === 'p-digest').blocked,
+    ).toBeUndefined();
+  });
+
+  it('puts the reason of the download that decides on a video', () => {
+    // The poster is what is missing.
+    expect(deriveView(video, { image: waiting('UNTRUSTED_DEVICE') }, none)).toMatchObject({
+      phase: 'unavailable',
+      blocked: 'untrusted',
+    });
+    // The poster is here; the file itself is what's waiting.
+    expect(
+      deriveView(video, { image: dl('ready'), file: waiting('UNTRUSTED_DEVICE') }, none).blocked,
+    ).toBe('untrusted');
+    // A stale poster error doesn't leak onto a tile that is only waiting for its file to be asked.
+    expect(deriveView(video, { image: dl('ready') }, none).blocked).toBeUndefined();
+  });
+
+  it('says why, in words', () => {
+    const dm = { dm: true, mine: false, firstName: 'Alice' };
+    expect(pillText('unavailable', dm, 'untrusted')).toBe('Approve Alice’s new device to get this');
+    expect(pillText('unavailable', { ...dm, dm: false }, 'untrusted')).toBe(
+      'Approve a new device to get this',
+    );
+    expect(pillText('unavailable', { ...dm, mine: true }, 'untrusted')).toBe(
+      'Approve your other device in Settings to get this',
+    );
+    expect(pillText('unavailable', dm, 'nodevice')).toBe('This device is still setting up its key');
+    // No reason: the old wording.
+    expect(pillText('unavailable', dm)).toBe('Waiting for Alice to come online');
+    // A failure is a failure, whatever else is true.
+    expect(pillText('failed', dm, 'untrusted')).toBe('Couldn’t load · Retry');
+  });
+
+  it('says why in the viewer too', () => {
+    expect(viewerWaitingText('untrusted', 'Alice')).toBe(
+      'Alice’s device isn’t approved yet. Approve it in the chat, then try again.',
+    );
+    expect(viewerWaitingText('nodevice', 'Alice')).toContain('setting up its key');
+    expect(viewerWaitingText(undefined, 'Alice')).toBe(
+      'Alice isn’t online right now. It will load when they’re back.',
     );
   });
 });

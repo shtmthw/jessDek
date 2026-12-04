@@ -16,7 +16,7 @@ import {
 import { AnimatePresence, motion, type Variants } from 'motion/react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { Link, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { Avatar } from '@/components/Avatar';
 import { Button, buttonClass } from '@/components/Button';
@@ -30,6 +30,7 @@ import * as mediaStore from '@/features/media/store';
 import { cn } from '@/lib/cn';
 import { resetSession } from '@/lib/apollo';
 import { retireDevice } from '@/features/devices';
+import { YourDevices } from '@/features/devices/YourDevices';
 import { BLOCKED_USERS, SIGN_OUT, UPDATE_PROFILE } from '@/lib/gql';
 import { prefersReducedMotion } from '@/lib/media';
 import { easeOut, exit, spring } from '@/lib/motion';
@@ -148,6 +149,16 @@ export function SettingsPage() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const hasMedia = (usage?.photos ?? 0) + (usage?.videos ?? 0) > 0;
+
+  // A link to Settings → Your devices (the "new device" toast) lands on that section.
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash !== '#devices') return;
+    const frame = requestAnimationFrame(() =>
+      document.getElementById('devices-heading')?.scrollIntoView({ block: 'start' }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [hash]);
 
   const dirty = displayName.trim() !== viewer.displayName && displayName.trim() !== '';
 
@@ -458,6 +469,14 @@ export function SettingsPage() {
             </AnimatePresence>
           </Section>
         )}
+
+        <Section
+          id="devices-heading"
+          title="Your devices"
+          description="Each browser you’re signed in on has its own key. Photos and videos only go between devices that approve each other."
+        >
+          <YourDevices userId={viewer.id} onRemoveThis={logout} />
+        </Section>
 
         <BlockedPeople />
 

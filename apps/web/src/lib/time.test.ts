@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { daysAgo, formatDayLabel, formatLastSeen, formatListTime } from './time';
+import { daysAgo, formatAgo, formatDayLabel, formatLastSeen, formatListTime } from './time';
 
 const NOW = new Date(2025, 5, 11, 15, 30);
 const local = (d: number, h = 12, m = 0, month = 5, year = 2025) =>
@@ -32,5 +32,19 @@ describe('time formatting', () => {
       'Last seen 5 min ago',
     );
     expect(formatLastSeen(local(10), NOW)).toBe('Last seen yesterday');
+  });
+
+  it('says how long ago something was added', () => {
+    const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+    expect(formatAgo(ago(20_000), NOW)).toBe('just now');
+    expect(formatAgo(ago(2 * 60_000), NOW)).toBe('2 min ago');
+    expect(formatAgo(ago(59 * 60_000), NOW)).toBe('59 min ago');
+    expect(formatAgo(ago(3 * 3_600_000), NOW)).toBe('3 hr ago');
+    expect(formatAgo(local(10), NOW)).toBe('yesterday');
+    expect(formatAgo(local(1, 12, 0, 4), NOW)).toMatch(/May/);
+    expect(formatAgo(local(1, 12, 0, 4, 2024), NOW)).toMatch(/2024/);
+    // A clock that runs ahead of ours is "just now", not a negative number.
+    expect(formatAgo(new Date(NOW.getTime() + 60_000).toISOString(), NOW)).toBe('just now');
+    expect(formatAgo('not a date', NOW)).toBe('');
   });
 });

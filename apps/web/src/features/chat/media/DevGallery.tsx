@@ -110,6 +110,16 @@ export default function DevGallery() {
       view({ phase: 'unavailable' }),
     ],
     [
+      'photo · new device (approve)',
+      make('p-untrusted', 'IMAGE', 1200, 800, 330, {}, false),
+      view({ phase: 'unavailable', blocked: 'untrusted' }),
+    ],
+    [
+      'photo · no device key yet',
+      make('p-nodevice', 'IMAGE', 1200, 800, 180, {}, false),
+      view({ phase: 'unavailable', blocked: 'nodevice' }),
+    ],
+    [
       'photo · failed',
       make('p-fail', 'IMAGE', 1200, 800, 10, {}, false),
       view({ phase: 'failed' }),
@@ -165,14 +175,18 @@ export default function DevGallery() {
                 <MediaTile
                   item={item}
                   view={v}
-                  waiting="Waiting for Alice to come online"
+                  waiting={pillText('unavailable', who, v.blocked)}
                   name="Alice"
                   alt="Gallery photo"
                   onActivate={noop}
                   onCancel={noop}
                 />
                 {v.phase === 'unavailable' || v.phase === 'failed' ? (
-                  <MediaPill phase={v.phase} text={pillText(v.phase, who)} onRetry={noop} />
+                  <MediaPill
+                    phase={v.phase}
+                    text={pillText(v.phase, who, v.blocked)}
+                    onRetry={noop}
+                  />
                 ) : null}
               </Frame>
             ))}

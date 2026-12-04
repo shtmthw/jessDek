@@ -2,6 +2,7 @@ import { useApolloClient, useMutation, useQuery } from '@apollo/client';
 import {
   Ban,
   Crown,
+  Fingerprint,
   LogOut,
   MoreHorizontal,
   ChevronRight,
@@ -22,6 +23,7 @@ import { Dialog } from '@/components/Dialog';
 import { Input } from '@/components/Input';
 import { Menu, MenuItem } from '@/components/Menu';
 import { Switch } from '@/components/Switch';
+import { DeviceCodesDialog } from '@/features/devices/DeviceCodes';
 import { removeConversation } from '@/lib/cacheUpdates';
 import {
   ADD_MEMBERS,
@@ -70,6 +72,8 @@ export function GroupInfoDialog({
   const [name, setName] = useState(conversation.title);
   const [adding, setAdding] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  /** Whose device codes are open (their own dialog, on top of this one). */
+  const [codesFor, setCodesFor] = useState<Pick<User, 'id' | 'displayName'> | null>(null);
   const [renameGroup, rename] = useMutation(RENAME_GROUP);
   const [addMembers] = useMutation(ADD_MEMBERS);
   const [cancelInvite] = useMutation(CANCEL_INVITE);
@@ -277,6 +281,9 @@ export function GroupInfoDialog({
                     </Button>
                   }
                 >
+                  <MenuItem icon={Fingerprint} onSelect={() => setCodesFor(m)}>
+                    Device codes
+                  </MenuItem>
                   {blocked.has(m.id) ? (
                     <MenuItem icon={ShieldCheck} onSelect={() => void actions.unblock(m)}>
                       Unblock
@@ -412,6 +419,15 @@ export function GroupInfoDialog({
           </motion.div>
         )}
       </AnimatePresence>
+
+      <DeviceCodesDialog
+        open={codesFor !== null}
+        onOpenChange={(next) => {
+          if (!next) setCodesFor(null);
+        }}
+        userId={codesFor?.id ?? ''}
+        name={(codesFor?.displayName ?? '').split(' ')[0] ?? ''}
+      />
     </Dialog>
   );
 }

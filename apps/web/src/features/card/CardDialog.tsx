@@ -5,6 +5,7 @@ import { Link } from 'react-router';
 import { Button, buttonClass } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { Skeleton } from '@/components/Skeleton';
+import { DeviceCodesButton } from '@/features/devices/DeviceCodes';
 import { easeOut } from '@/lib/motion';
 import { useCardFontGate } from './fonts';
 import { CardView, type CardUser } from './CardView';
@@ -145,6 +146,8 @@ export function CardDialog({
               {own ? <Share className="size-4" /> : <Link2 className="size-4" />}
               {own ? 'Share' : 'Copy link'}
             </Button>
+            {/* Their devices' codes, once this browser knows of any (it learns them in a chat). */}
+            {own ? null : <DeviceCodesButton userId={user.id} name={user.displayName} />}
           </div>
         )}
       </div>

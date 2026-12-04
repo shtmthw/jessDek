@@ -82,7 +82,17 @@ from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today
   so that can't happen honestly. Photos and videos never go to or come from a device that isn't
   trusted: a holder doesn't answer it, a requester skips it (`UNTRUSTED_DEVICE`).
 - **Fingerprints** let two people check a device in person or on a call: 30 digits in six groups of
-  five (SHA-384 of the user id, device id and key).
+  five (SHA-384 of the user id, device id and key). A device's code is on its owner's card and in
+  Group info (**Device codes**), and your own devices' codes are in **Settings → Your devices**.
+- **The screens.** A chat with someone who has a new device shows a banner: *"Bob has a new device ·
+  added 2 min ago. Photos and videos won't go to or from it until you approve."* with **Compare
+  code** (their code and your device's), **Approve**, **Not now** (until the page is reloaded) and
+  **Reject** in its menu. A device whose key changed gets a warning with nothing to approve. A photo
+  or video waiting on a device says so on its tile ("Approve Bob's new device to get this"). When a
+  chat opens, this browser looks at every other member's devices, so the devices they have *then*
+  are the ones it trusts. **Settings → Your devices** lists your own with when each was added and
+  last seen, marks this one, and can remove any (removing this one signs you out). A toast tells
+  you when your own account gains a device.
 
 ## 2. Every job, and where it stands
 
@@ -121,19 +131,19 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
 
 ## 4. Known limits
 
-- **Trust on first look.** The devices a person has when a browser first looks at them (the first
-  time a transfer needs them) are trusted without a check, so a server that was already malicious at that
-  moment could slip in a device of its own then. Comparing fingerprints is the check, and nothing
-  makes anyone do it. Every device added later is held back until approved. A person
-  with no device at that moment counts as looked at too, so their first device later is pending
-  rather than trusted quietly.
-- **Removing a device doesn't end its session.** If that browser is still signed in, it
+- **Trust on first look.** The devices a person has when a browser first looks at them (when a chat
+  with them opens) are trusted without a check, so a server that was already malicious at that
+  moment could slip in a device of its own then. Comparing codes (card, Group info) is the check,
+  and nothing makes anyone do it. Every device added later is held back until approved. A person
+  with no device at that moment counts as looked at too, so their first device later shows up as a
+  banner rather than being trusted quietly.
+- **Removing a device in Settings doesn't end its session.** If that browser is still signed in, it
   sees its key was removed, makes a new one and reconnects, and your contacts have to approve the
   new device. To cut a browser off for good, sign out there (which removes its key first).
 - **The device key's seed can be read by script on the page** (browsers have no ML-DSA in WebCrypto,
   so it can't be a non-extractable key). Script injected into the page could read the chats anyway.
 - **A session that expired before sign-out** can't remove its device on the server; the key is
-  deleted in the browser, and the server keeps listing the device until it's removed (`removeDevice`).
+  deleted in the browser, and the server keeps listing the device until it's removed in Settings.
 - **The pepper only helps if it stays apart from the database.** If an attacker gets both, it is
   argon2id alone. Back the pepper up with the database: without it nobody can sign in. There is no
   rotation yet (a different pepper stops the server at startup rather than locking everyone out).

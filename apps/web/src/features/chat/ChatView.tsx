@@ -29,6 +29,8 @@ import { Avatar } from '@/components/Avatar';
 import { Button, buttonClass } from '@/components/Button';
 import { Menu, MenuItem, MenuSeparator } from '@/components/Menu';
 import { Skeleton } from '@/components/Skeleton';
+import { refreshDevices } from '@/features/devices';
+import { DeviceNotices } from '@/features/devices/DeviceNotices';
 import { useMediaConfig } from '@/features/media/config';
 import { PrepareError, toInput, type PreparedAttachment } from '@/features/media/prepare';
 import * as mediaStore from '@/features/media/store';
@@ -218,6 +220,28 @@ function ChatScreen({ id }: { id: string }) {
     fetchPolicy: 'cache-first',
   });
   const conversation = list?.conversations.find((c) => c.id === id);
+
+  // First sight of the people in this chat happens now, not when a photo first needs them: the
+  // devices they have at this moment are the ones this browser trusts (CNSA_PLAN.md §4). Later
+  // opens just look for new ones (the store throttles repeats).
+  const otherIds = useMemo(
+    () => (conversation?.members ?? []).filter((m) => m.id !== viewer.id).map((m) => m.id),
+    [conversation?.members, viewer.id],
+  );
+  const otherKey = otherIds.join(',');
+  useEffect(() => {
+    const ids = otherKey ? otherKey.split(',') : [];
+    let live = true;
+    void (async () => {
+      for (const userId of ids) {
+        if (!live) return;
+        await refreshDevices(userId).catch(() => undefined);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [otherKey]);
 
   // The chat's theme (or the one being tried), and in groups each member's colour.
   const savedTheme = conversation?.theme ?? null;
@@ -793,6 +817,9 @@ function ChatScreen({ id }: { id: string }) {
 
         <div data-chat-wall className="relative isolate flex min-h-0 flex-1 flex-col">
           <ChatWallpaper spec={spec} />
+          {mediaEnabled && !request ? (
+            <DeviceNotices people={conversation.members.filter((m) => m.id !== viewer.id)} />
+          ) : null}
           {error && !data ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
               <p className="font-semibold">Couldn’t load messages</p>

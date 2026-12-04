@@ -42,3 +42,13 @@ export function resetDatabase(databaseUrl: string) {
     { cwd: root, env, stdio: 'pipe', shell: '/bin/bash' },
   );
 }
+
+/** Runs one SQL statement on the e2e database, for a test that has to change what the server holds. */
+export function runSql(databaseUrl: string, sql: string) {
+  execSync('npx prisma db execute --schema apps/server/prisma/schema.prisma --stdin', {
+    cwd: root,
+    env: { ...process.env, DATABASE_URL: databaseUrl },
+    input: sql,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}

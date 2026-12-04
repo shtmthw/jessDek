@@ -31,6 +31,7 @@ import { Linkify } from '../Linkify';
 import { imageDigest, toRef } from './items';
 import { blurDataUrl, useMediaUrl } from './MediaTile';
 import { ProgressRing } from './ProgressRing';
+import { blockedBy, viewerWaitingText } from './tileState';
 
 /** One photo or video in the order of the chat, with who sent it. */
 export interface ViewerEntry {
@@ -189,6 +190,7 @@ function Slide({
   }, [isVideo, ready, src, item.digest, item.mimeType]);
 
   const waiting = download?.status === 'unavailable';
+  const blocked = blockedBy(download);
   const failed = download?.status === 'failed';
   const ref = toRef(item);
   const alt = entry.caption || `Photo from ${entry.senderName}, ${formatClock(entry.createdAt)}`;
@@ -236,9 +238,7 @@ function Slide({
           {waiting || failed ? (
             <>
               <p className="max-w-xs text-balance">
-                {waiting
-                  ? `${first} isn’t online right now. It will load when they’re back.`
-                  : 'Couldn’t load this.'}
+                {waiting ? viewerWaitingText(blocked, first) : 'Couldn’t load this.'}
               </p>
               <button
                 type="button"
