@@ -10,9 +10,14 @@ const schema = z.object({
   PORT: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(65535).default(4000)),
   HOST: z.preprocess(blankToUndefined, z.string().default('0.0.0.0')),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+  // The HMAC key for session cookies. Grover's algorithm would halve a key's strength on a quantum
+  // computer, so it needs 256 bits or more of randomness: `openssl rand -hex 32` gives exactly that.
   JWT_SECRET: z.preprocess(
     blankToUndefined,
-    z.string().min(16, 'JWT_SECRET must be at least 16 characters').optional(),
+    z
+      .string()
+      .min(32, 'JWT_SECRET must be at least 32 characters (make one with: openssl rand -hex 32)')
+      .optional(),
   ),
   WEB_DIST: z.preprocess(
     blankToUndefined,

@@ -158,11 +158,8 @@ export const resolvers = {
     ) => media.requestMedia(ctx, args.attachmentId, args.part),
     sendSignal: (_: unknown, { input }: { input: unknown }, ctx: Context) =>
       media.sendSignal(ctx, input),
-    openRelay: (
-      _: unknown,
-      args: { requestId: string; holderPeerId: string; key?: string | null },
-      ctx: Context,
-    ) => media.openRelay(ctx, args.requestId, args.holderPeerId, args.key),
+    openRelay: (_: unknown, args: { requestId: string; holderPeerId: string }, ctx: Context) =>
+      media.openRelay(ctx, args.requestId, args.holderPeerId),
     markRead: (_: unknown, { conversationId }: { conversationId: string }, ctx: Context) =>
       conversations.markRead(requireUser(ctx), conversationId),
     setTyping: (_: unknown, { conversationId }: { conversationId: string }, ctx: Context) =>

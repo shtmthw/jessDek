@@ -1,0 +1,207 @@
+// @vitest-environment node
+import { HANDSHAKE_TIMEOUT_MS } from './limits';
+import { HandshakeError, SEAL_OVERHEAD, secureChannel } from './secure';
+import { pair } from './testChannels';
+
+type Frame = string | ArrayBuffer;
+
+const received = (ch: { onmessage: ((d: Frame) => void) | null }) => {
+  const got: Frame[] = [];
+  ch.onmessage = (d) => got.push(d);
+  return got;
+};
+const closedFlag = (ch: { onclose: (() => void) | null }) => {
+  const state = { closed: false };
+  ch.onclose = () => (state.closed = true);
+  return state;
+};
+const contains = (hay: Frame, needle: string) =>
+  typeof hay === 'string' ? hay.includes(needle) : Buffer.from(hay).includes(Buffer.from(needle));
+const text = (d: Frame) => (typeof d === 'string' ? d : new TextDecoder().decode(d));
+const codeOf = (p: Promise<unknown>) =>
+  p.then(
+    () => 'resolved',
+    (e: unknown) => (e instanceof HandshakeError ? e.code : String(e)),
+  );
+
+/** A pipe with the post-quantum layer on both ends, handshake done. */
+async function sealedPair() {
+  const p = pair();
+  const [holder, requester] = await Promise.all([
+    secureChannel(p.holder, 'holder'),
+    secureChannel(p.requester, 'requester'),
+  ]);
+  return { ...p, raw: { holder: p.holder, requester: p.requester }, holder, requester };
+}
+
+describe('post-quantum channel', () => {
+  it('opens with an ML-KEM-1024 + P-384 handshake, then the pipe only carries ciphertext', async () => {
+    const { raw, holder, requester } = await sealedPair();
+    // HELLO: tag, version, KEM public key. ACCEPT: tag, version, KEM ciphertext.
+    const head = (f: Frame) => [...new Uint8Array(f as ArrayBuffer).subarray(0, 2)];
+    expect(head(raw.requester.sent[0]!)).toEqual([0x01, 1]);
+    expect((raw.requester.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665);
+    expect(head(raw.holder.sent[0]!)).toEqual([0x02, 1]);
+    expect((raw.holder.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665);
+
+    const atHolder = received(holder);
+    const atRequester = received(requester);
+    requester.send('{"t":"get","requestId":"secret-request","offset":0}');
+    holder.send(new TextEncoder().encode('PLAINTEXT-FILE-BYTES').buffer);
+    holder.send('{"t":"done"}');
+    await vi.waitFor(() => expect(atRequester).toHaveLength(2));
+
+    expect(atHolder).toEqual(['{"t":"get","requestId":"secret-request","offset":0}']);
+    expect(atRequester[0]).toBeInstanceOf(ArrayBuffer);
+    expect(text(atRequester[0]!)).toBe('PLAINTEXT-FILE-BYTES');
+    expect(atRequester[1]).toBe('{"t":"done"}');
+
+    const wire = [...raw.requester.sent, ...raw.holder.sent];
+    expect(wire).toHaveLength(5);
+    for (const frame of wire) {
+      expect(typeof frame).not.toBe('string');
+      for (const secret of ['secret-request', 'PLAINTEXT', '{"t":', '"done"'])
+        expect(contains(frame, secret)).toBe(false);
+    }
+    // Type byte + GCM tag on top of the payload.
+    expect((raw.holder.sent[1] as ArrayBuffer).byteLength).toBe(20 + SEAL_OVERHEAD);
+    expect(holder.maxMessageSize).toBe(raw.holder.maxMessageSize - SEAL_OVERHEAD);
+  });
+
+  it('makes a new key for every channel', async () => {
+    const a = await sealedPair();
+    const b = await sealedPair();
+    a.holder.send('same');
+    b.holder.send('same');
+    await vi.waitFor(() => expect(b.raw.holder.sent).toHaveLength(2));
+    await vi.waitFor(() => expect(a.raw.holder.sent).toHaveLength(2));
+    const hex = (f: Frame) => Buffer.from(f as ArrayBuffer).toString('hex');
+    expect(hex(a.raw.requester.sent[0]!)).not.toBe(hex(b.raw.requester.sent[0]!));
+    expect(hex(a.raw.holder.sent[1]!)).not.toBe(hex(b.raw.holder.sent[1]!));
+  });
+
+  it('queues frames that arrive before a handler is set', async () => {
+    const { raw, holder, requester } = await sealedPair();
+    holder.send('early');
+    await vi.waitFor(() => expect(raw.holder.sent).toHaveLength(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received(requester)).toEqual(['early']);
+  });
+
+  it('counts frames still being encrypted as buffered', async () => {
+    const { holder } = await sealedPair();
+    holder.send(new Uint8Array(40_000).buffer);
+    expect(holder.bufferedAmount).toBeGreaterThanOrEqual(40_000);
+  });
+
+  it('closes on an altered frame', async () => {
+    const { holder, requester, setTamper } = await sealedPair();
+    const got = received(requester);
+    const state = closedFlag(requester);
+    setTamper((f) => {
+      const copy = new Uint8Array(f as ArrayBuffer).slice();
+      copy[copy.length - 1]! ^= 0xff;
+      return [copy.buffer];
+    });
+    holder.send(new Uint8Array([1, 2, 3]).buffer);
+    await vi.waitFor(() => expect(state.closed).toBe(true));
+    expect(got).toEqual([]);
+  });
+
+  it('closes on a replayed frame', async () => {
+    const { holder, requester, setTamper } = await sealedPair();
+    const got = received(requester);
+    const state = closedFlag(requester);
+    setTamper((f) => [f, f]); // the relay sends every frame twice
+    holder.send('{"t":"done"}');
+    await vi.waitFor(() => expect(state.closed).toBe(true));
+    expect(got).toEqual(['{"t":"done"}']);
+  });
+
+  it('closes on a dropped frame', async () => {
+    const { holder, requester, setTamper } = await sealedPair();
+    const got = received(requester);
+    const state = closedFlag(requester);
+    let dropped = false;
+    setTamper((f) => (dropped ? [f] : ((dropped = true), [])));
+    holder.send('first');
+    holder.send('second');
+    await vi.waitFor(() => expect(state.closed).toBe(true));
+    expect(got).toEqual([]);
+  });
+
+  it('closes on a frame reflected back at its sender', async () => {
+    const { raw, requester } = await sealedPair();
+    const state = closedFlag(requester);
+    requester.send('{"t":"get"}');
+    await vi.waitFor(() => expect(raw.requester.sent).toHaveLength(2));
+    raw.requester.onmessage?.(raw.requester.sent[1]!); // its own frame, bounced back
+    await vi.waitFor(() => expect(state.closed).toBe(true));
+  });
+
+  it('ends up with mismatched keys when the handshake is altered, so nothing gets through', async () => {
+    const p = pair();
+    p.setTamper((f) => {
+      const bytes = new Uint8Array(f as ArrayBuffer);
+      if (bytes[0] !== 0x02 || bytes.length !== 2 + 1665) return [f];
+      const copy = bytes.slice();
+      copy[500]! ^= 0x01; // a flipped bit in the ML-KEM part of the ciphertext
+      return [copy.buffer];
+    });
+    const [holder, requester] = await Promise.all([
+      secureChannel(p.holder, 'holder'),
+      secureChannel(p.requester, 'requester'),
+    ]);
+    const got = received(holder);
+    const state = closedFlag(holder);
+    requester.send('{"t":"get"}');
+    await vi.waitFor(() => expect(state.closed).toBe(true));
+    expect(got).toEqual([]);
+  });
+
+  it('refuses a first frame that isn’t a handshake (an older tab, or garbage)', async () => {
+    const p = pair();
+    const holder = secureChannel(p.holder, 'holder');
+    p.requester.send('{"t":"get","requestId":"r","offset":0}');
+    expect(await codeOf(holder)).toBe('PROTOCOL');
+    expect(p.holder.closed).toBe(true);
+
+    const q = pair();
+    const requester = secureChannel(q.requester, 'requester');
+    q.holder.send(new Uint8Array(2 + 1665).buffer); // the right length, but no ACCEPT tag
+    expect(await codeOf(requester)).toBe('PROTOCOL');
+    expect(q.requester.closed).toBe(true);
+  });
+
+  it('refuses a handshake from another protocol version', async () => {
+    const p = pair();
+    p.setTamper((f) => {
+      const copy = new Uint8Array(f as ArrayBuffer).slice();
+      if (copy[0] === 0x01) copy[1] = 2; // a HELLO from a newer (or older) tab
+      return [copy.buffer];
+    });
+    const holder = secureChannel(p.holder, 'holder');
+    void secureChannel(p.requester, 'requester').catch(() => undefined);
+    expect(await codeOf(holder)).toBe('PROTOCOL');
+  });
+
+  it('gives up when the other side never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = pair();
+      const requester = codeOf(secureChannel(p.requester, 'requester'));
+      await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS + 1);
+      expect(await requester).toBe('TIMEOUT');
+      expect(p.requester.closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails the handshake when the pipe closes first', async () => {
+    const p = pair();
+    const requester = codeOf(secureChannel(p.requester, 'requester'));
+    p.holder.kill();
+    expect(await requester).toBe('CLOSED');
+  });
+});

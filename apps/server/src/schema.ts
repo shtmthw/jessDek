@@ -139,8 +139,8 @@ export const typeDefs = /* GraphQL */ `
     requestMedia(attachmentId: ID!, part: MediaPart!): MediaRequest!
     "Live connection only. Passes a WebRTC signal to a device taking part in a live media request."
     sendSignal(input: SignalInput!): Boolean!
-    "Live connection only. Opens an in-memory relay to a holder when a direct connection isn't possible. Returns the relay id."
-    openRelay(requestId: ID!, holderPeerId: ID!, key: String): String!
+    "Live connection only. Opens an in-memory relay to a holder when a direct connection isn't possible. Returns the relay id. The two browsers encrypt everything they send through it end to end, with a key the server never sees."
+    openRelay(requestId: ID!, holderPeerId: ID!): String!
     markRead(conversationId: ID!): Conversation!
     setTyping(conversationId: ID!): Boolean!
   }

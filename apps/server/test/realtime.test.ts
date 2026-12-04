@@ -554,7 +554,7 @@ describe('media signaling', () => {
 
 describe('media relay', () => {
   const REQUEST_MEDIA = `mutation($a: ID!) { requestMedia(attachmentId: $a, part: FILE) { requestId candidates } }`;
-  const OPEN_RELAY = `mutation($r: ID!, $h: ID!, $k: String) { openRelay(requestId: $r, holderPeerId: $h, key: $k) }`;
+  const OPEN_RELAY = `mutation($r: ID!, $h: ID!) { openRelay(requestId: $r, holderPeerId: $h) }`;
   const SEND_PHOTO = `mutation($c: ID!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
   const raw: WebSocket[] = [];
   afterEach(() => raw.splice(0).forEach((w) => w.terminate()));
@@ -606,7 +606,7 @@ describe('media relay', () => {
 
   it('pipes bytes and control frames between exactly the two devices', async () => {
     const { a, b, pa, pb, holder, requester, requestId } = await live();
-    const res = await requester.request(OPEN_RELAY, { r: requestId, h: pa, k: '' });
+    const res = await requester.request(OPEN_RELAY, { r: requestId, h: pa });
     expect(res.errors).toBeUndefined();
     const relayId = res.data!.openRelay as string;
     await until(() => types(holder, 'MediaSignal').length > 0);
@@ -614,7 +614,7 @@ describe('media relay', () => {
       type: 'RELAY',
       requestId,
       fromPeerId: pb,
-      payload: JSON.stringify({ relayId, key: '' }),
+      payload: JSON.stringify({ relayId }), // no key: the browsers agree one between themselves
     });
 
     const h = await joinRelay(a.cookie, relayId, pa);
@@ -639,8 +639,7 @@ describe('media relay', () => {
 
   it('refuses anyone but the two devices it was opened for', async () => {
     const { a, b, eve, pa, requester, requestId } = await live();
-    const relayId = (await requester.request(OPEN_RELAY, { r: requestId, h: pa, k: '' })).data!
-      .openRelay;
+    const relayId = (await requester.request(OPEN_RELAY, { r: requestId, h: pa })).data!.openRelay;
     const pb2 = randomUUID();
     listen(b.cookie, pb2); // Bob's other tab
     await settle();
@@ -656,24 +655,21 @@ describe('media relay', () => {
   it('only lets the requester open a relay, to a holder that was asked', async () => {
     const { pa, pb, holder, requester, requestId } = await live();
     const code = (r: Awaited<ReturnType<typeof holder.request>>) => r.errors?.[0]?.extensions?.code;
-    expect(code(await holder.request(OPEN_RELAY, { r: requestId, h: pb, k: '' }))).toBe(
+    expect(code(await holder.request(OPEN_RELAY, { r: requestId, h: pb }))).toBe('FORBIDDEN');
+    expect(code(await requester.request(OPEN_RELAY, { r: requestId, h: randomUUID() }))).toBe(
       'FORBIDDEN',
     );
-    expect(
-      code(await requester.request(OPEN_RELAY, { r: requestId, h: randomUUID(), k: '' })),
-    ).toBe('FORBIDDEN');
-    expect(code(await requester.request(OPEN_RELAY, { r: requestId, h: pa, k: 'short' }))).toBe(
-      'BAD_USER_INPUT',
-    );
-    expect(
-      code(await requester.request(OPEN_RELAY, { r: requestId, h: pa, k: 'A'.repeat(43) })),
-    ).toBeUndefined();
+    // Older clients handed their AES key to the server here. That argument is gone, so the
+    // server can't be given key material even by mistake.
+    const withKey = `mutation($r: ID!, $h: ID!, $k: String) { openRelay(requestId: $r, holderPeerId: $h, key: $k) }`;
+    const legacy = await requester.request(withKey, { r: requestId, h: pa, k: 'A'.repeat(43) });
+    expect(legacy.errors?.[0]?.message).toMatch(/Unknown argument "key"/);
+    expect(code(await requester.request(OPEN_RELAY, { r: requestId, h: pa }))).toBeUndefined();
   });
 
   it('closes with 4413 when the holder sends more than the file', async () => {
     const { a, b, pa, pb, requester, requestId } = await live(1000);
-    const relayId = (await requester.request(OPEN_RELAY, { r: requestId, h: pa, k: '' })).data!
-      .openRelay;
+    const relayId = (await requester.request(OPEN_RELAY, { r: requestId, h: pa })).data!.openRelay;
     const h = await joinRelay(a.cookie, relayId, pa);
     const r = await joinRelay(b.cookie, relayId, pb);
     h.ws!.send(Buffer.alloc(40_000));
@@ -685,19 +681,17 @@ describe('media relay', () => {
   it('closes with 4408 when the other side never joins', async () => {
     relayTimeouts.joinMs = 300;
     const { a, pa, requester, requestId } = await live();
-    const relayId = (await requester.request(OPEN_RELAY, { r: requestId, h: pa, k: '' })).data!
-      .openRelay;
+    const relayId = (await requester.request(OPEN_RELAY, { r: requestId, h: pa })).data!.openRelay;
     const h = await joinRelay(a.cookie, relayId, pa);
     expect(await h.closed).toBe(4408);
   });
 
   it('can be turned off', async () => {
     const { a, pa, requester, requestId } = await live();
-    const relayId = (await requester.request(OPEN_RELAY, { r: requestId, h: pa, k: '' })).data!
-      .openRelay;
+    const relayId = (await requester.request(OPEN_RELAY, { r: requestId, h: pa })).data!.openRelay;
     config.media.relay = false;
     try {
-      const res = await requester.request(OPEN_RELAY, { r: requestId, h: pa, k: '' });
+      const res = await requester.request(OPEN_RELAY, { r: requestId, h: pa });
       expect(res.errors![0]!.extensions!.code).toBe('FORBIDDEN');
       expect((await joinRelay(a.cookie, relayId, pa)).status).toBe(403);
     } finally {

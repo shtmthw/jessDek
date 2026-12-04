@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { rgbaToThumbHash } from 'thumbhash';
 import { SNIFF_BYTES } from './format';
 import { HASH_SLICE_BYTES, MAX_DIMENSION, PHOTO, THUMBHASH_MAX } from './limits';

@@ -28,6 +28,8 @@ export const HASH_SLICE_BYTES = 4 * MiB;
 
 export const HAVE_WAIT_MS = 1500;
 export const ICE_TIMEOUT_MS = 8000;
+/** The post-quantum handshake that opens every transfer (secure.ts). */
+export const HANDSHAKE_TIMEOUT_MS = 10_000;
 export const IDLE_PEER_CLOSE_MS = 60_000;
 /** No frame for this long during a transfer means the other side is gone. */
 export const TRANSFER_IDLE_MS = 30_000;

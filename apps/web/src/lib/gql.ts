@@ -798,14 +798,12 @@ export const SEND_SIGNAL: Doc<
   }
 `;
 
-export const OPEN_RELAY: Doc<
-  { openRelay: string },
-  { requestId: string; holderPeerId: string; key: string }
-> = gql`
-  mutation OpenRelay($requestId: ID!, $holderPeerId: ID!, $key: String) {
-    openRelay(requestId: $requestId, holderPeerId: $holderPeerId, key: $key)
-  }
-`;
+export const OPEN_RELAY: Doc<{ openRelay: string }, { requestId: string; holderPeerId: string }> =
+  gql`
+    mutation OpenRelay($requestId: ID!, $holderPeerId: ID!) {
+      openRelay(requestId: $requestId, holderPeerId: $holderPeerId)
+    }
+  `;
 
 export const SET_CHAT_THEME: Doc<
   { setChatTheme: Conversation },

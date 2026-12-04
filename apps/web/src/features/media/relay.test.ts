@@ -1,24 +1,22 @@
 // @vitest-environment node
-import { wrapRelay } from './relay';
+import { relayChannel } from './relay';
+import { secureChannel } from './secure';
 
 vi.mock('./wsRequest', () => ({ wsRequest: vi.fn(), signal: vi.fn() }));
 
-/** Two fake WebSockets joined by a "relay" that can watch, drop, tamper with or replay frames. */
+/** Two fake WebSockets joined by a "relay" that records every frame it forwards. */
 function sockets() {
   const wire: Uint8Array[] = [];
-  let tamper: ((frame: Uint8Array) => Uint8Array[]) | null = null;
   class FakeSocket extends EventTarget {
     other!: FakeSocket;
     readyState = 1;
     bufferedAmount = 0;
     binaryType = 'arraybuffer';
-    onmessage: ((e: { data: ArrayBuffer }) => void) | null = null;
+    onmessage: ((e: { data: ArrayBuffer | string }) => void) | null = null;
     send(data: Uint8Array) {
       const frame = new Uint8Array(data);
       wire.push(frame);
-      const frames = tamper ? tamper(frame) : [frame];
-      for (const f of frames)
-        setTimeout(() => this.other.onmessage?.({ data: f.slice().buffer }), 0);
+      setTimeout(() => this.other.onmessage?.({ data: frame.slice().buffer }), 0);
     }
     close() {
       if (this.readyState === 3) return;
@@ -33,102 +31,64 @@ function sockets() {
   const b = new FakeSocket();
   a.other = b;
   b.other = a;
-  return { a, b, wire, setTamper: (fn: typeof tamper) => (tamper = fn) };
+  return { a, b, wire };
 }
 
 vi.stubGlobal('WebSocket', { OPEN: 1 });
 
-const key = () =>
-  crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-const received = (ch: ReturnType<typeof wrapRelay>) => {
-  const got: (string | ArrayBuffer)[] = [];
-  ch.onmessage = (d) => got.push(d);
-  return got;
-};
+const asWs = (s: unknown) => s as WebSocket;
 const contains = (hay: Uint8Array, needle: string) =>
   Buffer.from(hay).includes(Buffer.from(needle));
 
 describe('relay framing', () => {
-  it('encrypts both ways, so the relay never sees plaintext', async () => {
-    const k = await key();
+  it('sends type-prefixed frames and queues what arrives before a handler is set', async () => {
     const { a, b, wire } = sockets();
-    const requester = wrapRelay(a as unknown as WebSocket, k, 'requester');
-    const holder = wrapRelay(b as unknown as WebSocket, k, 'holder');
-    const atHolder = received(holder);
-    const atRequester = received(requester);
+    const requester = relayChannel(asWs(a));
+    const holder = relayChannel(asWs(b));
+    requester.send('{"t":"ok"}');
+    requester.send(new Uint8Array([7, 8, 9]).buffer);
+    await vi.waitFor(() => expect(wire).toHaveLength(2));
+    await new Promise((r) => setTimeout(r, 10));
+    const got: (string | ArrayBuffer)[] = [];
+    holder.onmessage = (d) => got.push(d);
+    expect(got[0]).toBe('{"t":"ok"}');
+    expect([...new Uint8Array(got[1] as ArrayBuffer)]).toEqual([7, 8, 9]);
+    expect(wire[0]![0]).toBe(0);
+    expect(wire[1]![0]).toBe(1);
+  });
 
-    requester.send('{"t":"get","requestId":"secret-request"}');
-    const bytes = new TextEncoder().encode('PLAINTEXT-FILE-BYTES').buffer;
-    holder.send(bytes.slice(0));
-    holder.send('{"t":"done"}');
-    await vi.waitFor(() => expect(atRequester).toHaveLength(2));
+  it('closes on a frame outside the protocol', async () => {
+    for (const data of ['text', new Uint8Array([9, 1]).buffer]) {
+      const { a } = sockets();
+      const channel = relayChannel(asWs(a));
+      let closed = false;
+      channel.onclose = () => (closed = true);
+      a.onmessage?.({ data });
+      await vi.waitFor(() => expect(closed).toBe(true));
+    }
+  });
 
-    expect(atHolder).toEqual(['{"t":"get","requestId":"secret-request"}']);
-    expect(new TextDecoder().decode(atRequester[0] as ArrayBuffer)).toBe('PLAINTEXT-FILE-BYTES');
-    expect(atRequester[1]).toBe('{"t":"done"}');
-    expect(wire).toHaveLength(3);
+  it('carries nothing but the handshake and ciphertext once sealed', async () => {
+    const { a, b, wire } = sockets();
+    const [requester, holder] = await Promise.all([
+      secureChannel(relayChannel(asWs(a)), 'requester'),
+      secureChannel(relayChannel(asWs(b)), 'holder'),
+    ]);
+    const atHolder: (string | ArrayBuffer)[] = [];
+    holder.onmessage = (d) => atHolder.push(d);
+    const atRequester: (string | ArrayBuffer)[] = [];
+    requester.onmessage = (d) => atRequester.push(d);
+
+    requester.send('{"t":"get","requestId":"secret-request","offset":0}');
+    holder.send(new TextEncoder().encode('PLAINTEXT-FILE-BYTES').buffer);
+    await vi.waitFor(() => expect(atRequester).toHaveLength(1));
+    expect(atHolder).toEqual(['{"t":"get","requestId":"secret-request","offset":0}']);
+
+    expect(wire).toHaveLength(4); // HELLO, ACCEPT, then one sealed frame each way
     for (const frame of wire) {
+      expect(frame[0]).toBe(1); // binary, so the relay can't even tell control from file bytes
       expect(contains(frame, 'secret-request')).toBe(false);
       expect(contains(frame, 'PLAINTEXT')).toBe(false);
-      expect(contains(frame, '"t"')).toBe(false);
     }
-    // iv = direction byte, then the per-transfer salt and counter.
-    expect(wire.map((f) => f[0])).toEqual([0x01, 0x02, 0x02]);
-  });
-
-  it('closes on a tampered frame', async () => {
-    const k = await key();
-    const { a, b, setTamper } = sockets();
-    const requester = wrapRelay(a as unknown as WebSocket, k, 'requester');
-    const holder = wrapRelay(b as unknown as WebSocket, k, 'holder');
-    const got = received(requester);
-    let closed = false;
-    requester.onclose = () => (closed = true);
-    setTamper((f) => {
-      const copy = f.slice();
-      copy[copy.length - 1]! ^= 0xff;
-      return [copy];
-    });
-    holder.send(new Uint8Array([1, 2, 3]).buffer);
-    await vi.waitFor(() => expect(closed).toBe(true));
-    expect(got).toEqual([]);
-  });
-
-  it('closes on a replayed or reflected frame', async () => {
-    const k = await key();
-    const replay = sockets();
-    const requester = wrapRelay(replay.a as unknown as WebSocket, k, 'requester');
-    const holder = wrapRelay(replay.b as unknown as WebSocket, k, 'holder');
-    const got = received(requester);
-    let closed = false;
-    requester.onclose = () => (closed = true);
-    replay.setTamper((f) => [f, f]); // the relay sends every frame twice
-    holder.send('{"t":"done"}');
-    await vi.waitFor(() => expect(closed).toBe(true));
-    expect(got).toEqual(['{"t":"done"}']);
-
-    // A frame bounced back at its own sender is refused too.
-    const reflect = sockets();
-    const r2 = wrapRelay(reflect.a as unknown as WebSocket, k, 'requester');
-    wrapRelay(reflect.b as unknown as WebSocket, k, 'holder');
-    let r2closed = false;
-    r2.onclose = () => (r2closed = true);
-    reflect.setTamper((f) => {
-      setTimeout(() => reflect.a.onmessage?.({ data: f.slice().buffer }), 0);
-      return [];
-    });
-    r2.send('{"t":"get"}');
-    await vi.waitFor(() => expect(r2closed).toBe(true));
-  });
-
-  it('sends type-prefixed plaintext frames when there is no key (plain HTTP)', async () => {
-    const { a, b, wire } = sockets();
-    const requester = wrapRelay(a as unknown as WebSocket, null, 'requester');
-    const holder = wrapRelay(b as unknown as WebSocket, null, 'holder');
-    const got = received(holder);
-    requester.send('{"t":"ok"}');
-    await vi.waitFor(() => expect(got).toEqual(['{"t":"ok"}']));
-    expect(wire[0]![0]).toBe(0);
-    expect(new TextDecoder().decode(wire[0]!.subarray(1))).toBe('{"t":"ok"}');
   });
 });

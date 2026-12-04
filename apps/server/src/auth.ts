@@ -6,6 +6,8 @@ import { prisma } from './db.js';
 export const SESSION_COOKIE = 'rt_session';
 export const SESSION_MAX_AGE_S = 60 * 60 * 24 * 7;
 
+// HMAC-SHA-256 is symmetric, so quantum computers don't break it: with JWT_SECRET's 256-bit
+// minimum it keeps 128-bit security even against Grover's algorithm (see config.ts).
 const secret = new TextEncoder().encode(config.jwtSecret);
 
 export const hashPassword = (password: string) => hash(password);

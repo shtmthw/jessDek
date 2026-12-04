@@ -11,7 +11,8 @@ import { getPeer } from './services/peers.js';
  * The fallback path for photos and videos: when two devices can't connect directly, both open a
  * WebSocket to /media-relay and the server forwards frames between them *as they are*. Frames only
  * pass through memory (bounded by backpressure), are never logged and never written anywhere.
- * On HTTPS they are end-to-end encrypted by the browsers, so the relay only sees ciphertext.
+ * The browsers encrypt them end to end with a post-quantum handshake of their own, so the relay
+ * only ever sees ciphertext (apps/web/src/features/media/secure.ts).
  */
 type Side = 'a' | 'b';
 
@@ -46,7 +47,10 @@ export function setRelayLogger(logger: FastifyBaseLogger): void {
   log = logger;
 }
 
-/** Bytes the holder may send for a file of `size`: 64 bytes of framing per 64 KiB chunk, plus control frames. */
+/**
+ * Bytes the holder may send for a file of `size`: up to 64 bytes of framing and sealing per 64 KiB
+ * chunk (18 are used), plus 64 KiB for the handshake and control frames.
+ */
 export const maxRelayBytes = (size: number) => size + Math.ceil(size / 65536) * 64 + 65536;
 
 export function createRelay(opts: {

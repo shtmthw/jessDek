@@ -19,7 +19,7 @@ execSync('npx tsx apps/server/prisma/seed.ts', {
   env: {
     ...process.env,
     DATABASE_URL,
-    JWT_SECRET: 'screenshots-secret-screenshots',
+    JWT_SECRET: 'screenshots-secret-screenshots-secret',
     SEED_CROWD: '80',
   },
   stdio: 'pipe',

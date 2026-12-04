@@ -39,7 +39,6 @@ export const signalLimiter = new RateLimiter(300, 10_000);
 // 10 relays per 10 s per user, and at most 4 at once.
 export const relayLimiter = new RateLimiter(10, 10_000);
 const MAX_CONCURRENT_RELAYS = 4;
-const RELAY_KEY = /^[A-Za-z0-9_-]{43}$/;
 
 function sweep() {
   const now = Date.now();
@@ -180,22 +179,15 @@ export function sendSignal(ctx: Context, input: unknown): boolean {
 
 /**
  * Requester only: the two devices couldn't connect directly (or one hides its IP address), so pass
- * the bytes through this server's in-memory relay. `key` is the requester's AES-GCM key (empty on
- * plain HTTP); it is handed to the holder in a RELAY signal and never used by the server.
+ * the bytes through this server's in-memory relay. No key passes through here: the two browsers
+ * agree one between themselves with a post-quantum handshake inside the relay, so the server only
+ * ever forwards ciphertext (apps/web/src/features/media/secure.ts).
  */
-export function openRelay(
-  ctx: Context,
-  requestId: string,
-  holderPeerId: string,
-  key: string | null | undefined,
-): string {
+export function openRelay(ctx: Context, requestId: string, holderPeerId: string): string {
   const userId = requireUser(ctx);
   const requesterPeerId = requirePeer(ctx);
   if (!config.media.enabled || !config.media.relay)
     throw fail('FORBIDDEN', 'This server doesn’t relay photos and videos');
-  const keyText = key ?? '';
-  if (keyText !== '' && !RELAY_KEY.test(keyText))
-    throw fail('BAD_USER_INPUT', 'Invalid relay key', { field: 'key' });
   if (!relayLimiter.allow(userId) || relayCountFor(userId) >= MAX_CONCURRENT_RELAYS)
     throw fail('RATE_LIMITED', 'Too many transfers at once. Try again in a moment');
   relayLimiter.hit(userId);
@@ -222,7 +214,7 @@ export function openRelay(
     toPeerId: holder.peerId,
     requestId: request.id,
     type: 'RELAY',
-    payload: JSON.stringify({ relayId, key: keyText }),
+    payload: JSON.stringify({ relayId }),
     fromUserId: userId,
     fromPeerId: requesterPeerId,
   });

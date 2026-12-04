@@ -1,4 +1,4 @@
-import { fromDataChannel, type Channel } from './channel';
+import { fromDataChannel, secure, type Channel } from './channel';
 import { getMediaConfig } from './config';
 import { ICE_TIMEOUT_MS, IDLE_PEER_CLOSE_MS } from './limits';
 import { uuidv4 } from './peerId';
@@ -9,7 +9,9 @@ import { signal } from './wsRequest';
 /**
  * RTCPeerConnection lifecycle. The requester makes the offer; the holder answers only for a
  * request it said HAVE to. One connection per remote tab is reused for later transfers (a new data
- * channel needs no renegotiation), and closed after a minute with no open channels.
+ * channel needs no renegotiation), and closed after a minute with no open channels. Every data
+ * channel is sealed with the post-quantum layer (secure.ts) before a byte of the file moves: the
+ * browser's own DTLS uses elliptic-curve keys a future quantum computer could break.
  */
 export class PeerError extends Error {
   constructor(readonly code: 'ICE_TIMEOUT' | 'REFUSED' | 'UNSUPPORTED') {
@@ -184,8 +186,13 @@ function openOn(link: Link, requestId: string): Promise<Channel> {
   });
 }
 
-/** Requester: a data channel to the holder for this request, over a new or reused connection. */
+/** Requester: an end-to-end encrypted channel to the holder for this request (see secure.ts). */
 export async function openChannel(remotePeerId: string, requestId: string): Promise<Channel> {
+  return secure(await openDataChannel(remotePeerId, requestId), 'requester');
+}
+
+/** A raw data channel to the holder for this request, over a new or reused connection. */
+async function openDataChannel(remotePeerId: string, requestId: string): Promise<Channel> {
   if (!hasWebRTC()) throw new PeerError('UNSUPPORTED');
   const existing = outgoing.get(remotePeerId);
   if (existing && !existing.closed) {
@@ -240,7 +247,12 @@ export async function onOffer(event: SignalFrom, payload: Sdp): Promise<void> {
     // "Hide my IP address" turned on since this connection was made: stop using it.
     if (getPref('media:relayOnly')) return closeLink(link, true);
     track(link, e.channel);
-    void serve(fromDataChannel(e.channel, link.pc), link.remotePeerId);
+    // Nothing is served until the post-quantum handshake is done. If it fails, the channel is
+    // already closed and the requester tries someone else.
+    void secure(fromDataChannel(e.channel, link.pc), 'holder').then(
+      (channel) => serve(channel, link.remotePeerId),
+      noop,
+    );
   };
   try {
     await link.pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp });

@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
-import type { Channel } from './channel';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { fetchOver, getSink, resetSink, TransferError } from './fetch';
 import { HIGH_WATER } from './limits';
 import { authorize, authorized, serve } from './serve';
+import { secureChannel } from './secure';
+import { pair } from './testChannels';
 
 // A tiny in-memory holder store: sha → { blob, conversations }.
 const held = new Map<string, { blob: Blob; conversations: string[] }>();
@@ -15,88 +16,6 @@ vi.mock('./store', () => ({
   },
   get: async (sha: string) => held.get(sha)?.blob,
 }));
-
-/**
- * Two connected channel ends. Delivery is one frame per macrotask, so a fast sender really does
- * build up `bufferedAmount` and has to respect backpressure. `dropAfter` closes the pipe once that
- * many file bytes have been delivered.
- */
-function pair({ dropAfter = Infinity } = {}) {
-  let delivered = 0;
-  class End implements Channel {
-    other!: End;
-    bufferedAmount = 0;
-    bufferedAmountLowThreshold = 0;
-    maxBuffered = 0;
-    onbufferedamountlow: (() => void) | null = null;
-    onmessage: ((data: string | ArrayBuffer) => void) | null = null;
-    onclose: (() => void) | null = null;
-    readonly maxMessageSize = 64 * 1024;
-    closed = false;
-    dead = false;
-    pumping = false;
-    sent: (string | ArrayBuffer)[] = [];
-    private queue: (string | ArrayBuffer)[] = [];
-
-    send(data: string | ArrayBuffer) {
-      if (this.closed) throw new Error('closed');
-      this.sent.push(data);
-      this.queue.push(data);
-      this.bufferedAmount += size(data);
-      this.maxBuffered = Math.max(this.maxBuffered, this.bufferedAmount);
-      if (!this.pumping) {
-        this.pumping = true;
-        setTimeout(() => this.pump(), 0);
-      }
-    }
-    private pump() {
-      const data = this.queue.shift();
-      if (data === undefined || this.dead) {
-        this.pumping = false;
-        if (this.closed) this.fireClose();
-        return;
-      }
-      const before = this.bufferedAmount;
-      this.bufferedAmount -= size(data);
-      if (
-        before > this.bufferedAmountLowThreshold &&
-        this.bufferedAmount <= this.bufferedAmountLowThreshold
-      )
-        this.onbufferedamountlow?.();
-      if (typeof data !== 'string') delivered += data.byteLength;
-      this.other.onmessage?.(data);
-      if (delivered >= dropAfter) return this.kill();
-      setTimeout(() => this.pump(), 0);
-    }
-    /** Like the real thing: what was already sent is still delivered, then both ends close. */
-    close() {
-      if (this.closed) return;
-      this.closed = this.other.closed = true;
-      if (!this.pumping && !this.other.pumping) this.fireClose();
-    }
-    /** The connection drops: anything in flight is lost. */
-    kill() {
-      this.dead = this.other.dead = true;
-      this.closed = this.other.closed = true;
-      this.fireClose();
-    }
-    private fired = false;
-    private fireClose() {
-      if (this.fired || this.other.pumping) return;
-      this.fired = this.other.fired = true;
-      setTimeout(() => {
-        this.onclose?.();
-        this.other.onclose?.();
-      }, 0);
-    }
-  }
-  const size = (d: string | ArrayBuffer) => (typeof d === 'string' ? d.length : d.byteLength);
-  const holder = new End();
-  const requester = new End();
-  holder.other = requester;
-  requester.other = holder;
-  return { holder, requester };
-}
 
 const REQUESTER = 'requester-peer';
 const CONV = 'conv-1';
@@ -241,5 +160,60 @@ describe('transfer protocol', () => {
     expect(blob.size).toBe(f.bytes.length);
     expect(holder.maxBuffered).toBeGreaterThan(1024 * 1024);
     expect(holder.maxBuffered).toBeLessThanOrEqual(HIGH_WATER + holder.maxMessageSize);
+  }, 30_000);
+});
+
+describe('transfer protocol over the post-quantum layer', () => {
+  async function sealedPair(opts?: { dropAfter?: number }) {
+    const raw = pair(opts);
+    const [holder, requester] = await Promise.all([
+      secureChannel(raw.holder, 'holder'),
+      secureChannel(raw.requester, 'requester'),
+    ]);
+    return { raw, holder, requester };
+  }
+
+  it('moves and verifies a whole file, and the pipe never sees its bytes', async () => {
+    const f = file(300 * 1024 + 123);
+    const { requestId, expected } = setup(f);
+    const { raw, holder, requester } = await sealedPair();
+    const served = serve(holder, REQUESTER);
+    const blob = await fetchOver(requester, { requestId, expected }, getSink(f.sha));
+    expect(await bytesOf(blob)).toEqual(f.bytes);
+    await served;
+    const sample = Buffer.from(f.bytes.subarray(1000, 1032));
+    for (const frame of [...raw.holder.sent, ...raw.requester.sent]) {
+      expect(typeof frame).not.toBe('string');
+      expect(Buffer.from(frame as ArrayBuffer).includes(sample)).toBe(false);
+    }
+  });
+
+  it('resumes a dropped transfer over a fresh handshake', async () => {
+    const f = file(640 * 1024);
+    const { requestId, expected } = setup(f);
+    const target = getSink(f.sha);
+    const first = await sealedPair({ dropAfter: Math.floor(f.bytes.length * 0.4) });
+    void serve(first.holder, REQUESTER);
+    expect(await codeOf(fetchOver(first.requester, { requestId, expected }, target))).toBe(
+      'CLOSED',
+    );
+    expect(target.received).toBeGreaterThan(0);
+    expect(target.received).toBeLessThan(f.bytes.length);
+
+    const second = await sealedPair();
+    void serve(second.holder, REQUESTER);
+    const blob = await fetchOver(second.requester, { requestId, expected }, getSink(f.sha));
+    expect(await bytesOf(blob)).toEqual(f.bytes);
+  });
+
+  it('still never buffers past the high-water mark', async () => {
+    const f = file(6 * 1024 * 1024 + 5);
+    const { requestId, expected } = setup(f);
+    const { raw, holder, requester } = await sealedPair();
+    void serve(holder, REQUESTER);
+    const blob = await fetchOver(requester, { requestId, expected }, getSink(f.sha));
+    expect(blob.size).toBe(f.bytes.length);
+    expect(raw.holder.maxBuffered).toBeGreaterThan(1024 * 1024);
+    expect(raw.holder.maxBuffered).toBeLessThanOrEqual(HIGH_WATER + raw.holder.maxMessageSize);
   }, 30_000);
 });

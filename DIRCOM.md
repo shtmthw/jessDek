@@ -22,7 +22,7 @@ what could have been used instead. Paths are relative to the repo root.
                                                                   5. "who has this file?"
  6. "I have it" (HAVE) ◀──────────  forwards to online members ◀─
             ◀─────── WebRTC offer / answer / ICE, via the server ───────▶
- 7. ══════════════ bytes over a direct, encrypted data channel ═══════════▶
+ 7. ═══ post-quantum handshake, then sealed bytes over a data channel ═══▶
                                                                   8. check size, hash, type
                                                                   9. save; Bob can share it too
 ```
@@ -50,7 +50,8 @@ what could have been used instead. Paths are relative to the repo root.
    first answer.
    
 7. **Transfer.** The two browsers open a WebRTC connection (the server only relays the short
-   setup messages) and stream the file in 64 KiB chunks.
+   setup messages). Inside it they first agree a fresh key with a post-quantum handshake, then
+   stream the file in 64 KiB chunks, each sealed with AES-256-GCM.
    
 8. **Verify.** Bob checks the byte count, the SHA-256 hash and the file's first bytes (its "magic
    number") against the metadata. Anything wrong is thrown away and another holder is tried.
@@ -73,11 +74,11 @@ the tab is visible.
 
 | Job | What is used | Why this | What else could be used |
 | --- | --- | --- | --- |
-| Moving the bytes | **WebRTC `RTCDataChannel`** (SCTP over DTLS) | Built into every browser, encrypted by default, peer to peer, so the server never handles the file | WebTransport (client to server only, so it would need server storage); plain HTTP or WebSocket upload to the server (simpler, but the server would hold the files) |
+| Moving the bytes | **WebRTC `RTCDataChannel`** (SCTP over DTLS) | Built into every browser, peer to peer, so the server never handles the file. DTLS encrypts it too, but with elliptic-curve keys, hence the next row | WebTransport (client to server only, so it would need server storage); plain HTTP or WebSocket upload to the server (simpler, but the server would hold the files) |
 | Setting up the connection ("signaling") | GraphQL mutations (`requestMedia`, `sendSignal`) sent **over the existing graphql-ws WebSocket**, with replies on the existing `events` subscription | No new server or protocol. The server knows which tab (peer id) is on which socket, so it can stamp and check every message | A separate signaling WebSocket, Socket.IO, or HTTP plus Server-Sent Events |
 | Getting through home routers (NAT) | **STUN** (Google's public server by default), configurable with `ICE_SERVERS` | Free, and enough for most home and mobile networks | A **TURN** server such as coturn, which relays when STUN fails. It's the standard choice, but it's another service to run and pay bandwidth for |
 | When a direct link fails | A built-in **in-memory WebSocket relay** at `/media-relay` (the `ws` library) | Works behind strict firewalls with no extra container; frames only pass through memory | TURN (above). A relay that stores the file temporarily (simplest, but breaks "never stored") |
-| Keeping the relay private | **AES-256-GCM** in the browser (WebCrypto). The requester makes a key, which reaches the holder in the setup message. Each frame's IV is a direction byte, a per-transfer salt and a counter | The relay sees only ciphertext; replayed or reflected frames are rejected | An ECDH key exchange, so even the signaling path never sees the key (protects against a modified server); a full protocol such as Signal or MLS |
+| End-to-end encryption, on both paths | A **post-quantum layer** (`secure.ts`) inside every transfer. The first frame each way is a handshake with **ML-KEM-1024 + P-384** (CNSA 2.0, from jessDek's shared suite `apps/web/src/lib/pqc.ts`, see [CRYPTO.md](CRYPTO.md)) and a key pair made for that transfer. HKDF-SHA-384 turns the shared secret into an **AES-256-GCM** key (WebCrypto, or the same cipher from `@noble/ciphers` on plain-HTTP pages, which have no WebCrypto). Nonces are a direction byte and a frame counter, never sent | DTLS and TLS agree keys with elliptic curves, which a quantum computer could break later from a recording. Here the server, the relay and the network only ever see public handshake values and ciphertext, and no key passes through the server. The hybrid stays as strong as P-384 even if ML-KEM were broken. A dropped, replayed, reordered or reflected frame fails to decrypt | ML-KEM-1024 alone (NSA's preferred form); X-Wing (ML-KEM-768 + X25519), which is lighter but not CNSA 2.0; signing the handshake with per-device ML-DSA keys, which would also stop a server that rewrites it; a full protocol such as Signal's PQXDH or MLS |
 | Storing files on the device | **IndexedDB** through `idb`, plus a `BroadcastChannel` so tabs of the same browser stay in sync | Holds large Blobs, works in every browser, survives reloads | OPFS (Origin Private File System), better for very large files streamed to disk; the Cache API. localStorage is too small |
 | Hashing | **SHA-256** from `@noble/hashes`, incremental, in a Web Worker | Works on plain-HTTP LAN deployments (WebCrypto's `digest` needs HTTPS); streams 4 MiB slices, so a 100 MB video is never fully in memory twice; no WASM, so the CSP stays simple | WebCrypto `crypto.subtle.digest` (fast, but needs HTTPS and the whole file in memory); BLAKE3 via WASM (faster) |
 | Resizing photos | `createImageBitmap` (honours EXIF rotation) and **OffscreenCanvas** in a Web Worker, encoded with `convertToBlob` to WebP. Falls back to JPEG, or PNG if the photo has transparency, where WebP encoding isn't supported. GIFs pass through untouched to keep animation | No libraries, off the main thread, and re-encoding strips location data by design | libvips or Squoosh codecs via WASM (better quality per byte, but large downloads); sending originals untouched (keeps GPS data) |
@@ -103,6 +104,8 @@ the tab is visible.
   attachment with a hash guessed from another chat to pull a private file out of you.
 - **Blocking applies here too.** Two people with a block between them never connect directly,
   because WebRTC reveals each side's IP address.
+- **Every transfer is end-to-end encrypted** with a post-quantum handshake, over a direct link
+  or the relay, on HTTPS or plain HTTP. A tab that doesn't complete the handshake gets nothing.
 - **"Hide my IP address"** (Settings) forces the relay for your transfers, in both directions.
 - **Signing out wipes** every photo and video stored on that device, closes connections, and
   changes the tab's peer id.
@@ -118,6 +121,7 @@ the tab is visible.
 | Video | 100 MB (`MEDIA_MAX_VIDEO_MB`) |
 | Chunk size, buffer high / low water | 64 KiB, 4 MiB / 1 MiB |
 | Wait for a "HAVE" / for a direct connection | 1.5 s / 8 s, then the relay |
+| Encryption handshake | 10 s |
 | Relay frame, join timeout, idle timeout | 256 KiB, 20 s, 30 s |
 | Rate limits | 60 requests / 10 s per user · 300 signals / 10 s per tab · 10 relays / 10 s and 4 at once per user |
 
@@ -135,6 +139,9 @@ the tab is visible.
 - **One server instance only.** Online devices and relays are tracked in memory. Several instances
   would need Redis (or similar) for events and sticky routing for relays.
 - **No server-side moderation is possible**, because the server never sees content.
+- **The encryption handshake isn't authenticated.** A server that actively rewrote it could read a
+  transfer; one that only logs, or a recording attacked later with a quantum computer, can't.
+  Per-device signing keys that people can compare would close the gap.
 
 ---
 
@@ -145,6 +152,6 @@ the tab is visible.
 | Server: metadata and limits | `apps/server/src/services/messages.ts`, `apps/server/prisma/schema.prisma`, `apps/server/src/config.ts` |
 | Server: peers, requests, signals | `apps/server/src/services/peers.ts`, `apps/server/src/services/media.ts` |
 | Server: relay | `apps/server/src/relay.ts` |
-| Browser: engine | `apps/web/src/features/media/` (`prepare`, `store`, `worker` + `ops`, `peer`, `relay`, `serve`, `fetch`, `signals`, `downloads`) |
+| Browser: engine | `apps/web/src/features/media/` (`prepare`, `store`, `worker` + `ops`, `peer`, `relay`, `secure`, `serve`, `fetch`, `signals`, `downloads`) |
 | Browser: interface | `apps/web/src/features/chat/media/` (tray, bubble, tiles, viewer), `apps/web/src/features/chat/Composer.tsx` |
-| Tests | `apps/server/test/`, `apps/web/src/features/media/*.test.ts`, `e2e/tests/media.spec.ts` |
+| Tests | `apps/server/test/`, `apps/web/src/features/media/*.test.ts`, `e2e/tests/media.spec.ts`, `e2e/tests/encryption.spec.ts` |
