@@ -1,0 +1,76 @@
+import { onSignOut } from '@/lib/sessionHooks';
+import type { HandshakeAuth, Party } from '@/features/media/secure';
+import { forgetDevice, getDevice, signMedia, startDevice } from './identity';
+import { keyFor, refresh, startTrust, stopTrust } from './trust';
+
+/**
+ * Device keys (CNSA_PLAN.md phase C1): this browser's signing key (identity.ts) and which of other
+ * people's devices it trusts (trust.ts). Photos and videos move only between trusted devices, over a
+ * handshake both of them sign (media/secure.ts).
+ */
+export {
+  deviceIdForConnection,
+  getDevice,
+  onConnectionAck,
+  onDeviceChange,
+  retireDevice,
+} from './identity';
+export {
+  approve,
+  devicesFor,
+  fingerprintFor,
+  isTrusted,
+  keyFor,
+  onDeviceAdded,
+  onDeviceRemoved,
+  onTrustChange,
+  pendingFor,
+  refresh as refreshDevices,
+  reject,
+  type DeviceEntry,
+  type TrustState,
+} from './trust';
+
+let started: string | null = null;
+
+/** After sign-in, before the live connection opens. Safe to call on every render. */
+export function startDevices(userId: string): void {
+  startTrust(userId);
+  const ready = startDevice(userId);
+  if (started === userId) return;
+  started = userId;
+  // This browser sees its own account first, now: the devices you have at sign-in are trusted,
+  // and one you add later (another browser signing in) is pending here until you approve it.
+  void ready.then((device) => (device ? refresh(userId) : undefined)).catch(() => undefined);
+}
+
+/** This device as one end of a transfer, or null while it has no key. */
+export function ownParty(): Party | null {
+  const d = getDevice();
+  return d ? { userId: d.userId, deviceId: d.deviceId } : null;
+}
+
+/** What the media handshake needs from the device keys, for one transfer. */
+export function mediaAuth(
+  requestId: string,
+  requester: Party,
+  holder: Party,
+  role: 'requester' | 'holder',
+): HandshakeAuth {
+  const other = role === 'requester' ? holder : requester;
+  return {
+    requestId,
+    requester,
+    holder,
+    sign: signMedia,
+    peerKey: () => keyFor(other.userId, other.deviceId),
+  };
+}
+
+// Sign-out: Settings removes the device on the server first (retireDevice); this always forgets it
+// here, and the trust decisions with it, even when the session had already expired.
+onSignOut(async () => {
+  started = null;
+  stopTrust();
+  await forgetDevice();
+});

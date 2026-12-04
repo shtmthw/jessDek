@@ -8,6 +8,7 @@ import {
 import { useEffect, useRef, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
+import { onDeviceAdded, onDeviceRemoved, startDevices } from '@/features/devices';
 import {
   handleMediaRequested,
   handleMediaSignal,
@@ -116,6 +117,8 @@ export function applyMessage(client: AnyClient, viewerId: string, message: Messa
 
 export function EventsProvider({ children }: { children: ReactNode }) {
   const viewer = useViewer();
+  // The device key, before the live connection opens: its id goes in the connection's params.
+  startDevices(viewer.id);
   const client = useApolloClient() as AnyClient;
   const navigate = useNavigate();
   const navigateRef = useRef(navigate);
@@ -254,6 +257,12 @@ export function EventsProvider({ children }: { children: ReactNode }) {
           break;
         case 'MediaSignal':
           handleMediaSignal(event);
+          break;
+        case 'DeviceAdded':
+          void onDeviceAdded(event.device);
+          break;
+        case 'DeviceRemoved':
+          void onDeviceRemoved(event.userId, event.deviceId);
           break;
       }
     },

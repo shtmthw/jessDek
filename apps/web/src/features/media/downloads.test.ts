@@ -11,6 +11,14 @@ const m = vi.hoisted(() => ({
   have: new Set<string>(),
   config: { relay: true } as { relay: boolean } | null,
   relayOnly: false,
+  /** Holder device ids this browser doesn't trust. */
+  untrusted: new Set<string>(),
+  hasDevice: true,
+}));
+
+vi.mock('@/features/devices', () => ({
+  ownParty: () => (m.hasDevice ? { userId: 'bob', deviceId: 'bob-device' } : null),
+  isTrusted: async (_userId: string, deviceId: string) => !m.untrusted.has(deviceId),
 }));
 
 vi.mock('./limits', async (orig) => ({
@@ -62,6 +70,7 @@ function candidates(count: number) {
 const holder = (fromPeerId: string, relayOnly = false) => ({
   fromPeerId,
   fromUserId: 'alice',
+  fromDeviceId: `${fromPeerId}-device`,
   relayOnly,
 });
 
@@ -71,6 +80,8 @@ beforeEach(() => {
   m.have.clear();
   m.config = { relay: true };
   m.relayOnly = false;
+  m.untrusted.clear();
+  m.hasDevice = true;
   downloads.setMembershipResolver(() => true);
   m.openChannel.mockResolvedValue(channel);
   m.openRelayChannel.mockResolvedValue(channel);
@@ -281,5 +292,50 @@ describe('downloads', () => {
       attachmentId: 'newer-attachment',
       part: 'FILE',
     });
+  });
+
+  it('passes the holder’s device to the signed handshake', async () => {
+    candidates(1);
+    m.waitForHave.mockResolvedValue(holder('alice-tab'));
+    downloads.ensure(att('to-sign'), 'FILE', 'c1');
+    await until(() => status('to-sign') === 'ready');
+    expect(m.openChannel).toHaveBeenCalledWith('alice-tab', expect.any(String), {
+      userId: 'alice',
+      deviceId: 'alice-tab-device',
+    });
+  });
+
+  it('never connects to a holder whose device isn’t trusted, and says why', async () => {
+    candidates(1);
+    m.untrusted.add('mallory-tab-device');
+    m.waitForHave.mockResolvedValueOnce(holder('mallory-tab')).mockResolvedValue(null);
+    downloads.ensure(att('untrusted'), 'FILE', 'c1');
+    await until(() => status('untrusted') === 'unavailable');
+    expect(downloads.getDownload('untrusted')?.error).toBe('UNTRUSTED_DEVICE');
+    expect(m.openChannel).not.toHaveBeenCalled();
+    expect(m.openRelayChannel).not.toHaveBeenCalled();
+    // It asked again with that holder refused for good, not just tried once.
+    expect(m.waitForHave.mock.calls[1]![3]).toEqual(new Set(['mallory-tab']));
+  });
+
+  it('uses a trusted holder that answers after an untrusted one', async () => {
+    candidates(2);
+    m.untrusted.add('mallory-tab-device');
+    m.waitForHave
+      .mockResolvedValueOnce(holder('mallory-tab'))
+      .mockResolvedValue(holder('alice-tab'));
+    downloads.ensure(att('mixed'), 'FILE', 'c1');
+    await until(() => status('mixed') === 'ready');
+    expect(m.openChannel).toHaveBeenCalledTimes(1);
+    expect(m.openChannel.mock.calls[0]![0]).toBe('alice-tab');
+  });
+
+  it('waits, without asking anyone, while this browser has no device key', async () => {
+    m.hasDevice = false;
+    candidates(1);
+    downloads.ensure(att('no-key'), 'FILE', 'c1');
+    await until(() => status('no-key') === 'unavailable');
+    expect(downloads.getDownload('no-key')?.error).toBe('NO_DEVICE');
+    expect(m.wsRequest).not.toHaveBeenCalled();
   });
 });

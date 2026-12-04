@@ -5,7 +5,7 @@ import { fetchOver, getSink, resetSink, TransferError } from './fetch';
 import { HIGH_WATER } from './limits';
 import { authorize, authorized, serve } from './serve';
 import { secureChannel } from './secure';
-import { pair } from './testChannels';
+import { handshakeAuths, pair } from './testChannels';
 
 // A tiny in-memory holder store: digest → { blob, conversations }.
 const held = new Map<string, { blob: Blob; conversations: string[] }>();
@@ -47,6 +47,7 @@ function setup(
     conversationId: authConv,
     requesterPeerId: REQUESTER,
     requesterUserId: 'bob',
+    requesterDeviceId: 'bob-device',
   });
   return { requestId, expected: { digest: f.digest, size: f.bytes.length, mime: 'image/png' } };
 }
@@ -68,7 +69,7 @@ describe('transfer protocol', () => {
     const f = file(300 * 1024 + 123);
     const { requestId, expected } = setup(f);
     const { holder, requester } = pair();
-    const served = serve(holder, REQUESTER);
+    const served = serve(holder, REQUESTER, requestId);
     const progress: number[] = [];
     const blob = await fetchOver(requester, { requestId, expected }, getSink(f.digest), (n) =>
       progress.push(n),
@@ -86,7 +87,7 @@ describe('transfer protocol', () => {
     const target = getSink(f.digest);
 
     const first = pair({ dropAfter: Math.floor(f.bytes.length * 0.4) });
-    void serve(first.holder, REQUESTER);
+    void serve(first.holder, REQUESTER, requestId);
     expect(await codeOf(fetchOver(first.requester, { requestId, expected }, target))).toBe(
       'CLOSED',
     );
@@ -95,7 +96,7 @@ describe('transfer protocol', () => {
     expect(partial).toBeLessThan(f.bytes.length);
 
     const second = pair();
-    void serve(second.holder, REQUESTER);
+    void serve(second.holder, REQUESTER, requestId);
     const blob = await fetchOver(second.requester, { requestId, expected }, getSink(f.digest));
     expect(JSON.parse(second.requester.sent[0] as string)).toEqual({
       t: 'get',
@@ -109,7 +110,7 @@ describe('transfer protocol', () => {
     const f = file(100 * 1024);
     const { requestId, expected } = setup(f);
     const { holder, requester } = pair();
-    void serve(holder, REQUESTER);
+    void serve(holder, REQUESTER, requestId);
     const bad = { ...expected, digest: '0'.repeat(96) };
     expect(
       await codeOf(fetchOver(requester, { requestId, expected: bad }, getSink('bad-hash'))),
@@ -126,7 +127,7 @@ describe('transfer protocol', () => {
         expect(f.digest).toHaveLength(lengths[algorithm]);
         const { requestId, expected } = setup(f);
         const { holder, requester } = pair();
-        const served = serve(holder, REQUESTER);
+        const served = serve(holder, REQUESTER, requestId);
         const blob = await fetchOver(requester, { requestId, expected }, getSink(f.digest));
         expect(await bytesOf(blob)).toEqual(f.bytes);
         await served;
@@ -137,7 +138,7 @@ describe('transfer protocol', () => {
       const f = file(100 * 1024, undefined, algorithm);
       const { requestId, expected } = setup(f);
       const { holder, requester } = pair();
-      void serve(holder, REQUESTER);
+      void serve(holder, REQUESTER, requestId);
       // Right length for the algorithm, wrong value.
       const bad = { ...expected, digest: '0'.repeat(lengths[algorithm]) };
       expect(
@@ -152,7 +153,7 @@ describe('transfer protocol', () => {
       const f = file(50 * 1024, undefined, 'SHA-256');
       const { requestId, expected } = setup(f);
       const { holder, requester } = pair();
-      void serve(holder, REQUESTER);
+      void serve(holder, REQUESTER, requestId);
       const padded = { ...expected, digest: f.digest + '0'.repeat(32) };
       expect(
         await codeOf(fetchOver(requester, { requestId, expected: padded }, getSink('padded'))),
@@ -175,7 +176,7 @@ describe('transfer protocol', () => {
     const f = file(100 * 1024);
     const { requestId, expected } = setup(f);
     const { holder, requester } = pair();
-    void serve(holder, REQUESTER);
+    void serve(holder, REQUESTER, requestId);
     const bad = { ...expected, size: expected.size + 1 };
     expect(
       await codeOf(fetchOver(requester, { requestId, expected: bad }, getSink('bad-size'))),
@@ -186,7 +187,7 @@ describe('transfer protocol', () => {
     const f = file(10 * 1024, [0x3c, 0x68, 0x74, 0x6d]); // "<htm"
     const { requestId, expected } = setup(f);
     const { holder, requester } = pair();
-    void serve(holder, REQUESTER);
+    void serve(holder, REQUESTER, requestId);
     expect(await codeOf(fetchOver(requester, { requestId, expected }, getSink(f.digest)))).toBe(
       'TYPE',
     );
@@ -197,10 +198,21 @@ describe('transfer protocol', () => {
     const f = file(10 * 1024);
     const { requestId, expected } = setup(f);
     const { holder, requester } = pair();
-    void serve(holder, 'someone-else');
+    void serve(holder, 'someone-else', requestId);
     expect(await codeOf(fetchOver(requester, { requestId, expected }, getSink('wrong-peer')))).toBe(
       'UNAUTHORIZED',
     );
+    expect(holder.sent.some((d) => typeof d !== 'string')).toBe(false);
+  });
+
+  it('serves only the request its channel was opened (and signed) for', async () => {
+    const f = file(10 * 1024);
+    const { expected } = setup(f, { requestId: 'req-2' });
+    setup(f, { requestId: 'req-1' });
+    const { holder, requester } = pair();
+    void serve(holder, REQUESTER, 'req-1');
+    const other = fetchOver(requester, { requestId: 'req-2', expected }, getSink('other-req'));
+    expect(await codeOf(other)).toBe('UNAUTHORIZED');
     expect(holder.sent.some((d) => typeof d !== 'string')).toBe(false);
   });
 
@@ -209,7 +221,7 @@ describe('transfer protocol', () => {
     // The device holds the file for conv-1, but the request (a fake attachment) is in conv-2.
     const { requestId, expected } = setup(f, { conversations: [CONV], authConv: 'conv-2' });
     const { holder, requester } = pair();
-    void serve(holder, REQUESTER);
+    void serve(holder, REQUESTER, requestId);
     expect(await codeOf(fetchOver(requester, { requestId, expected }, getSink('other-conv')))).toBe(
       'NOT_FOUND',
     );
@@ -220,7 +232,7 @@ describe('transfer protocol', () => {
     const f = file(6 * 1024 * 1024 + 5);
     const { requestId, expected } = setup(f);
     const { holder, requester } = pair();
-    void serve(holder, REQUESTER);
+    void serve(holder, REQUESTER, requestId);
     const blob = await fetchOver(requester, { requestId, expected }, getSink(f.digest));
     expect(blob.size).toBe(f.bytes.length);
     expect(holder.maxBuffered).toBeGreaterThan(1024 * 1024);
@@ -231,9 +243,10 @@ describe('transfer protocol', () => {
 describe('transfer protocol over the post-quantum layer', () => {
   async function sealedPair(opts?: { dropAfter?: number }) {
     const raw = pair(opts);
+    const auths = handshakeAuths({ requestId: 'req-1' });
     const [holder, requester] = await Promise.all([
-      secureChannel(raw.holder, 'holder'),
-      secureChannel(raw.requester, 'requester'),
+      secureChannel(raw.holder, 'holder', auths.holder),
+      secureChannel(raw.requester, 'requester', auths.requester),
     ]);
     return { raw, holder, requester };
   }
@@ -242,7 +255,7 @@ describe('transfer protocol over the post-quantum layer', () => {
     const f = file(300 * 1024 + 123);
     const { requestId, expected } = setup(f);
     const { raw, holder, requester } = await sealedPair();
-    const served = serve(holder, REQUESTER);
+    const served = serve(holder, REQUESTER, requestId);
     const blob = await fetchOver(requester, { requestId, expected }, getSink(f.digest));
     expect(await bytesOf(blob)).toEqual(f.bytes);
     await served;
@@ -258,7 +271,7 @@ describe('transfer protocol over the post-quantum layer', () => {
     const { requestId, expected } = setup(f);
     const target = getSink(f.digest);
     const first = await sealedPair({ dropAfter: Math.floor(f.bytes.length * 0.4) });
-    void serve(first.holder, REQUESTER);
+    void serve(first.holder, REQUESTER, requestId);
     expect(await codeOf(fetchOver(first.requester, { requestId, expected }, target))).toBe(
       'CLOSED',
     );
@@ -266,7 +279,7 @@ describe('transfer protocol over the post-quantum layer', () => {
     expect(target.received).toBeLessThan(f.bytes.length);
 
     const second = await sealedPair();
-    void serve(second.holder, REQUESTER);
+    void serve(second.holder, REQUESTER, requestId);
     const blob = await fetchOver(second.requester, { requestId, expected }, getSink(f.digest));
     expect(await bytesOf(blob)).toEqual(f.bytes);
   });
@@ -275,7 +288,7 @@ describe('transfer protocol over the post-quantum layer', () => {
     const f = file(6 * 1024 * 1024 + 5);
     const { requestId, expected } = setup(f);
     const { raw, holder, requester } = await sealedPair();
-    void serve(holder, REQUESTER);
+    void serve(holder, REQUESTER, requestId);
     const blob = await fetchOver(requester, { requestId, expected }, getSink(f.digest));
     expect(blob.size).toBe(f.bytes.length);
     expect(raw.holder.maxBuffered).toBeGreaterThan(1024 * 1024);

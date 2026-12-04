@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../config.js';
-import { requireUser, requirePeer, type Context } from '../context.js';
+import { requireDevice, requireUser, type Context } from '../context.js';
 import { prisma } from '../db.js';
 import { fail, parseInput } from '../errors.js';
 import { publishToPeer } from '../pubsub.js';
@@ -23,6 +23,7 @@ interface PendingRequest {
   size: number;
   requesterUserId: string;
   requesterPeerId: string;
+  requesterDeviceId: string;
   /** peerId → userId of the online devices that were asked. */
   candidates: Map<string, string>;
   expiresAt: number;
@@ -56,7 +57,7 @@ export async function requestMedia(
   part: Part,
 ): Promise<{ requestId: string; candidates: number }> {
   const userId = requireUser(ctx);
-  const requesterPeerId = requirePeer(ctx);
+  const { peerId: requesterPeerId, deviceId: requesterDeviceId } = requireDevice(ctx);
   if (!config.media.enabled)
     throw fail('FORBIDDEN', 'Photos and videos are turned off on this server');
   if (!requestLimiter.allow(userId))
@@ -82,9 +83,10 @@ export async function requestMedia(
   }
 
   // Never between two people with a block between them: a direct transfer shows each their IP.
+  // Only tabs with a device key: without one they couldn't sign a handshake.
   const blocked = await blockedPeople(userId);
   const candidates = peersOfUsers(await memberIds(conversationId)).filter(
-    (p) => p.peerId !== requesterPeerId && !blocked.has(p.userId),
+    (p) => p.peerId !== requesterPeerId && p.deviceId !== null && !blocked.has(p.userId),
   );
   const request: PendingRequest = {
     id: randomUUID(),
@@ -95,6 +97,7 @@ export async function requestMedia(
     size,
     requesterUserId: userId,
     requesterPeerId,
+    requesterDeviceId,
     candidates: new Map(candidates.map((p) => [p.peerId, p.userId])),
     expiresAt: Date.now() + REQUEST_TTL_MS,
   };
@@ -111,6 +114,7 @@ export async function requestMedia(
       digest,
       fromUserId: userId,
       fromPeerId: requesterPeerId,
+      fromDeviceId: requesterDeviceId,
     });
   }
   return { requestId: request.id, candidates: candidates.length };
@@ -142,7 +146,7 @@ const DIRECTION: Record<SignalType, 'candidate' | 'requester' | 'either'> = {
  */
 export function sendSignal(ctx: Context, input: unknown): boolean {
   const userId = requireUser(ctx);
-  const fromPeerId = requirePeer(ctx);
+  const { peerId: fromPeerId, deviceId: fromDeviceId } = requireDevice(ctx);
   const signal = parseInput(signalSchema, input);
   if (!signalLimiter.allow(fromPeerId)) throw fail('RATE_LIMITED', 'Too many signals. Slow down');
   signalLimiter.hit(fromPeerId);
@@ -173,6 +177,7 @@ export function sendSignal(ctx: Context, input: unknown): boolean {
     payload: signal.payload,
     fromUserId: userId,
     fromPeerId,
+    fromDeviceId,
   });
   return true;
 }
@@ -185,7 +190,7 @@ export function sendSignal(ctx: Context, input: unknown): boolean {
  */
 export function openRelay(ctx: Context, requestId: string, holderPeerId: string): string {
   const userId = requireUser(ctx);
-  const requesterPeerId = requirePeer(ctx);
+  const { peerId: requesterPeerId, deviceId: requesterDeviceId } = requireDevice(ctx);
   if (!config.media.enabled || !config.media.relay)
     throw fail('FORBIDDEN', 'This server doesn’t relay photos and videos');
   if (!relayLimiter.allow(userId) || relayCountFor(userId) >= MAX_CONCURRENT_RELAYS)
@@ -217,6 +222,7 @@ export function openRelay(ctx: Context, requestId: string, holderPeerId: string)
     payload: JSON.stringify({ relayId }),
     fromUserId: userId,
     fromPeerId: requesterPeerId,
+    fromDeviceId: requesterDeviceId,
   });
   return relayId;
 }

@@ -1,0 +1,106 @@
+import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from 'idb';
+
+/**
+ * This browser's device keys and trust decisions (IndexedDB `jessdek-device`), per signed-in user.
+ * Wiped on sign-out. Falls back to memory when IndexedDB can't be opened: the device then gets a
+ * new key on every page load, which works but asks contacts to approve it each time.
+ */
+export interface StoredIdentity {
+  userId: string;
+  deviceId: string;
+  /** The ML-DSA-87 seed: all that's needed to rebuild the key pair. Never leaves this browser. */
+  seed: Uint8Array;
+  publicKey: Uint8Array;
+}
+
+export type TrustState = 'trusted' | 'pending' | 'rejected';
+
+export interface KnownDevice {
+  publicKey: Uint8Array;
+  state: TrustState;
+  /** When this browser first saw it (ms). */
+  firstSeen: number;
+  /** When it was registered, as the server says. */
+  createdAt: string;
+  /** The server stopped listing it (removed, or signed out). */
+  removed: boolean;
+  /**
+   * The server once listed this device id with a different key. Ids are never reused, so that
+   * can't happen honestly: the device is refused for good, whatever its state.
+   */
+  keyChanged: boolean;
+}
+
+/** One signed-in user's view of everyone's devices: userId → deviceId → what's known. */
+export interface StoredTrust {
+  owner: string;
+  people: Record<string, Record<string, KnownDevice>>;
+}
+
+interface DeviceDB extends DBSchema {
+  identity: { key: string; value: StoredIdentity };
+  trust: { key: string; value: StoredTrust };
+}
+
+export const DB_NAME = 'jessdek-device';
+let dbPromise: Promise<IDBPDatabase<DeviceDB> | null> | null = null;
+const memory = {
+  identity: new Map<string, StoredIdentity>(),
+  trust: new Map<string, StoredTrust>(),
+};
+
+function db(): Promise<IDBPDatabase<DeviceDB> | null> {
+  dbPromise ??= openDB<DeviceDB>(DB_NAME, 1, {
+    upgrade(d) {
+      d.createObjectStore('identity', { keyPath: 'userId' });
+      d.createObjectStore('trust', { keyPath: 'owner' });
+    },
+  }).catch(() => null);
+  return dbPromise;
+}
+
+export async function readIdentity(userId: string): Promise<StoredIdentity | undefined> {
+  const d = await db();
+  return d ? d.get('identity', userId) : memory.identity.get(userId);
+}
+
+export async function writeIdentity(value: StoredIdentity): Promise<void> {
+  const d = await db();
+  if (d) await d.put('identity', value);
+  else memory.identity.set(value.userId, value);
+}
+
+export async function readTrust(owner: string): Promise<StoredTrust | undefined> {
+  const d = await db();
+  return d ? d.get('trust', owner) : memory.trust.get(owner);
+}
+
+export async function writeTrust(value: StoredTrust): Promise<void> {
+  const d = await db();
+  if (d) await d.put('trust', value);
+  else memory.trust.set(value.owner, value);
+}
+
+/** Sign-out: this user's key and trust decisions go. */
+export async function forgetUser(userId: string): Promise<void> {
+  memory.identity.delete(userId);
+  memory.trust.delete(userId);
+  const d = await db();
+  if (!d) return;
+  const tx = d.transaction(['identity', 'trust'], 'readwrite');
+  await Promise.all([
+    tx.objectStore('identity').delete(userId),
+    tx.objectStore('trust').delete(userId),
+    tx.done,
+  ]);
+}
+
+/** Tests only. */
+export async function resetDeviceDb(): Promise<void> {
+  memory.identity.clear();
+  memory.trust.clear();
+  const d = await db();
+  d?.close();
+  dbPromise = null;
+  await deleteDB(DB_NAME).catch(() => undefined);
+}

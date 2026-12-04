@@ -12,6 +12,8 @@ export interface Context {
   session: SessionChange;
   /** The browser tab's peer id, only on a graphql-ws connection that sent a valid one. */
   peerId: string | null;
+  /** That tab's registered device (its signing key), only if it sent a valid, active one. */
+  deviceId: string | null;
 }
 
 export function requireUser(ctx: Context): string {
@@ -26,4 +28,18 @@ export function requirePeer(ctx: Context): string {
       'Photos and videos need a live connection. Reconnect and try again.',
     );
   return ctx.peerId;
+}
+
+/**
+ * Photos and videos move only between devices with a registered key: their handshakes are signed
+ * (CNSA_PLAN.md phase C1), so a tab without one couldn't complete any.
+ */
+export function requireDevice(ctx: Context): { peerId: string; deviceId: string } {
+  const peerId = requirePeer(ctx);
+  if (!ctx.deviceId)
+    throw fail(
+      'BAD_USER_INPUT',
+      'This device isn’t set up for photos and videos yet. Reload the page and try again.',
+    );
+  return { peerId, deviceId: ctx.deviceId };
 }

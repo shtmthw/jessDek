@@ -22,6 +22,7 @@ export function webServer(port: number, databaseUrl: string) {
       PORT: String(port),
       DATABASE_URL: databaseUrl,
       JWT_SECRET: 'e2e-secret-e2e-secret-e2e-secret',
+      PASSWORD_PEPPER: 'e2e0'.repeat(16),
       // No external STUN in CI: browsers on one machine connect over host candidates.
       ICE_SERVERS: '[]',
     },

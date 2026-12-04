@@ -1,11 +1,16 @@
 // @vitest-environment node
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
-import { aes256gcm, kem } from './pqc';
+import { aes256gcm, kem, sign } from './pqc';
 import acvpInputs from './vectors/acvp/ML-KEM-encapDecap-FIPS203/prompt.json';
 import acvpOutputs from './vectors/acvp/ML-KEM-encapDecap-FIPS203/expectedResults.json';
 import wycheproofFile from './vectors/wycheproof/aes_gcm_test.json';
 import cfrgFile from './vectors/cfrg/mlkem1024_p384.json';
+import dsaKeyGenInputs from './vectors/acvp/ML-DSA-keyGen-FIPS204/prompt.json';
+import dsaKeyGenOutputs from './vectors/acvp/ML-DSA-keyGen-FIPS204/expectedResults.json';
+import dsaSigVerInputs from './vectors/acvp/ML-DSA-sigVer-FIPS204/prompt.json';
+import dsaSigVerOutputs from './vectors/acvp/ML-DSA-sigVer-FIPS204/expectedResults.json';
 
 /**
  * Known-answer tests: third-party vectors (see vectors/README.md) against the primitives the suite
@@ -177,6 +182,64 @@ describe("CFRG MLKEM1024-P384 vectors (the suite's `kem`, combiner included)", (
     for (const [i, t] of hybrid.entries()) {
       const secret = kem.decapsulate(hexToBytes(t.ciphertext), hexToBytes(t.decapsulation_key));
       expect(bytesToHex(secret), `vector ${i}`).toBe(t.shared_secret);
+    }
+  });
+});
+
+// ---- ML-DSA-87: NIST ACVP (device keys) ---------------------------------------------------------
+
+interface DsaGroup<T> {
+  tgId: number;
+  parameterSet?: string;
+  signatureInterface?: string;
+  preHash?: string;
+  tests: T[];
+}
+const dsaGroup = <T>(file: unknown) => (file as { testGroups: DsaGroup<T>[] }).testGroups[0]!;
+const byId = <T extends { tcId: number }>(tests: T[]) => new Map(tests.map((t) => [t.tcId, t]));
+
+describe('NIST ACVP ML-DSA-87 vectors', () => {
+  const keyGenIn = dsaGroup<{ tcId: number; seed: string }>(dsaKeyGenInputs);
+  const keyGenOut = byId(
+    dsaGroup<{ tcId: number; pk: string; sk: string }>(dsaKeyGenOutputs).tests,
+  );
+  const sigVerIn = dsaGroup<{
+    tcId: number;
+    pk: string;
+    message: string;
+    context: string;
+    signature: string;
+  }>(dsaSigVerInputs);
+  const sigVerOut = byId(dsaGroup<{ tcId: number; testPassed: boolean }>(dsaSigVerOutputs).tests);
+
+  it('are ML-DSA-87, the external pure interface the suite signs with', () => {
+    expect([keyGenIn.parameterSet, keyGenIn.tests.length]).toEqual(['ML-DSA-87', 10]);
+    expect([sigVerIn.parameterSet, sigVerIn.signatureInterface, sigVerIn.preHash]).toEqual([
+      'ML-DSA-87',
+      'external',
+      'pure',
+    ]);
+    // 15 vectors, 3 valid and 12 tampered in different ways; if this moves, the file changed.
+    const results = sigVerIn.tests.map((t) => sigVerOut.get(t.tcId)!.testPassed);
+    expect(results.filter(Boolean)).toHaveLength(3);
+    expect(results).toHaveLength(15);
+  });
+
+  it('keyGen: every seed gives the expected public and secret key (`sign.keygen`)', () => {
+    for (const t of keyGenIn.tests) {
+      const want = keyGenOut.get(t.tcId)!;
+      const { publicKey, secretKey } = sign.keygen(hexToBytes(t.seed));
+      expect(bytesToHex(publicKey).toUpperCase(), `tcId ${t.tcId}`).toBe(want.pk.toUpperCase());
+      expect(bytesToHex(secretKey).toUpperCase(), `tcId ${t.tcId}`).toBe(want.sk.toUpperCase());
+    }
+  });
+
+  it('sigVer: accepts exactly the valid signatures, with their context strings', () => {
+    for (const t of sigVerIn.tests) {
+      const ok = ml_dsa87.verify(hexToBytes(t.signature), hexToBytes(t.message), hexToBytes(t.pk), {
+        context: hexToBytes(t.context),
+      });
+      expect(ok, `tcId ${t.tcId}`).toBe(sigVerOut.get(t.tcId)!.testPassed);
     }
   });
 });

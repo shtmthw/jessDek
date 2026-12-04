@@ -14,7 +14,9 @@
 | Key derivation | **HKDF-SHA-384** (RFC 5869), separated by job: `kdf(context, secret, extra)` with the info `jessdek/v1/<context>` ‖ 0x00 ‖ `extra`, where the context is `'media'` or `'message'` | `kdf`, `transcriptHash` |
 | Encryption | **AES-256-GCM** (WebCrypto; the same cipher in JavaScript on plain-HTTP pages) | `aes256gcm` |
 | Hashing | **SHA-384** (file hashes; `digest.ts` below) | `fileHash`, re-exported from `lib/digest.ts` |
-| Signatures | **ML-DSA-87** (FIPS 204; planned: [CNSA_PLAN.md](CNSA_PLAN.md) phase C) | — |
+| Signatures | **ML-DSA-87** (FIPS 204, CNSA 2.0): each device's key ([CNSA_PLAN.md](CNSA_PLAN.md) phase C1), separated by job like `kdf` (the FIPS 204 context string is `jessdek/v1/<context>`) | `sign` |
+| Fingerprints | SHA-384 of a label, the user id, the device id and the device's public key, shown as 30 digits in six groups of five | `fingerprint` |
+| Signed or hashed lists of values | Each field length-prefixed (4 bytes, big-endian), so no two lists encode the same | `encodeFields` |
 
 Why these: quantum computers break today's public-key cryptography (RSA, elliptic curves) outright,
 so key exchange and signatures need the new lattice algorithms. They only halve the strength of
@@ -30,37 +32,67 @@ reason is bundle size: hashing runs in the first page's worker and composer, whi
 ML-KEM and loads with the first transfer. Code that runs early imports `digest.ts`; the import
 never points back from `digest.ts` to `pqc.ts`.
 
+**The handshake is signed by both devices (version 4).** Every browser has an ML-DSA-87 device key
+(`apps/web/src/features/devices`). The requester signs its HELLO and the holder its ACCEPT, each over
+a *binding* of the request id and both users' and devices' ids, and the holder's signature also
+covers the whole HELLO. Each side checks the other's signature with the key its own trust store
+holds for that device, and sends nothing to, or answers nothing from, a device it doesn't trust.
+See "Device keys" below.
+
 **Keys are bound to their session.** A transfer's key comes from the shared secret and the SHA-384
-hash of the whole handshake (the HELLO and ACCEPT frames in full, tag and version included), so a
-handshake altered in transit ends in two different keys. The handshake version is 2 for that
-reason.
+hash of the binding and the whole handshake (the HELLO and ACCEPT frames in full, signatures
+included), so a handshake altered in transit, or one meant for another request or device, ends in
+two different keys.
 
 **Known-answer tests** run the primitives against third-party vectors (`apps/web/src/lib/vectors/`,
 with their sources in its README): Wycheproof's AES-GCM vectors against both `aes256gcm` backends,
 NIST ACVP's ML-KEM-1024 encapsulation and decapsulation vectors against `ml_kem1024`, and the CFRG
 concrete hybrid KEMs draft's MLKEM1024-P384 vectors against the suite's own `kem` (so the step that
-combines the two secrets is checked too).
+combines the two secrets is checked too), and NIST ACVP's ML-DSA-87 key generation and signature
+verification vectors (the external, pure interface with context strings, which `sign` uses).
 
 **Attack tests** play an attacker against each job, and every attack must fail:
 `apps/web/src/lib/pqc.attacks.test.ts` (the primitives, including a quantum computer breaking either
-half of the key exchange), `apps/web/src/features/media/attacks.test.ts` (eavesdroppers, an active
-pipe, handshake downgrades, a malicious holder) and `apps/server/test/attacks.test.ts` (session
-tokens and passwords). One test there is marked KNOWN GAP: a man-in-the-middle by an active relay
-still succeeds until device keys (phase C1), and must be inverted then. `scripts/crypto-canaries.py`
-breaks the crypto on purpose, one way at a time, and fails unless an attack test catches each break.
-Run it after any change to the suite.
+half of the key exchange, and forged ML-DSA signatures), `apps/web/src/features/media/attacks.test.ts`
+(eavesdroppers, an active pipe, handshake downgrades, a malicious holder, the man-in-the-middle by
+an active relay, forged and replayed signatures, unapproved devices, a key changing under a known
+device id) and `apps/server/test/attacks.test.ts` (session tokens and passwords, the pepper
+included). The man-in-the-middle used to succeed and was marked KNOWN GAP; since phase C1 it fails,
+and its control shows the same attack *with* both devices' private keys succeeds, so the signatures
+are what stop it. `scripts/crypto-canaries.py` breaks the crypto on purpose, one way at a time, and
+fails unless an attack test (or the server's device tests) catches each break. Run it after any
+change to the suite.
 
 The ML-KEM code (`@noble/post-quantum`) hasn't had an independent audit yet. The P-384 half comes
 from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today's protection.
+
+### Device keys
+
+- **One key per signed-in user per browser profile.** Made after sign-in; only its 32-byte seed is
+  kept, in IndexedDB `jessdek-device`. The public half (2592 bytes) is registered with the server,
+  which tells everyone who shares a chat, a message request or a group invite with that user. The
+  live connection names its device, and the server stamps that device on every media request and
+  signal (`fromDeviceId`). The server never checks a signature; the browsers do.
+- **Sign-out** removes the key on the server (it is then refused everywhere), then deletes it here.
+  A removed device's open connections are closed; the browser registers a new key and reconnects.
+- **Who is trusted** (per browser, per signed-in user, wiped on sign-out): the first time a browser
+  looks at a person (at sign-in for your own account, otherwise the first time it needs them), their
+  devices at that moment are trusted. A device added after that is **pending** until approved here.
+  A known device id that comes back with a different key is refused for good: ids are never reused,
+  so that can't happen honestly. Photos and videos never go to or come from a device that isn't
+  trusted: a holder doesn't answer it, a requester skips it (`UNTRUSTED_DEVICE`).
+- **Fingerprints** let two people check a device in person or on a call: 30 digits in six groups of
+  five (SHA-384 of the user id, device id and key).
 
 ## 2. Every job, and where it stands
 
 | Job | What it uses | Post-quantum | CNSA 2.0 |
 | --- | --- | --- | --- |
-| Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, bound to its handshake, every frame sealed (`apps/web/src/features/media/secure.ts`) | Yes | Partly: ML-KEM-1024, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the key exchange is CNSA 1.0, kept on purpose. And the handshake isn't authenticated until phase C1, so a server that actively rewrites it could intercept |
+| Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, bound to its handshake, every frame sealed, the handshake signed by both devices' ML-DSA-87 keys (`apps/web/src/features/media/secure.ts`) | Yes | Partly: ML-KEM-1024, ML-DSA-87, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the key exchange is CNSA 1.0, kept on purpose |
+| Device keys | **ML-DSA-87**, one per signed-in browser (`apps/web/src/features/devices`); public keys on the server (`Device`) | Yes | Yes |
 | File hashes (integrity of photos and videos) | **SHA-384** for every new file (`apps/web/src/lib/digest.ts`). Files sent before keep their SHA-256 hash: the server never had the bytes, so it can't re-hash them. A digest is lowercase hex, and its length says which algorithm made it: 96 characters is SHA-384, 64 is SHA-256 (`digestAlgorithm`). The server accepts only 96 on a new upload, and receivers check each file with its own algorithm | Yes (SHA-256 keeps 128-bit security even against quantum search) | Yes for new files. Files sent before still use SHA-256 |
 | Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
-| Passwords | argon2id | Yes | Not covered by CNSA 2.0. Its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays |
+| Passwords | Two layers (`apps/server/src/auth.ts`): **argon2id**, then the hash is encrypted with **AES-256-GCM** under a *pepper*, a key kept outside the database (`PASSWORD_PEPPER`, or a file; the Docker image keeps it in its own volume). The account id is bound in as associated data. A stolen database alone can't be cracked: every guess needs the pepper first. Older hashes are sealed at startup; a bare argon2id hash is never accepted, and the server won't start if hashes were sealed under another pepper | Yes: both layers are symmetric (Grover halves AES-256 to 128 bits) | argon2id isn't covered by CNSA 2.0 (its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays); AES-256 is |
 | Random ids and secrets | The browser's and Node's secure random generators | Yes | — |
 | HTTPS (your reverse proxy) | At best `X25519MLKEM768` | Yes, when the proxy offers it (README, "Behind a reverse proxy") | Not possible yet: browsers offer no ML-KEM-1024 key exchange and accept no ML-DSA certificates. Prefer the AES-256 cipher suite where the proxy allows it (nginx: `ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;`) |
 | WebRTC's own encryption (DTLS) | The browser's elliptic-curve key exchange | No | No. This is why transfers carry their own layer on top |
@@ -89,10 +121,22 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
 
 ## 4. Known limits
 
-- **The media handshake isn't authenticated yet**, so don't read "encrypted" as "end-to-end
-  secure". A server that actively rewrote the handshake could sit in the middle and read a
-  transfer; one that only watches or records (the relay, the network, a future quantum computer)
-  can't. Device keys (CNSA_PLAN.md phase C1) close this.
+- **Trust on first look.** The devices a person has when a browser first looks at them (the first
+  time a transfer needs them) are trusted without a check, so a server that was already malicious at that
+  moment could slip in a device of its own then. Comparing fingerprints is the check, and nothing
+  makes anyone do it. Every device added later is held back until approved. A person
+  with no device at that moment counts as looked at too, so their first device later is pending
+  rather than trusted quietly.
+- **Removing a device doesn't end its session.** If that browser is still signed in, it
+  sees its key was removed, makes a new one and reconnects, and your contacts have to approve the
+  new device. To cut a browser off for good, sign out there (which removes its key first).
+- **The device key's seed can be read by script on the page** (browsers have no ML-DSA in WebCrypto,
+  so it can't be a non-extractable key). Script injected into the page could read the chats anyway.
+- **A session that expired before sign-out** can't remove its device on the server; the key is
+  deleted in the browser, and the server keeps listing the device until it's removed (`removeDevice`).
+- **The pepper only helps if it stays apart from the database.** If an attacker gets both, it is
+  argon2id alone. Back the pepper up with the database: without it nobody can sign in. There is no
+  rotation yet (a different pepper stops the server at startup rather than locking everyone out).
 - **Plain HTTP is insecure.** The page's own code arrives unauthenticated there, so anyone on the
   path can swap in code that reads everything. Encryption on plain HTTP only stops passive
   recording. Serve jessDek over HTTPS.

@@ -1,4 +1,4 @@
-import type { Prisma, User } from '@prisma/client';
+import type { Device, Prisma, User } from '@prisma/client';
 
 export const messageInclude = {
   sender: true,
@@ -29,6 +29,9 @@ export type ServerEvent =
   | { __typename: 'ReactionChanged'; conversationId: string; message: MessageWithSender }
   /** `lastSeenAt` is null when it's hidden from the receiver (a block). */
   | { __typename: 'PresenceChanged'; userId: string; online: boolean; lastSeenAt: Date | null }
+  /** To the device's owner and everyone who can see their devices (services/devices.ts). */
+  | { __typename: 'DeviceAdded'; device: Device }
+  | { __typename: 'DeviceRemoved'; userId: string; deviceId: string }
   // Peer-targeted: only the one browser tab named in `toPeerId` receives these.
   | {
       __typename: 'MediaRequested';
@@ -40,6 +43,8 @@ export type ServerEvent =
       digest: string;
       fromUserId: string;
       fromPeerId: string;
+      /** The sending tab's device key, stamped by the server (checked by the browsers' handshake). */
+      fromDeviceId: string;
     }
   | {
       __typename: 'MediaSignal';
@@ -49,4 +54,6 @@ export type ServerEvent =
       payload: string;
       fromUserId: string;
       fromPeerId: string;
+      /** The sending tab's device key, stamped by the server (checked by the browsers' handshake). */
+      fromDeviceId: string;
     };

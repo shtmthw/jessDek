@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { relayChannel } from './relay';
 import { secureChannel } from './secure';
+import { handshakeAuths } from './testChannels';
 
 vi.mock('./wsRequest', () => ({ wsRequest: vi.fn(), signal: vi.fn() }));
 
@@ -69,10 +70,11 @@ describe('relay framing', () => {
   });
 
   it('carries nothing but the handshake and ciphertext once sealed', async () => {
+    const auths = handshakeAuths();
     const { a, b, wire } = sockets();
     const [requester, holder] = await Promise.all([
-      secureChannel(relayChannel(asWs(a)), 'requester'),
-      secureChannel(relayChannel(asWs(b)), 'holder'),
+      secureChannel(relayChannel(asWs(a)), 'requester', auths.requester),
+      secureChannel(relayChannel(asWs(b)), 'holder', auths.holder),
     ]);
     const atHolder: (string | ArrayBuffer)[] = [];
     holder.onmessage = (d) => atHolder.push(d);

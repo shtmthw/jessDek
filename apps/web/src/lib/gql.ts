@@ -211,7 +211,21 @@ export type ChatEvent =
       accepted: boolean;
     }
   | MediaRequestedEvent
-  | MediaSignalEvent;
+  | MediaSignalEvent
+  /** A device was registered by you or someone who can see your devices (and you theirs). */
+  | { __typename: 'DeviceAdded'; device: Device }
+  | { __typename: 'DeviceRemoved'; userId: string; deviceId: string };
+
+/** A signed-in browser's ML-DSA-87 public key (CNSA_PLAN.md phase C). */
+export interface Device {
+  __typename?: 'Device';
+  id: string;
+  userId: string;
+  /** Base64, 2592 bytes. */
+  publicKey: string;
+  createdAt: string;
+  lastSeenAt: string;
+}
 
 export interface MediaRequestedEvent {
   __typename: 'MediaRequested';
@@ -222,6 +236,8 @@ export interface MediaRequestedEvent {
   digest: string;
   fromUserId: string;
   fromPeerId: string;
+  /** The requesting tab's device, stamped by the server: its key must sign the handshake. */
+  fromDeviceId: string;
 }
 export interface MediaSignalEvent {
   __typename: 'MediaSignal';
@@ -230,6 +246,7 @@ export interface MediaSignalEvent {
   payload: string;
   fromUserId: string;
   fromPeerId: string;
+  fromDeviceId: string;
 }
 
 type Doc<D, V = Record<string, never>> = TypedDocumentNode<D, V>;
@@ -899,6 +916,46 @@ export const SET_TYPING: Doc<{ setTyping: boolean }, { conversationId: string }>
   }
 `;
 
+// ---- Device keys (features/devices) ----
+export const DEVICE_FIELDS = gql`
+  fragment DeviceFields on Device {
+    id
+    userId
+    publicKey
+    createdAt
+    lastSeenAt
+  }
+`;
+export const MY_DEVICES: Doc<{ myDevices: Device[] }> = gql`
+  query MyDevices {
+    myDevices {
+      ...DeviceFields
+    }
+  }
+  ${DEVICE_FIELDS}
+`;
+export const DEVICES: Doc<{ devices: Device[] }, { userId: string }> = gql`
+  query Devices($userId: ID!) {
+    devices(userId: $userId) {
+      ...DeviceFields
+    }
+  }
+  ${DEVICE_FIELDS}
+`;
+export const REGISTER_DEVICE: Doc<{ registerDevice: Device }, { publicKey: string }> = gql`
+  mutation RegisterDevice($publicKey: String!) {
+    registerDevice(publicKey: $publicKey) {
+      ...DeviceFields
+    }
+  }
+  ${DEVICE_FIELDS}
+`;
+export const REMOVE_DEVICE: Doc<{ removeDevice: boolean }, { id: string }> = gql`
+  mutation RemoveDevice($id: ID!) {
+    removeDevice(id: $id)
+  }
+`;
+
 // ---- Subscription ----
 export const EVENTS: Doc<{ events: ChatEvent }> = gql`
   subscription Events {
@@ -964,6 +1021,7 @@ export const EVENTS: Doc<{ events: ChatEvent }> = gql`
         digest
         fromUserId
         fromPeerId
+        fromDeviceId
       }
       ... on MediaSignal {
         requestId
@@ -971,9 +1029,20 @@ export const EVENTS: Doc<{ events: ChatEvent }> = gql`
         payload
         fromUserId
         fromPeerId
+        fromDeviceId
+      }
+      ... on DeviceAdded {
+        device {
+          ...DeviceFields
+        }
+      }
+      ... on DeviceRemoved {
+        userId
+        deviceId
       }
     }
   }
   ${CONVERSATION_FIELDS}
   ${GROUP_INVITE_FIELDS}
+  ${DEVICE_FIELDS}
 `;

@@ -13,6 +13,7 @@ import {
   connect,
   groupWith,
   newApp,
+  registerDevice,
   resetDb,
   settle,
   signUp,
@@ -47,16 +48,20 @@ const EVENTS = `subscription { events {
   ... on TypingStarted { conversationId user { username } }
   ... on PresenceChanged { userId online }
   ... on ConversationUpdated { conversationId conversation { title unreadCount theme themeSetBy { username } memberColors { color } } }
-  ... on MediaRequested { requestId conversationId attachmentId part digest fromUserId fromPeerId }
-  ... on MediaSignal { requestId type payload fromUserId fromPeerId }
+  ... on MediaRequested { requestId conversationId attachmentId part digest fromUserId fromPeerId fromDeviceId }
+  ... on MediaSignal { requestId type payload fromUserId fromPeerId fromDeviceId }
   ... on UserUpdated { user { username displayName avatarColor avatar } }
   ... on ReactionChanged { conversationId message { id reactions { emoji user { username } } } }
   ... on InviteChanged { conversationId invite { name invitedBy { username } members { username } } }
   ... on RequestAnswered { conversationId kind groupName user { username } accepted }
 } }`;
 
-/** Opens a subscription as the given (signed-in) client and collects what arrives. */
-function listen(cookie: string, peerId?: string) {
+/**
+ * Opens a subscription as the given (signed-in) client and collects what arrives. With a peer id
+ * it's a browser tab: it registers a device key first, as the app does, unless `device` is false.
+ */
+function listen(cookie: string, peerId?: string, { device = true } = {}) {
+  let deviceId: string | undefined;
   class CookieSocket extends WebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols, { headers: { cookie } });
@@ -68,7 +73,12 @@ function listen(cookie: string, peerId?: string) {
     url: `ws://127.0.0.1:${port}/graphql`,
     webSocketImpl: CookieSocket,
     retryAttempts: 0,
-    connectionParams: peerId ? { peerId } : undefined,
+    connectionParams: peerId
+      ? async () => {
+          if (device) deviceId ??= await registerDevice(app, cookie);
+          return { peerId, deviceId };
+        }
+      : undefined,
   });
   sockets.push(client);
   client.subscribe(
@@ -95,7 +105,14 @@ function listen(cookie: string, peerId?: string) {
         },
       );
     });
-  return { events, errors, request };
+  return {
+    events,
+    errors,
+    request,
+    get deviceId() {
+      return deviceId;
+    },
+  };
 }
 
 async function setup() {
@@ -395,6 +412,7 @@ describe('media signaling', () => {
           digest: DIGEST,
           fromUserId: bobId,
           fromPeerId: pb1,
+          fromDeviceId: b1.deviceId,
         },
       ]);
     }
@@ -492,6 +510,7 @@ describe('media signaling', () => {
       payload: '{"relayOnly":false}',
       fromUserId: aliceId,
       fromPeerId: pa,
+      fromDeviceId: a1.deviceId,
     });
 
     const code = (r: Awaited<ReturnType<typeof a1.request>>) => r.errors?.[0]?.extensions?.code;
@@ -665,6 +684,7 @@ describe('media relay', () => {
       type: 'RELAY',
       requestId,
       fromPeerId: pb,
+      fromDeviceId: requester.deviceId,
       payload: JSON.stringify({ relayId }), // no key: the browsers agree one between themselves
     });
 

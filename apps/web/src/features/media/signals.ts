@@ -1,3 +1,4 @@
+import { isTrusted, ownParty, refreshDevices } from '@/features/devices';
 import type { MediaRequestedEvent, MediaSignalEvent } from '@/lib/gql';
 import * as peer from './peer';
 import { getPref } from './prefs';
@@ -13,6 +14,8 @@ import { signal } from './wsRequest';
 export interface Have {
   fromPeerId: string;
   fromUserId: string;
+  /** The holder's device, stamped by the server: its key must sign the handshake. */
+  fromDeviceId: string;
   relayOnly: boolean;
 }
 
@@ -35,16 +38,18 @@ function entry(requestId: string): Collected {
 }
 
 /**
- * The first holder that answers and isn't in `exclude`. If only excluded holders answer within
- * `ms`, one of them is used after all (a dropped connection is worth one more go); null if nobody.
+ * The first holder that answers and isn't in `exclude` or `refuse`. If only excluded holders answer
+ * within `ms`, one of them is used after all (a dropped connection is worth one more go); refused
+ * ones (untrusted devices) never are. Null if nobody.
  */
 export function waitForHave(
   requestId: string,
   exclude: Set<string>,
   ms: number,
+  refuse: Set<string> = new Set(),
 ): Promise<Have | null> {
   const c = entry(requestId);
-  const fresh = () => c.haves.find((h) => !exclude.has(h.fromPeerId));
+  const fresh = () => c.haves.find((h) => !exclude.has(h.fromPeerId) && !refuse.has(h.fromPeerId));
   return new Promise((resolve) => {
     const hit = fresh();
     if (hit) return resolve(hit);
@@ -53,7 +58,10 @@ export function waitForHave(
       if (!h) return;
       done(h);
     };
-    const timer = setTimeout(() => done(c.haves[0] ?? null), ms);
+    const timer = setTimeout(
+      () => done(c.haves.find((h) => !refuse.has(h.fromPeerId)) ?? null),
+      ms,
+    );
     function done(h: Have | null) {
       clearTimeout(timer);
       c.waiters.delete(check);
@@ -65,14 +73,23 @@ export function waitForHave(
 
 export const forgetRequest = (requestId: string) => collected.delete(requestId);
 
-/** Someone in one of our chats wants a file. Answer HAVE only if it's here *for that chat*. */
+/**
+ * Someone in one of our chats wants a file. Answer HAVE only if it's here *for that chat*, and only
+ * to a device this browser trusts: an unapproved device gets nothing, not even a reply.
+ */
 export async function handleMediaRequested(event: MediaRequestedEvent): Promise<void> {
-  if (!(await store.hasAsync(event.digest, event.conversationId))) return;
+  if (!ownParty() || !(await store.hasAsync(event.digest, event.conversationId))) return;
+  if (!(await isTrusted(event.fromUserId, event.fromDeviceId).catch(() => false))) {
+    // Most likely a new device of theirs: make sure it's listed, so it can be approved.
+    void refreshDevices(event.fromUserId).catch(() => undefined);
+    return;
+  }
   authorize(event.requestId, {
     digest: event.digest,
     conversationId: event.conversationId,
     requesterPeerId: event.fromPeerId,
     requesterUserId: event.fromUserId,
+    requesterDeviceId: event.fromDeviceId,
   });
   await signal(event.requestId, event.fromPeerId, 'HAVE', {
     relayOnly: getPref('media:relayOnly'),
@@ -95,6 +112,7 @@ export function handleMediaSignal(event: MediaSignalEvent): void {
       c.haves.push({
         fromPeerId: event.fromPeerId,
         fromUserId: event.fromUserId,
+        fromDeviceId: event.fromDeviceId,
         relayOnly: payload.relayOnly === true,
       });
       c.waiters.forEach((w) => w());

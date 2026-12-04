@@ -3,8 +3,8 @@ import { p384 } from '@noble/curves/nist.js';
 import { sha3_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
-import { sessionKey } from '@/features/media/secure';
-import { aes256gcm, kdf, kem, transcriptHash } from './pqc';
+import { handshakeBinding, sessionKey } from '@/features/media/secure';
+import { aes256gcm, encodeFields, fingerprint, kdf, kem, sign, transcriptHash } from './pqc';
 import cfrgFile from './vectors/cfrg/mlkem1024_p384.json';
 
 /**
@@ -162,9 +162,14 @@ describe('attack: derive a working key from public values or another job’s key
   const accept = new Uint8Array(1667).map((_, i) => i * 5);
   const iv = new Uint8Array(12);
   const secret = utf8ToBytes('{"t":"get","requestId":"r-1","offset":0}');
+  const binding = handshakeBinding({
+    requestId: 'r-1',
+    requester: { userId: 'bob', deviceId: 'bob-device' },
+    holder: { userId: 'alice', deviceId: 'alice-device' },
+  });
 
   async function frame() {
-    const k = await aes256gcm(sessionKey(shared, hello, accept));
+    const k = await aes256gcm(sessionKey(shared, hello, accept, binding));
     const sealed = await k.seal(iv, secret);
     expect(bytesToHex(await k.open(iv, sealed))).toBe(bytesToHex(secret)); // control
     return sealed;
@@ -177,7 +182,7 @@ describe('attack: derive a working key from public values or another job’s key
 
   it('fails: keys built only from the public handshake', async () => {
     const sealed = await frame();
-    const transcript = transcriptHash(hello, accept);
+    const transcript = transcriptHash(binding, hello, accept);
     const candidates = [
       new Uint8Array(32), // the all-zero key
       kdf('media', new Uint8Array(32), transcript),
@@ -193,13 +198,79 @@ describe('attack: derive a working key from public values or another job’s key
     const sealed = await frame();
     const rewritten = hello.slice();
     rewritten[1] = 1; // an older version byte
-    expect(await opens(sessionKey(shared, rewritten, accept), sealed)).toBe(false);
-    expect(await opens(sessionKey(shared, accept, hello), sealed)).toBe(false);
+    expect(await opens(sessionKey(shared, rewritten, accept, binding), sealed)).toBe(false);
+    expect(await opens(sessionKey(shared, accept, hello, binding), sealed)).toBe(false);
+    expect(await opens(sessionKey(shared, hello, accept, new Uint8Array(0)), sealed)).toBe(false);
   });
 
   it('fails: a key made for chat messages, on a media frame', async () => {
     const sealed = await frame();
-    const transcript = transcriptHash(hello, accept);
+    const transcript = transcriptHash(binding, hello, accept);
     expect(await opens(kdf('message', shared, transcript), sealed)).toBe(false);
+  });
+});
+
+describe('attack: forge an ML-DSA-87 signature (device keys)', () => {
+  const { publicKey, secretKey } = sign.keygen(new Uint8Array(32).fill(7));
+  const other = sign.keygen(new Uint8Array(32).fill(8));
+  const message = utf8ToBytes('jessDek handshake under attack');
+  const genuine = sign.sign('media', message, secretKey);
+
+  it('control: a genuine signature verifies', () => {
+    expect(sign.verify('media', genuine, message, publicKey)).toBe(true);
+  });
+
+  it('fails: random, zeroed, or truncated signatures, and malformed keys', () => {
+    for (const forged of [
+      crypto.getRandomValues(new Uint8Array(4627)),
+      new Uint8Array(4627),
+      genuine.subarray(0, 4626),
+      new Uint8Array([...genuine, 0]),
+      new Uint8Array(0),
+    ])
+      expect(sign.verify('media', forged, message, publicKey)).toBe(false);
+    for (const key of [new Uint8Array(2592), publicKey.subarray(1), new Uint8Array(0)])
+      expect(sign.verify('media', genuine, message, key)).toBe(false);
+  });
+
+  it('fails: any single bit changed in the signature or the message', () => {
+    for (const at of [0, 1, 100, 2000, 4626]) {
+      const bent = genuine.slice();
+      bent[at]! ^= 0x01;
+      expect(sign.verify('media', bent, message, publicKey), `signature byte ${at}`).toBe(false);
+    }
+    for (const at of [0, 10, message.length - 1]) {
+      const bent = message.slice();
+      bent[at]! ^= 0x01;
+      expect(sign.verify('media', genuine, bent, publicKey), `message byte ${at}`).toBe(false);
+    }
+  });
+
+  it('fails: another device’s key, or the right key in another job’s context', () => {
+    expect(sign.verify('media', genuine, message, other.publicKey)).toBe(false);
+    expect(sign.verify('message', genuine, message, publicKey)).toBe(false);
+    expect(sign.verify('media', sign.sign('message', message, secretKey), message, publicKey)).toBe(
+      false,
+    );
+  });
+
+  it('fails: fields that run together into another list', () => {
+    // Without the length prefixes, ("ab", "c") and ("a", "bc") would sign the same bytes.
+    const one = encodeFields('ab', 'c');
+    const two = encodeFields('a', 'bc');
+    expect(bytesToHex(one)).not.toBe(bytesToHex(two));
+    expect(sign.verify('media', sign.sign('media', one, secretKey), two, publicKey)).toBe(false);
+  });
+
+  it('fails: two devices, or one key under another person, sharing a fingerprint', () => {
+    const a = fingerprint('bob', 'device-1', publicKey);
+    expect(a).toMatch(/^\d{5}( \d{5}){5}$/);
+    expect(fingerprint('bob', 'device-1', publicKey)).toBe(a); // control: stable
+    for (const b of [
+      fingerprint('bob', 'device-1', other.publicKey),
+      fingerprint('mallory', 'device-1', publicKey),
+      fingerprint('bob', 'device-2', publicKey),
+    ])
+      expect(b).not.toBe(a);
   });
 });

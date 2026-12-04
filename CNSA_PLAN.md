@@ -1,8 +1,8 @@
 # CNSA_PLAN.md: CNSA 2.0 cryptography and device keys
 
 > **Status (2026-12-04):** phases A (16ac3cb), B (4e37cb1), the review fixes of §3a (3fcde0a) and
-> the hardening of §3b are done and committed. Phases C1 and C2 are planned below. [CRYPTO.md](CRYPTO.md) describes
-> the result and the rules every job follows. Paths are relative to the repo root.
+> the hardening of §3b are done and committed. Phase C1 is built (§4a, as built); C2 is next. [CRYPTO.md](CRYPTO.md) describes the result and the rules every job follows.
+> Paths are relative to the repo root.
 
 ## 0. In one minute
 
@@ -228,6 +228,58 @@ keygen 2 ms, sign 6 ms, verify 2 ms. The public key is 2592 bytes and a signatur
 - e2e: two browsers. A new device is pending and gets no media; after approval it does; a removed
   device is refused.
 
+## 4a. Phase C1 as built (Opus) — 2026-12-04
+
+Built as planned above, with these differences and details.
+
+**Handshake v4, exactly.** `binding = encodeFields('jessdek media handshake v4', requestId,
+requester user, requester device, holder user, holder device)` (`encodeFields` length-prefixes each
+field, so no two lists encode alike). The requester signs `encodeFields('hello', binding, HELLO up to
+its signature)`; the holder signs `encodeFields('accept', binding, whole HELLO, ACCEPT up to its
+signature)`. Both sign in the FIPS 204 context `jessdek/v1/media`, so a media signature never
+verifies as a message one. The key is `kdf('media', shared, transcriptHash(binding, HELLO, ACCEPT))`.
+Each frame is 6294 bytes. New error codes: `UNTRUSTED_DEVICE` and `SIGNATURE`. The requester checks
+it trusts the holder *before* sending its HELLO, so an untrusted device gets nothing at all.
+
+**The holder learns the request id from the channel itself** (the data channel's label
+`get:<requestId>`, or the relay event), and `serve` answers only that request's `get`. Without this
+a signed handshake for one request could carry a file for another.
+
+**The server.** Media mutations (`requestMedia`, `sendSignal`, `openRelay`) now need a device on the
+socket (`requireDevice`); a tab without one neither asks nor is asked. The graphql-ws
+`connection_ack` payload says `{ device: 'ok' | 'unknown' | 'none' }`: on `unknown` (removed
+elsewhere) the browser drops its key, registers a new one and reconnects, once. Removing a device
+closes its sockets (code 4410) and relays. Ten registrations per hour per user, at most 20 active
+devices. `Device.publicKey` is the one `Bytes` column the "nothing big in the database" test allows.
+
+**The trust store** (`apps/web/src/features/devices/trust.ts`) also: marks devices the server stops
+listing as `removed`; asks the server again (forced) the first time it meets an unknown device id,
+then throttles to one look per person per 10 s; trusts this browser's own device among your own;
+keeps tabs in step with a `BroadcastChannel` and `navigator.locks`. Your own account is looked at
+right after sign-in, so the devices you have then are trusted. The C2 API is `devicesFor`,
+`pendingFor`, `approve` (refuses a changed key), `reject`, `fingerprintFor`, `onTrustChange`,
+`refreshDevices`, all from `@/features/devices`.
+
+**Passwords got a pepper** (asked for alongside C1). argon2id as before, then that hash is sealed
+with AES-256-GCM under `PASSWORD_PEPPER` (64 hex; or `PASSWORD_PEPPER_FILE`), with the account id as
+associated data: `$jessdek-pepper$v1$<key id>$<iv‖ciphertext‖tag>`. The server won't start without
+it, seals older bare hashes at startup, never accepts a bare one, and refuses to start if a hash was
+sealed under another pepper. The Docker image generates one into the `jessdek_secrets` volume when
+none is set.
+
+**Tests.** NIST ACVP ML-DSA-87 vectors (keyGen and external/pure sigVer, vendored under
+`apps/web/src/lib/vectors/acvp/`). Attack tests: the KNOWN GAP man-in-the-middle is inverted (now
+`SIGNATURE` on both sides, with a control that succeeds given both private keys); forged, truncated,
+replayed and cross-context signatures; an unapproved device; a key changing under a known device id;
+a requester lured to an untrusted holder. Server: `apps/server/test/devices.test.ts` and the pepper
+attacks. Unit: `apps/web/src/features/devices/*.test.ts`. `scripts/crypto-canaries.py` has nine more
+breaks (22 in all), each caught. The e2e for devices comes with C2's screens.
+
+**Left for C2.** Call `refreshDevices(userId)` when a chat opens, to tighten first sight (for now a
+person is first looked at when a transfer needs them). A device that's pending holds back photos
+silently: tiles should say why (the download's `error` is `'UNTRUSTED_DEVICE'`, or `'NO_DEVICE'`
+while this browser has no key yet).
+
 ## 5. Phase C2: device keys, screens (UI: Sonnet)
 
 - **Approval banner** in chats with that person: "Bob has a new device · added 2 min ago. Photos and
@@ -243,7 +295,7 @@ keygen 2 ms, sign 6 ms, verify 2 ms. The public key is 2592 bytes and a signatur
 
 1. ~~Commit phase A (with the earlier post-quantum work).~~ Done (16ac3cb).
 2. ~~B on Sonnet.~~ Done (4e37cb1), then the review fixes (3fcde0a) and hardening (§3b).
-3. C1 on Opus.
+3. ~~C1 on Opus.~~ Done (§4a).
 4. C2 on Sonnet.
 
 B and C1 touch some of the same files (`schema.prisma`, `gql.ts`, `signals.ts`), so run them one

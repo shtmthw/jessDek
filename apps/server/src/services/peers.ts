@@ -6,6 +6,8 @@ export const PEER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-
 export interface Peer {
   peerId: string;
   userId: string;
+  /** The browser's registered device key (services/devices.ts), or null if it sent none valid. */
+  deviceId: string | null;
   socket: WebSocket;
 }
 
@@ -14,10 +16,15 @@ const peers = new Map<string, Peer>();
 const byUser = new Map<string, Set<string>>();
 
 /** false = this peerId belongs to someone else (refuse the socket). A reconnect by the same user replaces it. */
-export function registerPeer(peerId: string, userId: string, socket: WebSocket): boolean {
+export function registerPeer(
+  peerId: string,
+  userId: string,
+  socket: WebSocket,
+  deviceId: string | null = null,
+): boolean {
   const existing = peers.get(peerId);
   if (existing && existing.userId !== userId) return false;
-  peers.set(peerId, { peerId, userId, socket });
+  peers.set(peerId, { peerId, userId, deviceId, socket });
   let set = byUser.get(userId);
   if (!set) byUser.set(userId, (set = new Set()));
   set.add(peerId);

@@ -1,9 +1,11 @@
+import { mediaAuth, ownParty } from '@/features/devices';
 import { fromDataChannel, secure, type Channel } from './channel';
 import { getMediaConfig } from './config';
 import { ICE_TIMEOUT_MS, IDLE_PEER_CLOSE_MS } from './limits';
 import { uuidv4 } from './peerId';
 import { getPref } from './prefs';
 import { authorizationFor, serve } from './serve';
+import type { Party } from './secure';
 import { signal } from './wsRequest';
 
 /**
@@ -186,9 +188,16 @@ function openOn(link: Link, requestId: string): Promise<Channel> {
   });
 }
 
-/** Requester: an encrypted channel to the holder for this request (see secure.ts). */
-export async function openChannel(remotePeerId: string, requestId: string): Promise<Channel> {
-  return secure(await openDataChannel(remotePeerId, requestId), 'requester');
+/** Requester: an encrypted channel to the holder for this request, signed by both devices (secure.ts). */
+export async function openChannel(
+  remotePeerId: string,
+  requestId: string,
+  holder: Party,
+): Promise<Channel> {
+  const self = ownParty();
+  if (!self) throw new PeerError('UNSUPPORTED');
+  const auth = mediaAuth(requestId, self, holder, 'requester');
+  return secure(await openDataChannel(remotePeerId, requestId), 'requester', auth);
 }
 
 /** A raw data channel to the holder for this request, over a new or reused connection. */
@@ -247,12 +256,19 @@ export async function onOffer(event: SignalFrom, payload: Sdp): Promise<void> {
     // "Hide my IP address" turned on since this connection was made: stop using it.
     if (getPref('media:relayOnly')) return closeLink(link, true);
     track(link, e.channel);
-    // Nothing is served until the post-quantum handshake is done. If it fails, the channel is
-    // already closed and the requester tries someone else.
-    void secure(fromDataChannel(e.channel, link.pc), 'holder').then(
-      (channel) => serve(channel, link.remotePeerId),
-      noop,
-    );
+    // Each data channel carries one request, named in its label. Nothing is served until the
+    // post-quantum handshake for it is done, signed by the requester's trusted device. If it
+    // fails, the channel is already closed and the requester tries someone else.
+    const requestId = e.channel.label.startsWith('get:') ? e.channel.label.slice(4) : '';
+    const auth = authorizationFor(requestId, link.remotePeerId);
+    const self = ownParty();
+    if (!auth || !self) return e.channel.close();
+    const requester = { userId: auth.requesterUserId, deviceId: auth.requesterDeviceId };
+    void secure(
+      fromDataChannel(e.channel, link.pc),
+      'holder',
+      mediaAuth(requestId, requester, self, 'holder'),
+    ).then((channel) => serve(channel, link.remotePeerId, requestId), noop);
   };
   try {
     await link.pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp });

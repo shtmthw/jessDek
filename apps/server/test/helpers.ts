@@ -12,6 +12,7 @@ import { sendLimiter, typingLimiter } from '../src/services/messages.js';
 import { reactLimiter } from '../src/services/reactions.js';
 import { themeLimiter } from '../src/services/themes.js';
 import { clearPeers } from '../src/services/peers.js';
+import { resetDeviceState } from '../src/services/devices.js';
 
 export async function resetDb() {
   await prisma.block.deleteMany();
@@ -34,6 +35,7 @@ export async function resetDb() {
   deckLimiter.clear();
   themeLimiter.clear();
   requestLimiter.clear();
+  resetDeviceState();
 }
 
 export interface GqlResult<T = Record<string, any>> {
@@ -184,4 +186,26 @@ export async function groupWith(
       () => null,
     );
   return { id };
+}
+
+/** A random stand-in for an ML-DSA-87 public key (the server only checks its length). */
+export const fakeDeviceKey = () =>
+  Buffer.from(Array.from({ length: 2592 }, () => Math.floor(Math.random() * 256))).toString(
+    'base64',
+  );
+
+export const REGISTER_DEVICE = `mutation($k: String!) { registerDevice(publicKey: $k) { id userId publicKey } }`;
+
+/** Registers a device for the signed-in `cookie` and returns its id. */
+export async function registerDevice(app: FastifyInstance, cookie: string): Promise<string> {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/graphql',
+    remoteAddress: nextAddress(),
+    headers: { 'content-type': 'application/json', cookie },
+    payload: { query: REGISTER_DEVICE, variables: { k: fakeDeviceKey() } },
+  });
+  const body = res.json() as GqlResult<{ registerDevice: { id: string } }>;
+  if (body.errors) throw new Error(body.errors[0]!.message);
+  return body.data!.registerDevice.id;
 }

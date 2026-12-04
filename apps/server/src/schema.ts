@@ -23,6 +23,20 @@ export const typeDefs = /* GraphQL */ `
     deckCards(dir: DeckDir!, cursor: ID!, limit: Int = 5): DeckPage!
     "One person's card as the deck shows it. Null when they aren't available to you any more (a block, either way)."
     deckCard(id: ID!): Card
+    "This account's active devices (their signing keys), oldest first."
+    myDevices: [Device!]!
+    "Someone's active devices, if you share a chat, a message request or a group invite with them. Empty otherwise."
+    devices(userId: ID!): [Device!]!
+  }
+
+  "A signed-in browser's ML-DSA-87 public key. Browsers sign each photo and video handshake with the private half, which never leaves them."
+  type Device {
+    id: ID!
+    userId: ID!
+    "Base64, 2592 bytes."
+    publicKey: String!
+    createdAt: String!
+    lastSeenAt: String!
   }
 
   enum DeckMode {
@@ -141,6 +155,10 @@ export const typeDefs = /* GraphQL */ `
     sendSignal(input: SignalInput!): Boolean!
     "Live connection only. Opens an in-memory relay to a holder when a direct connection isn't possible. Returns the relay id. The two browsers encrypt everything they send through it, with a key the server never sees."
     openRelay(requestId: ID!, holderPeerId: ID!): String!
+    "Registers this browser's signing key (base64 ML-DSA-87 public key, 2592 bytes). Everyone who can see your devices is told."
+    registerDevice(publicKey: String!): Device!
+    "Your own devices only. Its key is refused everywhere from then on. False when there was nothing to remove."
+    removeDevice(id: ID!): Boolean!
     markRead(conversationId: ID!): Conversation!
     setTyping(conversationId: ID!): Boolean!
   }
@@ -401,6 +419,8 @@ export const typeDefs = /* GraphQL */ `
     | ReactionChanged
     | InviteChanged
     | RequestAnswered
+    | DeviceAdded
+    | DeviceRemoved
 
   type MessageAdded {
     conversationId: ID!
@@ -453,6 +473,8 @@ export const typeDefs = /* GraphQL */ `
     digest: String!
     fromUserId: ID!
     fromPeerId: ID!
+    "The requesting tab's device: its key must sign the handshake."
+    fromDeviceId: ID!
   }
 
   type MediaSignal {
@@ -461,6 +483,18 @@ export const typeDefs = /* GraphQL */ `
     payload: String!
     fromUserId: ID!
     fromPeerId: ID!
+    "The sending tab's device: its key must sign the handshake."
+    fromDeviceId: ID!
+  }
+
+  "A device was registered by you or by someone who shares a chat, request or invite with you."
+  type DeviceAdded {
+    device: Device!
+  }
+
+  type DeviceRemoved {
+    userId: ID!
+    deviceId: ID!
   }
 
   type PresenceChanged {

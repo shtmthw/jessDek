@@ -13,6 +13,8 @@ export interface Authorization {
   conversationId: string;
   requesterPeerId: string;
   requesterUserId: string;
+  /** The requester's device, stamped by the server: its key must sign the handshake. */
+  requesterDeviceId: string;
   expiresAt: number;
 }
 
@@ -51,8 +53,11 @@ async function slot(): Promise<() => void> {
   };
 }
 
-/** Serves one file over `channel` to `remotePeerId`, then closes the channel. */
-export function serve(channel: Channel, remotePeerId: string): Promise<void> {
+/**
+ * Serves one file over `channel` to `remotePeerId`, then closes the channel. `requestId` is the
+ * request the channel's handshake was signed for: the requester can't ask for another one on it.
+ */
+export function serve(channel: Channel, remotePeerId: string, requestId: string): Promise<void> {
   return new Promise<void>((resolve) => {
     let closed = false;
     let stop: (() => void) | null = null;
@@ -80,6 +85,10 @@ export function serve(channel: Channel, remotePeerId: string): Promise<void> {
       if (!msg) return;
       if (msg.t === 'get' && !started) {
         started = true;
+        if (msg.requestId !== requestId) {
+          sendControl(channel, { t: 'error', code: 'UNAUTHORIZED' });
+          return finish();
+        }
         void run(msg.requestId, msg.offset);
       } else if (msg.t === 'ok') onAck?.(true);
       else if (msg.t === 'error') {

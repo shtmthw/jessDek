@@ -1,4 +1,5 @@
 import { useRef, useSyncExternalStore } from 'react';
+import { isTrusted, ownParty } from '@/features/devices';
 import { REQUEST_MEDIA, type MediaPart } from '@/lib/gql';
 import type { Channel } from './channel';
 import { getMediaConfig } from './config';
@@ -7,7 +8,7 @@ import { HAVE_WAIT_MS, MAX_ATTEMPTS, MAX_DOWNLOADS, PRESENCE_DEBOUNCE_MS } from 
 import { hasWebRTC, openChannel } from './peer';
 import { getPref } from './prefs';
 import { openRelayChannel } from './relay';
-import { forgetRequest, waitForHave } from './signals';
+import { forgetRequest, waitForHave, type Have } from './signals';
 import * as store from './store';
 import { wsRequest, WsRequestError } from './wsRequest';
 
@@ -57,6 +58,8 @@ interface Entry {
   seq: number;
   attempts: number;
   triedHolders: Set<string>;
+  /** Holders whose device this browser doesn't trust: never connected to (until a retry). */
+  untrusted: Set<string>;
   abort?: AbortController;
 }
 
@@ -147,6 +150,7 @@ export function ensure(
       seq: seq++,
       attempts: 0,
       triedHolders: new Set(),
+      untrusted: new Set(),
     };
     entries.set(key, e);
   }
@@ -168,24 +172,33 @@ export function ensure(
 function reset(e: Entry) {
   e.attempts = 0;
   e.triedHolders.clear();
+  e.untrusted.clear(); // approved since, perhaps
 }
 
 const transferFailure = (err: unknown) =>
   !(err instanceof TransferError && err.code === 'CANCELLED');
 
-async function connect(requestId: string, holderPeerId: string, holderRelayOnly: boolean) {
+async function connect(requestId: string, have: Have) {
+  const holderPeerId = have.fromPeerId;
+  const holder = { userId: have.fromUserId, deviceId: have.fromDeviceId };
   const relayAllowed = getMediaConfig()?.relay ?? false;
-  const relayOnly = getPref('media:relayOnly') || holderRelayOnly || !hasWebRTC();
+  const relayOnly = getPref('media:relayOnly') || have.relayOnly || !hasWebRTC();
   if (!relayOnly) {
     try {
-      return { channel: await openChannel(holderPeerId, requestId), transport: 'p2p' as const };
+      return {
+        channel: await openChannel(holderPeerId, requestId, holder),
+        transport: 'p2p' as const,
+      };
     } catch (err) {
       if (!relayAllowed) throw err;
     }
   } else if (!relayAllowed) {
     throw new Error('A direct connection isn’t possible and this server has no relay');
   }
-  return { channel: await openRelayChannel(requestId, holderPeerId), transport: 'relay' as const };
+  return {
+    channel: await openRelayChannel(requestId, holderPeerId, holder),
+    transport: 'relay' as const,
+  };
 }
 
 async function run(e: Entry): Promise<void> {
@@ -201,18 +214,34 @@ async function run(e: Entry): Promise<void> {
     }
     for (;;) {
       if (abort.signal.aborted) return;
+      // This browser's device key isn't set up (yet): nothing can be signed. Try again later.
+      if (!ownParty()) return set(e, { status: 'unavailable', error: 'NO_DEVICE' });
       set(e, { status: 'locating' });
       const { requestMedia } = await wsRequest(REQUEST_MEDIA, { attachmentId, part });
       if (requestMedia.candidates === 0) return set(e, { status: 'unavailable' });
 
-      const have = await waitForHave(requestMedia.requestId, e.triedHolders, HAVE_WAIT_MS);
-      if (abort.signal.aborted) return;
-      if (!have) return set(e, { status: 'unavailable' });
+      // The first holder whose device this browser trusts. Untrusted ones are skipped for good:
+      // not even a HELLO goes to them (UNTRUSTED_DEVICE).
+      let have: Have | null;
+      for (;;) {
+        have = await waitForHave(requestMedia.requestId, e.triedHolders, HAVE_WAIT_MS, e.untrusted);
+        if (abort.signal.aborted) return;
+        if (!have || (await isTrusted(have.fromUserId, have.fromDeviceId).catch(() => false)))
+          break;
+        e.untrusted.add(have.fromPeerId);
+      }
+      if (!have) {
+        forgetRequest(requestMedia.requestId);
+        return set(e, {
+          status: 'unavailable',
+          error: e.untrusted.size > 0 ? 'UNTRUSTED_DEVICE' : undefined,
+        });
+      }
 
       let channel: Channel | null = null;
       try {
         set(e, { status: 'connecting' });
-        const link = await connect(requestMedia.requestId, have.fromPeerId, have.relayOnly);
+        const link = await connect(requestMedia.requestId, have);
         channel = link.channel;
         if (abort.signal.aborted) {
           channel.close();

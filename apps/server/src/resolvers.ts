@@ -8,6 +8,7 @@ import { pubsub, userTopic } from './pubsub.js';
 import * as cards from './services/cards.js';
 import * as conversations from './services/conversations.js';
 import * as deck from './services/deck.js';
+import * as devices from './services/devices.js';
 import * as media from './services/media.js';
 import * as messages from './services/messages.js';
 import * as reactions from './services/reactions.js';
@@ -49,6 +50,9 @@ export const resolvers = {
     ) => deck.deckCards(requireUser(ctx), args.dir, args.cursor, args.limit),
     deckCard: (_: unknown, { id }: { id: string }, ctx: Context) =>
       deck.deckCard(requireUser(ctx), id),
+    myDevices: (_: unknown, __: unknown, ctx: Context) => devices.myDevices(requireUser(ctx)),
+    devices: (_: unknown, { userId }: { userId: string }, ctx: Context) =>
+      devices.devicesOf(requireUser(ctx), userId),
   },
 
   Mutation: {
@@ -160,6 +164,10 @@ export const resolvers = {
       media.sendSignal(ctx, input),
     openRelay: (_: unknown, args: { requestId: string; holderPeerId: string }, ctx: Context) =>
       media.openRelay(ctx, args.requestId, args.holderPeerId),
+    registerDevice: (_: unknown, { publicKey }: { publicKey: string }, ctx: Context) =>
+      devices.registerDevice(requireUser(ctx), publicKey),
+    removeDevice: (_: unknown, { id }: { id: string }, ctx: Context) =>
+      devices.removeDevice(requireUser(ctx), id),
     markRead: (_: unknown, { conversationId }: { conversationId: string }, ctx: Context) =>
       conversations.markRead(requireUser(ctx), conversationId),
     setTyping: (_: unknown, { conversationId }: { conversationId: string }, ctx: Context) =>
@@ -209,6 +217,12 @@ export const resolvers = {
   MemberInvite: {
     createdAt: (i: { createdAt: Date }) => iso(i.createdAt),
     respondedAt: (i: { respondedAt: Date | null }) => (i.respondedAt ? iso(i.respondedAt) : null),
+  },
+
+  Device: {
+    publicKey: (d: { publicKey: Uint8Array }) => Buffer.from(d.publicKey).toString('base64'),
+    createdAt: (d: { createdAt: Date }) => iso(d.createdAt),
+    lastSeenAt: (d: { lastSeenAt: Date }) => iso(d.lastSeenAt),
   },
 
   PresenceChanged: {

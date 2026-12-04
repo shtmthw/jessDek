@@ -1,6 +1,6 @@
 import { Prisma, type User } from '@prisma/client';
 import { z } from 'zod';
-import { burnPasswordCheck, hashPassword, verifyPassword } from '../auth.js';
+import { argon2Hash, burnPasswordCheck, sealPasswordHash, verifyPassword } from '../auth.js';
 import { prisma } from '../db.js';
 import { fail, parseInput } from '../errors.js';
 import { RateLimiter } from '../rateLimit.js';
@@ -95,15 +95,24 @@ export const signInLimiter = new RateLimiter(10, 15 * 60 * 1000);
 
 export async function signUp(input: unknown): Promise<User> {
   const data = parseInput(signUpSchema, input);
+  const argon = await argon2Hash(data.password);
   try {
-    return await prisma.user.create({
-      data: {
-        username: data.username,
-        email: data.email,
-        displayName: data.displayName ?? data.username,
-        passwordHash: await hashPassword(data.password),
-        avatarColor: colorFor(data.username),
-      },
+    // The sealed hash is bound to the account id, which exists only once the row does. In one
+    // transaction, so no account is ever visible with the placeholder (which never verifies).
+    return await prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: {
+          username: data.username,
+          email: data.email,
+          displayName: data.displayName ?? data.username,
+          passwordHash: '!',
+          avatarColor: colorFor(data.username),
+        },
+      });
+      return tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash: sealPasswordHash(argon, user.id) },
+      });
     });
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
@@ -137,7 +146,7 @@ export async function signIn(
     where: { OR: [{ username: identifier }, { email: identifier }] },
   });
   const ok = user
-    ? await verifyPassword(user.passwordHash, password)
+    ? await verifyPassword(user.passwordHash, password, user.id)
     : (await burnPasswordCheck(password), false);
   if (!user || !ok) {
     signInLimiter.hit(key);

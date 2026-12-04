@@ -91,10 +91,11 @@ describe('auth', () => {
     expect(me.data!.me).toEqual({ username: 'alice', email: 'a@test.dev' });
   });
 
-  it('never stores plain-text passwords', async () => {
+  it('never stores plain-text passwords: argon2id, then sealed with the pepper', async () => {
     await signUp(new Client(app), 'alice');
     const user = await prisma.user.findUniqueOrThrow({ where: { username: 'alice' } });
-    expect(user.passwordHash).toMatch(/^\$argon2id\$/);
+    expect(user.passwordHash).toMatch(/^\$jessdek-pepper\$v1\$/);
+    expect(user.passwordHash).not.toContain('argon2');
   });
 
   it('validates input with field-level errors', async () => {
@@ -752,11 +753,11 @@ describe('media metadata', () => {
 
   it('never stores media bytes', () => {
     const models = Prisma.dmmf.datamodel.models;
-    for (const model of models) {
-      expect(
-        model.fields.filter((f) => f.type === 'Bytes').map((f) => `${model.name}.${f.name}`),
-      ).toEqual([]);
-    }
+    // The only bytes the server keeps are device public keys (2592 bytes each), never media.
+    const bytes = models.flatMap((m) =>
+      m.fields.filter((f) => f.type === 'Bytes').map((f) => `${m.name}.${f.name}`),
+    );
+    expect(bytes).toEqual(['Device.publicKey']);
     const attachment = models.find((m) => m.name === 'Attachment')!;
     expect(attachment.fields.map((f) => f.name).sort()).toEqual(
       [

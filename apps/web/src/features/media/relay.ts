@@ -1,7 +1,9 @@
+import { mediaAuth, ownParty } from '@/features/devices';
 import { OPEN_RELAY } from '@/lib/gql';
 import { secure, type Channel } from './channel';
 import { CHUNK_BYTES } from './limits';
 import { getPeerId } from './peerId';
+import type { Party } from './secure';
 import { authorizationFor, serve } from './serve';
 import { wsRequest } from './wsRequest';
 
@@ -125,9 +127,16 @@ export function relayChannel(ws: WebSocket): Channel {
 }
 
 /** Requester: ask the server for a relay to this holder, connect, and seal the channel. */
-export async function openRelayChannel(requestId: string, holderPeerId: string): Promise<Channel> {
+export async function openRelayChannel(
+  requestId: string,
+  holderPeerId: string,
+  holder: Party,
+): Promise<Channel> {
+  const self = ownParty();
+  if (!self) throw new Error('NO_DEVICE');
+  const auth = mediaAuth(requestId, self, holder, 'requester');
   const { openRelay: relayId } = await wsRequest(OPEN_RELAY, { requestId, holderPeerId });
-  return secure(relayChannel(await connect(relayId)), 'requester');
+  return secure(relayChannel(await connect(relayId)), 'requester', auth);
 }
 
 /** Holder: the server says a requester we answered HAVE to wants the file through the relay. */
@@ -136,10 +145,18 @@ export async function onRelay(
   payload: { relayId?: unknown },
 ): Promise<void> {
   if (typeof payload.relayId !== 'string') return;
-  if (!authorizationFor(event.requestId, event.fromPeerId)) return;
+  const auth = authorizationFor(event.requestId, event.fromPeerId);
+  const self = ownParty();
+  if (!auth || !self) return;
+  const requester = { userId: auth.requesterUserId, deviceId: auth.requesterDeviceId };
   try {
     const ws = await connect(payload.relayId);
-    await serve(await secure(relayChannel(ws), 'holder'), event.fromPeerId);
+    const channel = await secure(
+      relayChannel(ws),
+      'holder',
+      mediaAuth(event.requestId, requester, self, 'holder'),
+    );
+    await serve(channel, event.fromPeerId, event.requestId);
   } catch {
     /* the requester will try someone else */
   }

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 
@@ -19,6 +20,12 @@ const schema = z.object({
       .min(32, 'JWT_SECRET must be at least 32 characters (make one with: openssl rand -hex 32)')
       .optional(),
   ),
+  // The password pepper: an AES-256-GCM key that encrypts every stored argon2id hash. It lives
+  // outside the database, so a leaked database alone can't be cracked. Exactly 32 random bytes as
+  // 64 hex characters (`openssl rand -hex 32`), given directly or in a file (Docker secrets; the
+  // image makes one in its own volume). Keep it safe and keep it: without it nobody can sign in.
+  PASSWORD_PEPPER: z.preprocess(blankToUndefined, z.string().optional()),
+  PASSWORD_PEPPER_FILE: z.preprocess(blankToUndefined, z.string().optional()),
   WEB_DIST: z.preprocess(
     blankToUndefined,
     z.string().default(fileURLToPath(new URL('../../web/dist', import.meta.url))),
@@ -70,6 +77,24 @@ try {
   );
   process.exit(1);
 }
+let pepperHex = env.PASSWORD_PEPPER;
+if (!pepperHex && env.PASSWORD_PEPPER_FILE) {
+  try {
+    pepperHex = readFileSync(env.PASSWORD_PEPPER_FILE, 'utf8').trim();
+  } catch {
+    console.error(
+      `Invalid configuration:\n  - PASSWORD_PEPPER_FILE: can't read ${env.PASSWORD_PEPPER_FILE}`,
+    );
+    process.exit(1);
+  }
+}
+if (!pepperHex || !/^[0-9a-fA-F]{64}$/.test(pepperHex)) {
+  console.error(
+    `Invalid configuration:\n  - PASSWORD_PEPPER: ${pepperHex ? 'must be 64 hex characters (32 random bytes)' : 'is required'}. Make one with: openssl rand -hex 32`,
+  );
+  process.exit(1);
+}
+
 let jwtSecret = env.JWT_SECRET;
 if (!jwtSecret) {
   if (env.NODE_ENV === 'production') {
@@ -88,6 +113,7 @@ export const config = {
   host: env.HOST,
   databaseUrl: env.DATABASE_URL,
   jwtSecret,
+  passwordPepper: Buffer.from(pepperHex, 'hex'),
   webDist: env.WEB_DIST,
   cookieSecure: env.COOKIE_SECURE === 'true',
   media: {

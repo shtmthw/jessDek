@@ -2,15 +2,16 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha384 } from '@noble/hashes/sha2.js';
 import { concatBytes } from '@noble/hashes/utils.js';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 
 /**
  * jessDek's one cryptographic suite: a CNSA 1.0 + 2.0 hybrid, built from the NSA's Commercial
  * National Security Algorithm Suites. ML-KEM-1024 (post-quantum) is from CNSA 2.0; P-384 sits beside
- * it in the key exchange and is from CNSA 1.0; AES-256 and SHA-384 are in both (and ML-DSA-87, from
- * CNSA 2.0, is planned for device keys). CNSA 2.0 itself specifies ML-KEM-1024 on its own, so this
+ * it in the key exchange and is from CNSA 1.0; AES-256 and SHA-384 are in both; ML-DSA-87 (CNSA 2.0)
+ * signs with each device's key. CNSA 2.0 itself specifies ML-KEM-1024 on its own, so this
  * is not a pure CNSA 2.0 suite: the P-384 half is a deliberate addition (see `kem`).
  *
- * Every job that agrees keys, derives keys or encrypts uses these exports and nothing else: photo
+ * Every job that agrees keys, derives keys, encrypts or signs uses these exports and nothing else: photo
  * and video transfers today, chat messages next. Changing an algorithm means changing it here, for
  * everything at once. See CRYPTO.md.
  *
@@ -29,8 +30,9 @@ import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
  */
 export const kem = ml_kem1024_p384;
 
-/** What a derived key is for. Each job has its own, so one job's key can never be another's. */
+/** What a derived key or a signature is for. Each job has its own, so one job's can never be another's. */
 export type KdfContext = 'media' | 'message';
+export type SignContext = KdfContext;
 
 /** Ends the label in a key derivation's `info`. Labels are ASCII, so they never contain it. */
 const SEPARATOR = new Uint8Array([0]);
@@ -108,4 +110,75 @@ export async function aes256gcm(
     seal: async (iv, plain) => gcm(k, iv).encrypt(plain),
     open: async (iv, sealed) => gcm(k, iv).decrypt(sealed),
   };
+}
+
+/**
+ * Fields joined so no two different lists encode the same: each is a 4-byte big-endian length, then
+ * its bytes (strings as UTF-8). Use it for anything that is signed or hashed as several values.
+ */
+export function encodeFields(...fields: (string | Uint8Array)[]): Uint8Array {
+  const parts = fields.map((f) => (typeof f === 'string' ? new TextEncoder().encode(f) : f));
+  const out = new Uint8Array(parts.reduce((n, p) => n + 4 + p.length, 0));
+  const view = new DataView(out.buffer);
+  let at = 0;
+  for (const p of parts) {
+    view.setUint32(at, p.length);
+    out.set(p, at + 4);
+    at += 4 + p.length;
+  }
+  return out;
+}
+
+const signLabel = (context: SignContext) => new TextEncoder().encode(`jessdek/v1/${context}`);
+
+/**
+ * Signatures: ML-DSA-87 (FIPS 204, CNSA 2.0), the key of each device (CNSA_PLAN.md phase C).
+ * Public keys are 2592 bytes, signatures 4627; a key pair comes from a 32-byte seed, which is all
+ * a device stores. Separated by job like `kdf`: the FIPS 204 context string is
+ * `jessdek/v1/<context>`, so a signature made for media never verifies as one for a message.
+ * Signing is hedged (fresh randomness mixed in), as FIPS 204 recommends. `verify` never throws: a
+ * malformed key or signature is simply not valid.
+ */
+export const sign = {
+  lengths: {
+    seed: 32,
+    publicKey: ml_dsa87.lengths.publicKey!,
+    signature: ml_dsa87.lengths.signature!,
+  },
+  /** The device's key pair from its stored seed. */
+  keygen: (seed: Uint8Array) => ml_dsa87.keygen(seed),
+  sign: (context: SignContext, message: Uint8Array, secretKey: Uint8Array): Uint8Array =>
+    ml_dsa87.sign(message, secretKey, { context: signLabel(context) }),
+  verify(
+    context: SignContext,
+    signature: Uint8Array,
+    message: Uint8Array,
+    publicKey: Uint8Array,
+  ): boolean {
+    if (signature.length !== sign.lengths.signature || publicKey.length !== sign.lengths.publicKey)
+      return false;
+    try {
+      return ml_dsa87.verify(signature, message, publicKey, { context: signLabel(context) });
+    } catch {
+      return false;
+    }
+  },
+};
+
+/**
+ * A device's fingerprint, for people to compare in person or on a call: SHA-384 of a label, the
+ * user id, the device id and the device's public key, shown as 30 digits in six groups of five
+ * (each group is 5 bytes of the hash, modulo 100000: about 100 bits in all, like Signal's safety
+ * numbers). The ids are inside it, so a key registered under someone else's name shows a
+ * different code.
+ */
+export function fingerprint(userId: string, deviceId: string, publicKey: Uint8Array): string {
+  const hash = sha384(encodeFields('jessdek/v1/fingerprint', userId, deviceId, publicKey));
+  const groups: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    let n = 0;
+    for (let j = 0; j < 5; j++) n = n * 256 + hash[i * 5 + j]!;
+    groups.push(String(n % 100_000).padStart(5, '0'));
+  }
+  return groups.join(' ');
 }

@@ -12,6 +12,7 @@ import { GraphQLWsLink } from '@apollo/client/link/subscriptions';
 import { getMainDefinition } from '@apollo/client/utilities';
 import { createClient } from 'graphql-ws';
 import { setConnectionState } from './connection';
+import { deviceIdForConnection, onConnectionAck } from '@/features/devices';
 import { getPeerId } from '@/features/media/peerId';
 import { clearDrafts } from './drafts';
 import { ME } from './gql';
@@ -106,8 +107,9 @@ function retryWait(retries: number) {
 export const wsClient = createClient({
   url: `${wsProtocol}://${location.host}/graphql`,
   lazy: true, // connect only once someone subscribes, i.e. after signing in
-  // Identifies this tab for device-to-device photo and video transfers.
-  connectionParams: () => ({ peerId: getPeerId() }),
+  // Identifies this tab, and its device key, for device-to-device photo and video transfers. A
+  // first sign-in on this browser waits briefly for the key to be made and registered.
+  connectionParams: async () => ({ peerId: getPeerId(), deviceId: await deviceIdForConnection() }),
   retryAttempts: Infinity,
   retryWait,
   // While the server is unreachable the browser reports an *error* before the close, and the
@@ -117,7 +119,10 @@ export const wsClient = createClient({
   keepAlive: 20_000,
   on: {
     connecting: () => setConnectionState('connecting'),
-    connected: () => {
+    connected: (_socket, payload) => {
+      // The server didn't accept this device (removed elsewhere, or not ready yet): connect again
+      // with a new or now-ready one.
+      void onConnectionAck(payload).then((again) => again && wsClient.terminate());
       const { reconnected } = setConnectionState('connected');
       // Catch up on anything missed while the socket was down.
       if (reconnected) void client.refetchQueries({ include: ['Conversations', 'Messages'] });

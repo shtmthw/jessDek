@@ -63,8 +63,26 @@ model User {
   requestsSent Conversation[]       @relation("Requester")
   invites      GroupInvite[]        @relation("Invitee")
   invitesSent  GroupInvite[]        @relation("Inviter")
+  devices      Device[]
 
   @@index([interestKeys], type: Gin)
+}
+
+/// A signed-in browser's ML-DSA-87 public key (CNSA_PLAN.md phase C). The private key never
+/// leaves the browser. A removed device stays as a row, so its id and key are never reused.
+model Device {
+  id         String    @id @default(cuid())
+  userId     String
+  /// 2592 bytes.
+  publicKey  Bytes     @unique
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  /// Set on sign-out or removal. The key is refused everywhere from then on.
+  removedAt  DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 /// `blocker` blocked `blocked`: no DMs or group invites from them, and no presence or typing

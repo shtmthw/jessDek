@@ -10,3 +10,5 @@ docs
 **/public
 playwright-report
 test-results
+# Third-party test vectors: data, never reformatted (apps/web/src/lib/vectors/README.md)
+apps/web/src/lib/vectors

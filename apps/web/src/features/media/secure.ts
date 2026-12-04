@@ -1,4 +1,4 @@
-import { aes256gcm, kdf, kem, transcriptHash, type Aead } from '@/lib/pqc';
+import { aes256gcm, encodeFields, kdf, kem, sign, transcriptHash, type Aead } from '@/lib/pqc';
 import type { Channel } from './channel';
 import { HANDSHAKE_TIMEOUT_MS } from './limits';
 
@@ -10,24 +10,29 @@ import { HANDSHAKE_TIMEOUT_MS } from './limits';
  *
  * The algorithms come from jessDek's shared CNSA 1.0 + 2.0 hybrid suite (@/lib/pqc, CRYPTO.md).
  *
- * Handshake, the first frame each way:
- *   requester → holder   HELLO   0x01 ‖ version ‖ KEM public key (1665 bytes), from a fresh key pair
- *   holder → requester   ACCEPT  0x02 ‖ version ‖ KEM ciphertext (1665 bytes)
- * The KEM is ML-KEM-1024 + P-384: an attacker has to break both. Both ends turn the shared secret
- * into one AES-256-GCM key with HKDF-SHA-384, and the key also depends on the whole handshake: its
- * HKDF info is `jessdek/v1/media` ‖ 0x00 ‖ SHA-384(HELLO frame ‖ ACCEPT frame), the frames in
- * full, tag and version included. A key only works for the exact exchange that produced it, so a
- * handshake altered in transit (or one whose version or tag was rewritten) ends in two different
- * keys.
+ * Handshake, the first frame each way (version 4):
+ *   requester → holder   HELLO   0x01 ‖ version ‖ KEM public key (1665) ‖ signature (4627)
+ *   holder → requester   ACCEPT  0x02 ‖ version ‖ KEM ciphertext (1665) ‖ signature (4627)
+ * The KEM is ML-KEM-1024 + P-384, from a fresh key pair per channel: an attacker has to break both.
+ * Each side signs with its device key (ML-DSA-87, CNSA_PLAN.md phase C1):
+ *   binding = fields("jessdek media handshake v4", request id, requester user, requester device,
+ *                    holder user, holder device)                      (`encodeFields`)
+ *   HELLO signs   fields("hello", binding, tag ‖ version ‖ public key)
+ *   ACCEPT signs  fields("accept", binding, the whole HELLO frame, tag ‖ version ‖ ciphertext)
+ * and each checks the other's signature against the key it trusts for that device (the trust store
+ * in features/devices). A device that isn't trusted there gets nothing: the holder refuses its HELLO
+ * and the requester never sends one to it (UNTRUSTED_DEVICE). So a server that runs a handshake of
+ * its own with each side can't sign either, and the man-in-the-middle fails (SIGNATURE).
+ *
+ * Both ends turn the shared secret into one AES-256-GCM key with HKDF-SHA-384, bound to everything
+ * above: the info is `jessdek/v1/media` ‖ 0x00 ‖ SHA-384(binding ‖ HELLO ‖ ACCEPT), the frames in
+ * full, signatures included. A key only works for the exact exchange that produced it.
  *
  * After that every frame is AES-256-GCM(type(1) ‖ payload). Nonces are implicit: a direction byte,
  * three zero bytes, then a 64-bit frame counter. Both pipes are ordered and reliable, so a dropped,
  * replayed, reordered or reflected frame fails to decrypt and the channel closes.
  *
- * Key pairs are made per channel and never stored. The handshake isn't authenticated yet (that
- * needs the device keys of CNSA_PLAN.md phase C1), so a server that actively rewrote it could sit in
- * the middle and read the transfer; anything that only watches or records (the relay, the network,
- * a future quantum computer) sees nothing but ciphertext.
+ * KEM key pairs are made per channel and never stored.
  */
 const HELLO = 0x01;
 const ACCEPT = 0x02;
@@ -35,8 +40,9 @@ const ACCEPT = 0x02;
  * Bumped whenever the handshake or the suite changes; a mismatch fails the handshake.
  * 1: the key came from the shared secret alone. 2: it also depends on the whole handshake.
  * 3: a zero byte ends the key-derivation label (`kdf` in @/lib/pqc).
+ * 4: both sides sign with their device keys, and the key also depends on who is talking.
  */
-export const HANDSHAKE_VERSION = 3;
+export const HANDSHAKE_VERSION = 4;
 const TEXT = 0;
 const BINARY = 1;
 const FROM_REQUESTER = 0x01;
@@ -50,20 +56,74 @@ const decoder = new TextDecoder();
 export type Role = 'requester' | 'holder';
 type Frame = string | ArrayBuffer;
 
+export type HandshakeErrorCode =
+  | 'TIMEOUT'
+  | 'CLOSED'
+  | 'PROTOCOL'
+  /** The other device isn't trusted here (new and not approved, rejected, removed, or its key changed). */
+  | 'UNTRUSTED_DEVICE'
+  /** The other side's signature didn't check out against its device key. */
+  | 'SIGNATURE';
+
 export class HandshakeError extends Error {
-  constructor(readonly code: 'TIMEOUT' | 'CLOSED' | 'PROTOCOL') {
+  constructor(readonly code: HandshakeErrorCode) {
     super(code);
     this.name = 'HandshakeError';
   }
 }
 
+/** One end of a transfer: whose device. */
+export interface Party {
+  userId: string;
+  deviceId: string;
+}
+
+/** Who a handshake is between, and this device's part in proving it. */
+export interface HandshakeAuth {
+  requestId: string;
+  requester: Party;
+  holder: Party;
+  /** Signs with this device's ML-DSA-87 key, in the 'media' context. */
+  sign(message: Uint8Array): Uint8Array | Promise<Uint8Array>;
+  /** The other device's public key if this device trusts it; null refuses the handshake. */
+  peerKey(): Promise<Uint8Array | null>;
+}
+
+/** What both signatures and the key are bound to: the request and both devices. */
+export const handshakeBinding = ({
+  requestId,
+  requester,
+  holder,
+}: Pick<HandshakeAuth, 'requestId' | 'requester' | 'holder'>): Uint8Array =>
+  encodeFields(
+    'jessdek media handshake v4',
+    requestId,
+    requester.userId,
+    requester.deviceId,
+    holder.userId,
+    holder.deviceId,
+  );
+
+/** What the requester signs: the binding and its HELLO up to the signature. */
+export const helloSigned = (binding: Uint8Array, helloUnsigned: Uint8Array) =>
+  encodeFields('hello', binding, helloUnsigned);
+
+/** What the holder signs: the binding, the whole HELLO, and its ACCEPT up to the signature. */
+export const acceptSigned = (binding: Uint8Array, hello: Uint8Array, acceptUnsigned: Uint8Array) =>
+  encodeFields('accept', binding, hello, acceptUnsigned);
+
 /**
- * The transfer's AES-256-GCM key: the KEM's shared secret, bound to the exact HELLO and ACCEPT
- * frames that were exchanged (whole, including tag and version). Anything different in either
- * frame gives a different key.
+ * The transfer's AES-256-GCM key: the KEM's shared secret, bound to who is talking about which
+ * request (`binding`) and to the exact HELLO and ACCEPT frames that were exchanged (whole,
+ * signatures included). Anything different gives a different key.
  */
-export function sessionKey(shared: Uint8Array, hello: Uint8Array, accept: Uint8Array): Uint8Array {
-  return kdf('media', shared, transcriptHash(hello, accept));
+export function sessionKey(
+  shared: Uint8Array,
+  hello: Uint8Array,
+  accept: Uint8Array,
+  binding: Uint8Array,
+): Uint8Array {
+  return kdf('media', shared, transcriptHash(binding, hello, accept));
 }
 
 function nonce(direction: number, counter: bigint): Uint8Array {
@@ -87,13 +147,33 @@ function tagged(tag: number, body: Uint8Array): Uint8Array {
   return frame;
 }
 
-function untag(frame: Frame, tag: number, length: number): Uint8Array {
-  if (typeof frame === 'string' || frame.byteLength !== 2 + length)
+/** The KEM public key and ciphertext are the same length (1665 bytes) for MLKEM1024-P384. */
+const KEM_BYTES = kem.lengths.publicKey!;
+const SIGNATURE_BYTES = sign.lengths.signature;
+/** Every handshake frame: tag, version, KEM value, signature. */
+export const HANDSHAKE_FRAME_BYTES = 2 + KEM_BYTES + SIGNATURE_BYTES;
+
+/** A handshake frame, split: the part that was signed, the KEM value, and the signature. */
+function untag(frame: Frame, tag: number) {
+  if (typeof frame === 'string' || frame.byteLength !== HANDSHAKE_FRAME_BYTES)
     throw new HandshakeError('PROTOCOL');
   const bytes = new Uint8Array(frame);
   if (bytes[0] !== tag || bytes[1] !== HANDSHAKE_VERSION) throw new HandshakeError('PROTOCOL');
-  return bytes.subarray(2);
+  return {
+    whole: bytes,
+    unsigned: bytes.subarray(0, 2 + KEM_BYTES),
+    value: bytes.subarray(2, 2 + KEM_BYTES),
+    signature: bytes.subarray(2 + KEM_BYTES),
+  };
 }
+
+const withSignature = (unsigned: Uint8Array, signature: Uint8Array) => {
+  if (signature.length !== SIGNATURE_BYTES) throw new HandshakeError('SIGNATURE');
+  const frame = new Uint8Array(unsigned.length + signature.length);
+  frame.set(unsigned);
+  frame.set(signature, unsigned.length);
+  return frame;
+};
 
 /**
  * Takes over the raw channel's events straight away, so no frame slips past while the handshake
@@ -153,32 +233,60 @@ type Inbox = ReturnType<typeof takeOver>;
  * Runs the handshake over `raw` and returns a channel that seals everything sent through it. On
  * any failure it closes `raw` and rejects with a HandshakeError.
  */
-export async function secureChannel(raw: Channel, role: Role): Promise<Channel> {
+export async function secureChannel(
+  raw: Channel,
+  role: Role,
+  auth: HandshakeAuth,
+): Promise<Channel> {
   const inbox = takeOver(raw);
   try {
+    const binding = handshakeBinding(auth);
     let shared: Uint8Array;
     // Both ends hold the same two frames, whole, once the handshake is over.
     let hello: Uint8Array;
     let accept: Uint8Array;
     if (role === 'requester') {
+      // Nothing goes to a device this one doesn't trust, not even a HELLO.
+      const holderKey = await auth.peerKey();
+      if (!holderKey) throw new HandshakeError('UNTRUSTED_DEVICE');
       const { publicKey, secretKey } = kem.keygen();
-      hello = tagged(HELLO, publicKey);
+      const unsigned = tagged(HELLO, publicKey);
+      hello = withSignature(unsigned, await auth.sign(helloSigned(binding, unsigned)));
       raw.send(hello.buffer as ArrayBuffer);
-      const reply = await inbox.next(HANDSHAKE_TIMEOUT_MS);
-      shared = kem.decapsulate(untag(reply, ACCEPT, kem.lengths.cipherText!), secretKey);
-      accept = new Uint8Array(reply as ArrayBuffer);
+      const reply = untag(await inbox.next(HANDSHAKE_TIMEOUT_MS), ACCEPT);
+      if (
+        !sign.verify(
+          'media',
+          reply.signature,
+          acceptSigned(binding, hello, reply.unsigned),
+          holderKey,
+        )
+      )
+        throw new HandshakeError('SIGNATURE');
+      shared = kem.decapsulate(reply.value, secretKey);
+      accept = reply.whole;
       secretKey.fill(0);
     } else {
-      const received = await inbox.next(HANDSHAKE_TIMEOUT_MS);
-      const { cipherText, sharedSecret } = kem.encapsulate(
-        untag(received, HELLO, kem.lengths.publicKey!),
-      );
+      const received = untag(await inbox.next(HANDSHAKE_TIMEOUT_MS), HELLO);
+      const requesterKey = await auth.peerKey();
+      if (!requesterKey) throw new HandshakeError('UNTRUSTED_DEVICE');
+      if (
+        !sign.verify(
+          'media',
+          received.signature,
+          helloSigned(binding, received.unsigned),
+          requesterKey,
+        )
+      )
+        throw new HandshakeError('SIGNATURE');
+      const { cipherText, sharedSecret } = kem.encapsulate(received.value);
       shared = sharedSecret;
-      hello = new Uint8Array(received as ArrayBuffer);
-      accept = tagged(ACCEPT, cipherText);
+      hello = received.whole;
+      const unsigned = tagged(ACCEPT, cipherText);
+      accept = withSignature(unsigned, await auth.sign(acceptSigned(binding, hello, unsigned)));
       raw.send(accept.buffer as ArrayBuffer);
     }
-    const key = sessionKey(shared, hello, accept);
+    const key = sessionKey(shared, hello, accept, binding);
     shared.fill(0);
     const aead = await aes256gcm(key);
     key.fill(0);

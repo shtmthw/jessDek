@@ -2,7 +2,7 @@
 // Safe to run repeatedly: it does nothing if any user already exists.
 import { randomBytes } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
-import { hashPassword } from '../src/auth.js';
+import { argon2Hash, sealLegacyPasswordHashes } from '../src/auth.js';
 import { interestKeysOf } from '../src/services/cards.js';
 import { seedCrowd as addCrowd } from './crowd.js';
 import { AVATAR_COLORS } from '../src/services/users.js';
@@ -191,9 +191,11 @@ async function main() {
   if ((await prisma.user.count()) > 0) {
     console.log('Seed skipped: database already has users.');
     await seedCrowd();
+    await sealLegacyPasswordHashes();
     return;
   }
-  const passwordHash = await hashPassword(PASSWORD);
+  // argon2id once for everyone; each account's copy is sealed with the pepper at the end.
+  const passwordHash = await argon2Hash(PASSWORD);
   const users: Record<string, string> = {};
   for (const [i, p] of people.entries()) {
     const u = await prisma.user.create({
@@ -364,13 +366,15 @@ async function main() {
           'Set SEED_PASSWORD (in .env) to choose it instead.',
   );
   await seedCrowd();
+  // The second layer: every bare argon2id hash is encrypted under PASSWORD_PEPPER, per account.
+  await sealLegacyPasswordHashes();
 }
 
 /** SEED_CROWD=<n> adds n more people with all sorts of cards, for the Discover deck (see crowd.ts). */
 async function seedCrowd() {
   const count = Math.min(300, Math.max(0, Number(process.env.SEED_CROWD) || 0));
   if (count === 0) return;
-  const added = await addCrowd(prisma, count, await hashPassword(PASSWORD));
+  const added = await addCrowd(prisma, count, await argon2Hash(PASSWORD));
   console.log(`Crowd: added ${added} of ${count} people with cards (the rest were already there).`);
 }
 

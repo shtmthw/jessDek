@@ -29,6 +29,7 @@ import { usePref, type AutoDownload } from '@/features/media/prefs';
 import * as mediaStore from '@/features/media/store';
 import { cn } from '@/lib/cn';
 import { resetSession } from '@/lib/apollo';
+import { retireDevice } from '@/features/devices';
 import { BLOCKED_USERS, SIGN_OUT, UPDATE_PROFILE } from '@/lib/gql';
 import { prefersReducedMotion } from '@/lib/media';
 import { easeOut, exit, spring } from '@/lib/motion';
@@ -169,6 +170,8 @@ export function SettingsPage() {
 
   async function logout() {
     try {
+      // While the session still works: remove this device's key on the server.
+      await retireDevice();
       await signOut();
     } finally {
       // Leave this account's page behind, so whoever signs in next starts at home.

@@ -1,14 +1,18 @@
 // @vitest-environment node
-import { kem } from '@/lib/pqc';
+import { kem, sign } from '@/lib/pqc';
 import { HANDSHAKE_TIMEOUT_MS } from './limits';
 import {
+  acceptSigned,
+  HANDSHAKE_FRAME_BYTES,
   HANDSHAKE_VERSION,
+  handshakeBinding,
   HandshakeError,
+  helloSigned,
   SEAL_OVERHEAD,
   secureChannel,
   sessionKey,
 } from './secure';
-import { pair } from './testChannels';
+import { handshakeAuths, pair, testDevice } from './testChannels';
 
 type Frame = string | ArrayBuffer;
 
@@ -33,12 +37,29 @@ const codeOf = (p: Promise<unknown>) =>
 
 const head = (f: Frame) => [...new Uint8Array(f as ArrayBuffer).subarray(0, 2)];
 
+const auths = handshakeAuths();
+const binding = handshakeBinding(auths.holder);
+/** A frame signed by hand, as `who` would (the test plays that side). */
+function signedFrame(
+  tag: number,
+  value: Uint8Array,
+  who: { secretKey: Uint8Array },
+  hello?: Uint8Array,
+): Uint8Array {
+  const unsigned = new Uint8Array(2 + value.length);
+  unsigned[0] = tag;
+  unsigned[1] = HANDSHAKE_VERSION;
+  unsigned.set(value, 2);
+  const message = hello ? acceptSigned(binding, hello, unsigned) : helloSigned(binding, unsigned);
+  return new Uint8Array([...unsigned, ...sign.sign('media', message, who.secretKey)]);
+}
+
 /** A pipe with the post-quantum layer on both ends, handshake done. */
 async function sealedPair() {
   const p = pair();
   const [holder, requester] = await Promise.all([
-    secureChannel(p.holder, 'holder'),
-    secureChannel(p.requester, 'requester'),
+    secureChannel(p.holder, 'holder', auths.holder),
+    secureChannel(p.requester, 'requester', auths.requester),
   ]);
   return { ...p, raw: { holder: p.holder, requester: p.requester }, holder, requester };
 }
@@ -46,15 +67,15 @@ async function sealedPair() {
 describe('the key is bound to the handshake', () => {
   const shared = new Uint8Array(32).map((_, i) => i * 5 + 1);
   const frameOf = (tag: number, fill: number) => {
-    const f = new Uint8Array(2 + 1665).fill(fill);
+    const f = new Uint8Array(HANDSHAKE_FRAME_BYTES).fill(fill);
     f[0] = tag;
-    f[1] = 2;
+    f[1] = HANDSHAKE_VERSION;
     return f;
   };
   const hello = frameOf(0x01, 0xa1);
   const accept = frameOf(0x02, 0xb2);
-  const key = (s: Uint8Array, h: Uint8Array, a: Uint8Array) =>
-    Buffer.from(sessionKey(s, h, a)).toString('hex');
+  const key = (s: Uint8Array, h: Uint8Array, a: Uint8Array, b = binding) =>
+    Buffer.from(sessionKey(s, h, a, b)).toString('hex');
   const withByte = (f: Uint8Array, at: number) => {
     const copy = f.slice();
     copy[at]! ^= 0x01;
@@ -63,13 +84,13 @@ describe('the key is bound to the handshake', () => {
 
   it('gives both ends the same key for the same secret and the same two frames', () => {
     expect(key(shared, hello, accept)).toBe(key(shared.slice(), hello.slice(), accept.slice()));
-    expect(sessionKey(shared, hello, accept)).toHaveLength(32);
+    expect(sessionKey(shared, hello, accept, binding)).toHaveLength(32);
   });
 
   it('gives a different key for any change to either frame, with the same shared secret', () => {
     const keys = new Set([key(shared, hello, accept)]);
-    // The tag, the version, the first and last byte of the body, and some in between.
-    const positions = [0, 1, 2, 3, 800, 1665, 1666];
+    // The tag, the version, the KEM part, the signature, and the last byte.
+    const positions = [0, 1, 2, 3, 800, 1666, 1667, 4000, HANDSHAKE_FRAME_BYTES - 1];
     for (const at of positions) {
       keys.add(key(shared, withByte(hello, at), accept));
       keys.add(key(shared, hello, withByte(accept, at)));
@@ -87,16 +108,31 @@ describe('the key is bound to the handshake', () => {
   it('gives a different key for a different shared secret, with the same frames', () => {
     expect(key(withByte(shared, 0), hello, accept)).not.toBe(key(shared, hello, accept));
   });
+
+  it('gives a different key for another request or other devices, with the same frames', () => {
+    const other = (patch: Partial<Parameters<typeof handshakeBinding>[0]>) =>
+      key(shared, hello, accept, handshakeBinding({ ...auths.holder, ...patch }));
+    const keys = new Set([
+      key(shared, hello, accept),
+      other({ requestId: 'request-2' }),
+      other({ requester: { userId: 'bob', deviceId: 'bob-other' } }),
+      other({ holder: { userId: 'mallory', deviceId: 'alice-device' } }),
+      // The two ends swapped.
+      other({ requester: auths.holder.holder, holder: auths.holder.requester }),
+    ]);
+    expect(keys.size).toBe(5);
+  });
 });
 
 describe('post-quantum channel', () => {
-  it('opens with an ML-KEM-1024 + P-384 handshake, then the pipe only carries ciphertext', async () => {
+  it('opens with a signed ML-KEM-1024 + P-384 handshake, then the pipe only carries ciphertext', async () => {
     const { raw, holder, requester } = await sealedPair();
-    // HELLO: tag, version, KEM public key. ACCEPT: tag, version, KEM ciphertext.
-    expect(head(raw.requester.sent[0]!)).toEqual([0x01, 3]);
-    expect((raw.requester.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665);
-    expect(head(raw.holder.sent[0]!)).toEqual([0x02, 3]);
-    expect((raw.holder.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665);
+    // HELLO: tag, version, KEM public key, signature. ACCEPT: tag, version, ciphertext, signature.
+    expect(head(raw.requester.sent[0]!)).toEqual([0x01, 4]);
+    expect((raw.requester.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665 + 4627);
+    expect(head(raw.holder.sent[0]!)).toEqual([0x02, 4]);
+    expect((raw.holder.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665 + 4627);
+    expect(HANDSHAKE_FRAME_BYTES).toBe(6294);
 
     const atHolder = received(holder);
     const atRequester = received(requester);
@@ -193,36 +229,38 @@ describe('post-quantum channel', () => {
     await vi.waitFor(() => expect(state.closed).toBe(true));
   });
 
-  it('ends up with mismatched keys when the handshake is altered, so nothing gets through', async () => {
-    const p = pair();
-    p.setTamper((f) => {
-      const bytes = new Uint8Array(f as ArrayBuffer);
-      if (bytes[0] !== 0x02 || bytes.length !== 2 + 1665) return [f];
-      const copy = bytes.slice();
-      copy[500]! ^= 0x01; // a flipped bit in the ML-KEM part of the ciphertext
-      return [copy.buffer];
-    });
-    const [holder, requester] = await Promise.all([
-      secureChannel(p.holder, 'holder'),
-      secureChannel(p.requester, 'requester'),
-    ]);
-    const got = received(holder);
-    const state = closedFlag(holder);
-    requester.send('{"t":"get"}');
-    await vi.waitFor(() => expect(state.closed).toBe(true));
-    expect(got).toEqual([]);
+  it('refuses a handshake altered in transit: the signature no longer matches', async () => {
+    for (const [tag, at] of [
+      [0x01, 500], // the ML-KEM part of the HELLO's public key
+      [0x02, 500], // the ACCEPT's ciphertext
+      [0x02, 3000], // the ACCEPT's signature
+    ] as const) {
+      const p = pair();
+      p.setTamper((f) => {
+        const bytes = new Uint8Array(f as ArrayBuffer);
+        if (bytes[0] !== tag || bytes.length !== HANDSHAKE_FRAME_BYTES) return [f];
+        const copy = bytes.slice();
+        copy[at]! ^= 0x01;
+        return [copy.buffer];
+      });
+      const holder = codeOf(secureChannel(p.holder, 'holder', auths.holder));
+      const requester = codeOf(secureChannel(p.requester, 'requester', auths.requester));
+      const failed = tag === 0x01 ? holder : requester;
+      expect(await failed).toBe('SIGNATURE');
+      if (tag === 0x01) expect(p.holder.sent).toEqual([]); // the holder answers nothing
+    }
   });
 
   it('refuses a first frame that isn’t a handshake (an older tab, or garbage)', async () => {
     const p = pair();
-    const holder = secureChannel(p.holder, 'holder');
+    const holder = secureChannel(p.holder, 'holder', auths.holder);
     p.requester.send('{"t":"get","requestId":"r","offset":0}');
     expect(await codeOf(holder)).toBe('PROTOCOL');
     expect(p.holder.closed).toBe(true);
 
     const q = pair();
-    const requester = secureChannel(q.requester, 'requester');
-    q.holder.send(new Uint8Array(2 + 1665).buffer); // the right length, but no ACCEPT tag
+    const requester = secureChannel(q.requester, 'requester', auths.requester);
+    q.holder.send(new Uint8Array(HANDSHAKE_FRAME_BYTES).buffer); // the right length, no ACCEPT tag
     expect(await codeOf(requester)).toBe('PROTOCOL');
     expect(q.requester.closed).toBe(true);
   });
@@ -231,24 +269,18 @@ describe('post-quantum channel', () => {
     const p = pair();
     p.setTamper((f) => {
       const copy = new Uint8Array(f as ArrayBuffer).slice();
-      if (copy[0] === 0x01) copy[1] = 1; // a HELLO from a tab that still has the previous version
+      if (copy[0] === 0x01) copy[1] = 3; // a HELLO from a tab that still has the previous version
       return [copy.buffer];
     });
-    const holder = secureChannel(p.holder, 'holder');
-    void secureChannel(p.requester, 'requester').catch(() => undefined);
+    const holder = secureChannel(p.holder, 'holder', auths.holder);
+    void secureChannel(p.requester, 'requester', auths.requester).catch(() => undefined);
     expect(await codeOf(holder)).toBe('PROTOCOL');
   });
 
   describe('an invalid P-384 point', () => {
     // A KEM public key or ciphertext is ML-KEM's part, then P-384's: 0x04 ‖ x ‖ y, 97 bytes.
     const P384 = 97;
-    const frame = (tag: number, body: Uint8Array) => {
-      const bytes = new Uint8Array(2 + body.length);
-      bytes[0] = tag;
-      bytes[1] = HANDSHAKE_VERSION;
-      bytes.set(body, 2);
-      return bytes;
-    };
+    const { requester: bob, holder: alice } = auths.devices;
     const attacks: [string, (point: Uint8Array) => void][] = [
       ['a point that isn’t on the curve', (p) => void (p[p.length - 1]! ^= 0x01)],
       ['the all-zero point', (p) => void p.fill(0, 1)],
@@ -256,21 +288,22 @@ describe('post-quantum channel', () => {
       ['a compressed-point prefix on an uncompressed length', (p) => void (p[0] = 0x02)],
     ];
 
+    // Validly signed by the requester's own key, so only the point can be what's refused.
     it('is refused by the holder, who answers nothing', async () => {
       // Control: the same frame, unmodified, is accepted.
       const { publicKey } = kem.keygen();
       const ok = pair();
-      const accepted = secureChannel(ok.holder, 'holder');
-      ok.requester.send(frame(0x01, publicKey).buffer);
+      const accepted = secureChannel(ok.holder, 'holder', auths.holder);
+      ok.requester.send(signedFrame(0x01, publicKey, bob).buffer as ArrayBuffer);
       await accepted;
-      expect(head(ok.holder.sent[0]!)).toEqual([0x02, 3]);
+      expect(head(ok.holder.sent[0]!)).toEqual([0x02, 4]);
 
       for (const [label, corrupt] of attacks) {
         const bad = publicKey.slice();
         corrupt(bad.subarray(bad.length - P384));
         const p = pair();
-        const holder = secureChannel(p.holder, 'holder');
-        p.requester.send(frame(0x01, bad).buffer);
+        const holder = secureChannel(p.holder, 'holder', auths.holder);
+        p.requester.send(signedFrame(0x01, bad, bob).buffer as ArrayBuffer);
         expect(await codeOf(holder), label).toBe('PROTOCOL');
         expect(p.holder.closed, label).toBe(true);
         expect(p.holder.sent, label).toEqual([]);
@@ -278,17 +311,16 @@ describe('post-quantum channel', () => {
     });
 
     it('is refused by the requester, in the holder’s answer', async () => {
-      const probe = pair();
-      void secureChannel(probe.requester, 'requester').catch(() => undefined);
-      const hello = new Uint8Array(probe.requester.sent[0] as ArrayBuffer);
-      const { cipherText } = kem.encapsulate(hello.subarray(2));
+      const { cipherText } = kem.encapsulate(kem.keygen().publicKey);
 
       for (const [label, corrupt] of attacks) {
         const bad = cipherText.slice();
         corrupt(bad.subarray(bad.length - P384));
         const p = pair();
-        const requester = secureChannel(p.requester, 'requester');
-        p.holder.send(frame(0x02, bad).buffer);
+        const requester = secureChannel(p.requester, 'requester', auths.requester);
+        await vi.waitFor(() => expect(p.requester.sent).toHaveLength(1));
+        const hello = new Uint8Array(p.requester.sent[0] as ArrayBuffer);
+        p.holder.send(signedFrame(0x02, bad, alice, hello).buffer as ArrayBuffer);
         expect(await codeOf(requester), label).toBe('PROTOCOL');
         expect(p.requester.closed, label).toBe(true);
       }
@@ -299,7 +331,7 @@ describe('post-quantum channel', () => {
     vi.useFakeTimers();
     try {
       const p = pair();
-      const requester = codeOf(secureChannel(p.requester, 'requester'));
+      const requester = codeOf(secureChannel(p.requester, 'requester', auths.requester));
       await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS + 1);
       expect(await requester).toBe('TIMEOUT');
       expect(p.requester.closed).toBe(true);
@@ -310,8 +342,52 @@ describe('post-quantum channel', () => {
 
   it('fails the handshake when the pipe closes first', async () => {
     const p = pair();
-    const requester = codeOf(secureChannel(p.requester, 'requester'));
+    const requester = codeOf(secureChannel(p.requester, 'requester', auths.requester));
+    await vi.waitFor(() => expect(p.requester.sent).toHaveLength(1));
     p.holder.kill();
     expect(await requester).toBe('CLOSED');
+  });
+});
+
+describe('device keys in the handshake', () => {
+  it('sends nothing to a device it doesn’t trust, and the holder answers nothing to one', async () => {
+    const p = pair();
+    const a = handshakeAuths({ trust: { holder: null } });
+    expect(await codeOf(secureChannel(p.requester, 'requester', a.requester))).toBe(
+      'UNTRUSTED_DEVICE',
+    );
+    expect(p.requester.sent).toEqual([]);
+    expect(p.requester.closed).toBe(true);
+
+    const q = pair();
+    const b = handshakeAuths({ trust: { requester: null } });
+    const holder = codeOf(secureChannel(q.holder, 'holder', b.holder));
+    void secureChannel(q.requester, 'requester', b.requester).catch(() => undefined);
+    expect(await holder).toBe('UNTRUSTED_DEVICE');
+    expect(q.holder.sent).toEqual([]);
+  });
+
+  it('refuses a signature made by a key other than the one it trusts for that device', async () => {
+    const someoneElse = testDevice('bob', 'bob-device');
+    const a = handshakeAuths({ trust: { requester: someoneElse.publicKey } });
+    const p = pair();
+    const holder = codeOf(secureChannel(p.holder, 'holder', a.holder));
+    void secureChannel(p.requester, 'requester', a.requester).catch(() => undefined);
+    expect(await holder).toBe('SIGNATURE');
+    expect(p.holder.sent).toEqual([]);
+  });
+
+  it('refuses when the two sides disagree on the request or the devices', async () => {
+    for (const patch of [
+      { requestId: 'request-2' },
+      { holder: { userId: 'alice', deviceId: 'alice-other' } },
+      { requester: { userId: 'mallory', deviceId: 'bob-device' } },
+    ]) {
+      const p = pair();
+      const holderSide = { ...auths.holder, ...patch };
+      const holder = codeOf(secureChannel(p.holder, 'holder', holderSide));
+      void secureChannel(p.requester, 'requester', auths.requester).catch(() => undefined);
+      expect(await holder, JSON.stringify(patch)).toBe('SIGNATURE');
+    }
   });
 });

@@ -46,12 +46,14 @@ what could have been used instead. Paths are relative to the repo root.
    Bob's browser asks the server who has this file. The server asks the **online devices of the
    chat's members**, not just the sender.
    
-6. **Answer.** Any device that holds the file *for that chat* answers "HAVE". Bob takes the
-   first answer.
+6. **Answer.** Any device that holds the file *for that chat* answers "HAVE", unless Bob's device
+   isn't one it trusts (see "Device keys" below). Bob takes the first answer from a device *he*
+   trusts.
    
 7. **Transfer.** The two browsers open a WebRTC connection (the server only relays the short
-   setup messages). Inside it they first agree a fresh key with a post-quantum handshake, then
-   stream the file in 64 KiB chunks, each sealed with AES-256-GCM.
+   setup messages). Inside it they first agree a fresh key with a post-quantum handshake that both
+   devices sign with their ML-DSA-87 device keys, then stream the file in 64 KiB chunks, each sealed
+   with AES-256-GCM.
    
 8. **Verify.** Bob checks the byte count, the hash (SHA-384, or SHA-256 for files sent before
    SHA-384 was introduced) and the file's first bytes (its "magic number") against the metadata. Anything wrong is thrown away and another holder is tried.
@@ -78,7 +80,7 @@ the tab is visible.
 | Setting up the connection ("signaling") | GraphQL mutations (`requestMedia`, `sendSignal`) sent **over the existing graphql-ws WebSocket**, with replies on the existing `events` subscription | No new server or protocol. The server knows which tab (peer id) is on which socket, so it can stamp and check every message | A separate signaling WebSocket, Socket.IO, or HTTP plus Server-Sent Events |
 | Getting through home routers (NAT) | **STUN** (Google's public server by default), configurable with `ICE_SERVERS` | Free, and enough for most home and mobile networks | A **TURN** server such as coturn, which relays when STUN fails. It's the standard choice, but it's another service to run and pay bandwidth for |
 | When a direct link fails | A built-in **in-memory WebSocket relay** at `/media-relay` (the `ws` library) | Works behind strict firewalls with no extra container; frames only pass through memory | TURN (above). A relay that stores the file temporarily (simplest, but breaks "never stored") |
-| Encryption between the two browsers, on both paths | A **post-quantum layer** (`secure.ts`) inside every transfer. The first frame each way is a handshake with **ML-KEM-1024** (CNSA 2.0) **+ P-384** (CNSA 1.0), from jessDek's shared CNSA 1.0 + 2.0 hybrid suite `apps/web/src/lib/pqc.ts` (see [CRYPTO.md](CRYPTO.md)), and a key pair made for that transfer. HKDF-SHA-384 turns the shared secret, together with a hash of the whole handshake, into an **AES-256-GCM** key (WebCrypto, or the same cipher from `@noble/ciphers` on plain-HTTP pages, which have no WebCrypto). Nonces are a direction byte and a frame counter, never sent. **The handshake isn't authenticated yet** (device keys, [CNSA_PLAN.md](CNSA_PLAN.md) phase C1), so a server that actively rewrites it could intercept a transfer | DTLS and TLS agree keys with elliptic curves, which a quantum computer could break later from a recording. Here the server, the relay and the network only ever see public handshake values and ciphertext, and no key passes through the server. The hybrid stays as strong as P-384 even if ML-KEM were broken. A dropped, replayed, reordered or reflected frame fails to decrypt | ML-KEM-1024 alone (NSA's preferred form); X-Wing (ML-KEM-768 + X25519), which is lighter but not CNSA 2.0; signing the handshake with per-device ML-DSA keys, which would also stop a server that rewrites it; a full protocol such as Signal's PQXDH or MLS |
+| Encryption between the two browsers, on both paths | A **post-quantum layer** (`secure.ts`) inside every transfer. The first frame each way is a handshake with **ML-KEM-1024** (CNSA 2.0) **+ P-384** (CNSA 1.0), from jessDek's shared CNSA 1.0 + 2.0 hybrid suite `apps/web/src/lib/pqc.ts` (see [CRYPTO.md](CRYPTO.md)), and a key pair made for that transfer. HKDF-SHA-384 turns the shared secret, together with a hash of the whole handshake, into an **AES-256-GCM** key (WebCrypto, or the same cipher from `@noble/ciphers` on plain-HTTP pages, which have no WebCrypto). Nonces are a direction byte and a frame counter, never sent. Both HELLO and ACCEPT are **signed with ML-DSA-87 device keys** ([CNSA_PLAN.md](CNSA_PLAN.md) phase C1), so a server that rewrites the handshake can't intercept | DTLS and TLS agree keys with elliptic curves, which a quantum computer could break later from a recording. Here the server, the relay and the network only ever see public handshake values and ciphertext, and no key passes through the server. The hybrid stays as strong as P-384 even if ML-KEM were broken. A dropped, replayed, reordered or reflected frame fails to decrypt. A handshake for another request or device fails its signature check | ML-KEM-1024 alone (NSA's preferred form); X-Wing (ML-KEM-768 + X25519), which is lighter but not CNSA 2.0; a full protocol such as Signal's PQXDH or MLS |
 | Storing files on the device | **IndexedDB** through `idb`, plus a `BroadcastChannel` so tabs of the same browser stay in sync | Holds large Blobs, works in every browser, survives reloads | OPFS (Origin Private File System), better for very large files streamed to disk; the Cache API. localStorage is too small |
 | Hashing | **SHA-384** from `@noble/hashes` (`apps/web/src/lib/digest.ts`), incremental, in a Web Worker. A hash is stored as lowercase hex called a *digest*: 96 characters for SHA-384, and 64 for SHA-256, which files sent before SHA-384 keep. The length says which algorithm to check with | Works on plain-HTTP LAN deployments (WebCrypto's `digest` needs HTTPS); streams 4 MiB slices, so a 100 MB video is never fully in memory twice; no WASM, so the CSP stays simple. SHA-384 is CNSA 2.0's hash. The server never held the old files' bytes, so it can't re-hash them | WebCrypto `crypto.subtle.digest` (fast, but needs HTTPS and the whole file in memory); BLAKE3 via WASM (faster) |
 | Resizing photos | `createImageBitmap` (honours EXIF rotation) and **OffscreenCanvas** in a Web Worker, encoded with `convertToBlob` to WebP. Falls back to JPEG, or PNG if the photo has transparency, where WebP encoding isn't supported. GIFs pass through untouched to keep animation | No libraries, off the main thread, and re-encoding strips location data by design | libvips or Squoosh codecs via WASM (better quality per byte, but large downloads); sending originals untouched (keeps GPS data) |
@@ -105,16 +107,22 @@ the tab is visible.
 - **Blocking applies here too.** Two people with a block between them never connect directly,
   because WebRTC reveals each side's IP address.
 - **Every transfer is encrypted** with a post-quantum handshake, over a direct link or the relay,
-  on HTTPS or plain HTTP. A tab that doesn't complete the handshake gets nothing. **Until device
-  keys exist** (CNSA_PLAN.md phase C1) the handshake isn't authenticated: a server that actively
-  rewrites it could sit in the middle and read a transfer, while one that only watches or records
-  can't.
+  on HTTPS or plain HTTP. A tab that doesn't complete the handshake gets nothing.
+- **Device keys sign the handshake.** Each browser has its own ML-DSA-87 key; the server only
+  publishes the public halves and says which device sent each request. Both sides sign the
+  handshake over the request id and both devices' ids and check the other's signature against the
+  key *their own browser* trusts, so a server that rewrites the handshake can't sit in the middle.
+  A person's devices are trusted the first time your browser looks at them (the first time a
+  transfer needs them); one added later is held back until approved, a removed one is refused, and a known device
+  that shows up with a different key is refused for good. A browser without a device key (the first
+  second after sign-in, or a server that refuses it) neither asks nor answers. See
+  [CRYPTO.md](CRYPTO.md).
 - **Plain HTTP is insecure.** The page's own code arrives unauthenticated there, so anyone on the
   path can swap in code that reads everything. Encryption on plain HTTP only stops passive
   recording. Serve jessDek over HTTPS.
 - **"Hide my IP address"** (Settings) forces the relay for your transfers, in both directions.
-- **Signing out wipes** every photo and video stored on that device, closes connections, and
-  changes the tab's peer id.
+- **Signing out wipes** every photo and video stored on that device, closes connections, changes
+  the tab's peer id, and removes the device key (on the server first, then in the browser).
 
 ---
 
@@ -145,9 +153,10 @@ the tab is visible.
 - **One server instance only.** Online devices and relays are tracked in memory. Several instances
   would need Redis (or similar) for events and sticky routing for relays.
 - **No server-side moderation is possible**, because the server never sees content.
-- **The encryption handshake isn't authenticated.** A server that actively rewrote it could read a
-  transfer; one that only logs, or a recording attacked later with a quantum computer, can't.
-  Per-device signing keys that people can compare would close the gap.
+- **Devices are trusted on first look.** The devices someone has when your browser first looks at
+  them (the first time a transfer needs them) are trusted unchecked, so a server already malicious at that
+  moment could add one of its own. Comparing device codes closes that, but nothing makes anyone do it. A new device of someone you already know gets nothing until
+  it's approved.
 
 ---
 
@@ -158,6 +167,8 @@ the tab is visible.
 | Server: metadata and limits | `apps/server/src/services/messages.ts`, `apps/server/prisma/schema.prisma`, `apps/server/src/config.ts` |
 | Server: peers, requests, signals | `apps/server/src/services/peers.ts`, `apps/server/src/services/media.ts` |
 | Server: relay | `apps/server/src/relay.ts` |
+| Server: device keys | `apps/server/src/services/devices.ts` (public keys, who may see them, binding a socket to its device) |
 | Browser: engine | `apps/web/src/features/media/` (`prepare`, `store`, `worker` + `ops`, `peer`, `relay`, `secure`, `serve`, `fetch`, `signals`, `downloads`) |
+| Browser: device keys and trust | `apps/web/src/features/devices/` (`identity`: this browser's key; `trust`: whose devices it trusts) |
 | Browser: interface | `apps/web/src/features/chat/media/` (tray, bubble, tiles, viewer), `apps/web/src/features/chat/Composer.tsx` |
-| Tests | `apps/server/test/`, `apps/web/src/features/media/*.test.ts`, `e2e/tests/media.spec.ts`, `e2e/tests/encryption.spec.ts` |
+| Tests | `apps/server/test/`, `apps/web/src/features/media/*.test.ts`, `apps/web/src/features/devices/*.test.ts`, `e2e/tests/media.spec.ts`, `e2e/tests/encryption.spec.ts` |

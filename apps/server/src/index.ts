@@ -1,6 +1,16 @@
 import { buildApp } from './app.js';
+import { sealLegacyPasswordHashes } from './auth.js';
 import { config } from './config.js';
 import { prisma } from './db.js';
+
+// Passwords from before the pepper get their second layer now; a wrong pepper stops the start.
+try {
+  const sealed = await sealLegacyPasswordHashes();
+  if (sealed > 0) console.log(`[auth] sealed ${sealed} password hash(es) with the pepper`);
+} catch (err) {
+  console.error(`[auth] ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}
 
 const app = await buildApp();
 

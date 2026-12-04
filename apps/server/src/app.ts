@@ -19,6 +19,7 @@ import { deny, sameOrigin } from './origin.js';
 import { closeAllRelays, closeRelaysOf, handleRelayUpgrade, setRelayLogger } from './relay.js';
 import { schema } from './schema.js';
 import { getCard } from './services/cards.js';
+import { deviceForConnection } from './services/devices.js';
 import { getPeer, PEER_ID, registerPeer, unregisterPeer } from './services/peers.js';
 import { userConnected, userDisconnected } from './services/presence.js';
 
@@ -89,6 +90,7 @@ export async function buildApp() {
       ip: req.ip,
       session,
       peerId: null,
+      deviceId: null,
     }),
   });
 
@@ -120,6 +122,7 @@ export async function buildApp() {
   const wsServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const socketUsers = new WeakMap<WebSocket, string>();
   const socketPeers = new WeakMap<WebSocket, string>();
+  const socketDevices = new WeakMap<WebSocket, string>();
 
   app.server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const path = (req.url ?? '').split('?')[0];
@@ -139,14 +142,21 @@ export async function buildApp() {
       onConnect: async (ctx) => {
         const userId = await sessionFromCookieHeader(ctx.extra.request.headers.cookie);
         if (!userId) return false; // closes with 4403; the client treats it as fatal
-        const raw = (ctx.connectionParams as { peerId?: unknown } | undefined)?.peerId;
+        const params = ctx.connectionParams as { peerId?: unknown; deviceId?: unknown } | undefined;
+        const raw = params?.peerId;
         const peerId = typeof raw === 'string' && PEER_ID.test(raw) ? raw : null;
+        // The tab's device key, if it's this user's and not removed. Media requests and signals
+        // are stamped with it, and the other browser checks the handshake against that key.
+        const deviceId = peerId ? await deviceForConnection(params?.deviceId, userId) : null;
         // A peer id already owned by someone else is refused, so ids can't be hijacked.
-        if (peerId && !registerPeer(peerId, userId, ctx.extra.socket)) return false;
+        if (peerId && !registerPeer(peerId, userId, ctx.extra.socket, deviceId)) return false;
         if (peerId) socketPeers.set(ctx.extra.socket, peerId);
+        if (deviceId) socketDevices.set(ctx.extra.socket, deviceId);
         socketUsers.set(ctx.extra.socket, userId);
         await userConnected(userId);
-        return true;
+        // Tells the browser whether its device was accepted: 'unknown' means it was removed (or
+        // never registered here), and the browser registers a new key and reconnects.
+        return { device: deviceId ? 'ok' : params?.deviceId ? 'unknown' : 'none' };
       },
       onClose: async (ctx) => {
         const peerId = socketPeers.get(ctx.extra.socket);
@@ -166,6 +176,7 @@ export async function buildApp() {
         ip: ctx.extra.request.socket.remoteAddress ?? '',
         session: {},
         peerId: socketPeers.get(ctx.extra.socket) ?? null,
+        deviceId: socketDevices.get(ctx.extra.socket) ?? null,
       }),
     },
     wsServer,

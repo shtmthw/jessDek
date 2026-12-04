@@ -1,4 +1,5 @@
 import { CHUNK_BYTES } from './limits';
+import type { HandshakeAuth } from './secure';
 
 /**
  * One transfer's pipe: an RTCDataChannel, or a relay socket wrapped to look like one. Text frames
@@ -42,14 +43,19 @@ export const sendControl = (channel: Channel, message: Control) => {
 };
 
 /**
- * Seals `raw` with the post-quantum layer (secure.ts). Every transfer goes through this, on both
- * transports. The layer loads with the first transfer, so the app's first paint doesn't carry
- * ML-KEM. Rejects, with `raw` closed, when the handshake fails or the layer can't be loaded (a tab
- * left open across a deploy).
+ * Seals `raw` with the post-quantum layer (secure.ts), signed by both devices. Every transfer goes
+ * through this, on both transports. The layer loads with the first transfer, so the app's first
+ * paint doesn't carry ML-KEM. Rejects, with `raw` closed, when the handshake fails (an untrusted
+ * device or a bad signature included) or the layer can't be loaded (a tab left open across a
+ * deploy).
  */
-export const secure = (raw: Channel, role: 'requester' | 'holder'): Promise<Channel> =>
+export const secure = (
+  raw: Channel,
+  role: 'requester' | 'holder',
+  auth: HandshakeAuth,
+): Promise<Channel> =>
   import('./secure').then(
-    (m) => m.secureChannel(raw, role),
+    (m) => m.secureChannel(raw, role, auth),
     (err: unknown) => {
       raw.close();
       throw err;

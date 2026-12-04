@@ -19,6 +19,7 @@ export default defineConfig({
       NODE_ENV: 'test',
       DATABASE_URL: TEST_DB,
       JWT_SECRET: 'test-secret-test-secret-test-secret',
+      PASSWORD_PEPPER: '7e57'.repeat(16),
     },
   },
 });

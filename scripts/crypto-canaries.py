@@ -22,12 +22,14 @@ OUT = sys.argv[1]
 CAP = ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=3G', '-p', 'MemorySwapMax=0',
        'timeout', '300']
 WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts'])
-SERVER = ('apps/server', ['test/attacks.test.ts'])
+SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts'])
 
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
 FETCH = 'apps/web/src/features/media/fetch.ts'
+TRUST = 'apps/web/src/features/devices/trust.ts'
 AUTH = 'apps/server/src/auth.ts'
+DEVICES = 'apps/server/src/services/devices.ts'
 
 MUTATIONS = [
     ('Encryption becomes a no-op (plaintext on the wire)', WEB, [
@@ -41,15 +43,38 @@ MUTATIONS = [
     ('The receive counter never advances', WEB, [
         (SECURE, 'const iv = nonce(into, receivedFrames++);', 'const iv = nonce(into, receivedFrames);')]),
     ('A fixed key instead of the handshake secret', WEB, [
-        (SECURE, "return kdf('media', shared, transcriptHash(hello, accept));",
-         'return (void kdf, void shared, void transcriptHash, void hello, void accept, new Uint8Array(32));')]),
+        (SECURE, "return kdf('media', shared, transcriptHash(binding, hello, accept));",
+         'return (void kdf, void shared, void transcriptHash, void binding, void hello, void accept, new Uint8Array(32));')]),
     ('The key ignores the handshake transcript', WEB, [
-        (SECURE, "return kdf('media', shared, transcriptHash(hello, accept));",
-         "return (void transcriptHash, void hello, void accept, kdf('media', shared, new Uint8Array(0)));")]),
+        (SECURE, "return kdf('media', shared, transcriptHash(binding, hello, accept));",
+         "return (void transcriptHash, void binding, void hello, void accept, kdf('media', shared, new Uint8Array(0)));")]),
     ('The handshake version is not checked', WEB, [
         (SECURE, 'bytes[1] !== HANDSHAKE_VERSION', 'false')]),
     ('The key-derivation label ignores the job', WEB, [
-        (PQC, '`jessdek/v1/${context}`', '`jessdek/v1/media`'), ]),
+        (PQC, 'concatBytes(new TextEncoder().encode(`jessdek/v1/${context}`), SEPARATOR, extra)',
+         'concatBytes(new TextEncoder().encode(`jessdek/v1/media`), SEPARATOR, extra)'), ]),
+    # Device keys (CNSA_PLAN.md phase C1).
+    ('ML-DSA verification accepts any signature', WEB, [
+        (PQC, 'return ml_dsa87.verify(signature, message, publicKey, { context: signLabel(context) });',
+         'return (ml_dsa87.verify(signature, message, publicKey, { context: signLabel(context) }), true);')]),
+    ('Signatures ignore the job (one context for media and messages)', WEB, [
+        (PQC, 'new TextEncoder().encode(`jessdek/v1/${context}`);',
+         '(void context, new TextEncoder().encode(`jessdek/v1/media`));')]),
+    ('The holder doesn’t check the requester’s signature', WEB, [
+        (SECURE, "requesterKey,\n        )\n      )", "requesterKey,\n        ) && false\n      )")]),
+    ('The requester doesn’t check the holder’s signature', WEB, [
+        (SECURE, "holderKey,\n        )\n      )", "holderKey,\n        ) && false\n      )")]),
+    ('The requester sends its HELLO to an untrusted holder', WEB, [
+        (SECURE, "if (!holderKey) throw new HandshakeError('UNTRUSTED_DEVICE');",
+         "if (false as boolean) throw new HandshakeError('UNTRUSTED_DEVICE');")]),
+    ('The signatures and key leave out the request id', WEB, [
+        (SECURE, "'jessdek media handshake v4',\n    requestId,", "'jessdek media handshake v4',\n    (void requestId, 'any'),")]),
+    ('A pending (unapproved) device is trusted', WEB, [
+        (TRUST, "entry.state === 'trusted'", "entry.state !== 'rejected'")]),
+    ('A changed key under a known device id replaces the old one', WEB, [
+        (TRUST, 'entry.keyChanged = true;', 'entry.publicKey = key;')]),
+    ('Live connections can claim any user’s device', SERVER, [
+        (DEVICES, 'where: { id: deviceId, userId, removedAt: null },', 'where: { id: deviceId },')]),
     ('The received file’s hash is not checked', WEB, [
         (FETCH, "if (result.digest !== expected.digest) return fail('HASH', 'HASH');",
          "if (false as boolean) return fail('HASH', 'HASH');")]),
@@ -60,8 +85,15 @@ MUTATIONS = [
         (AUTH, "const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });",
          'const payload = (void jwtVerify, decodeJwt(token));')]),
     ('Passwords: every password verifies', SERVER, [
-        (AUTH, 'return await verify(passwordHash, password);',
-         'return (await verify(passwordHash, password)) || true;')]),
+        (AUTH, 'return await verify(argon, password);',
+         'return (await verify(argon, password)) || true;')]),
+    # The pepper: argon2id hashes sealed with AES-256-GCM under a key outside the database.
+    ('Passwords: a bare argon2id hash (no pepper) is accepted', SERVER, [
+        (AUTH, 'if (!stored.startsWith(currentPepper)) return null;',
+         "if (!stored.startsWith(currentPepper)) return stored.startsWith('$argon2') ? stored : null;")]),
+    ('Passwords: the sealed hash is not bound to its account', SERVER, [
+        (AUTH, "Buffer.from(`jessdek/v1/password\\0${userId}`, 'utf8');",
+         "Buffer.from(`jessdek/v1/password\\0${void userId ?? ''}`, 'utf8');")]),
 ]
 
 
