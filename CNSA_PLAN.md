@@ -7,7 +7,9 @@
 ## 0. In one minute
 
 - jessDek moves to the NSA's **CNSA 2.0** algorithms, in one shared suite (`apps/web/src/lib/pqc.ts`):
-  ML-KEM-1024 + P-384 key exchange, HKDF-SHA-384, AES-256-GCM, SHA-384, ML-DSA-87.
+  ML-KEM-1024 + P-384 key exchange, HKDF-SHA-384, AES-256-GCM, SHA-384, ML-DSA-87. Strictly it is a
+  **CNSA 1.0 + 2.0 hybrid**: CNSA 2.0 specifies ML-KEM-1024 alone, and P-384 is CNSA 1.0 (kept on
+  purpose, see the review fixes in §3a).
 - **A (done):** photo and video transfers use the suite.
 - **B (done):** new photo and video hashes become SHA-384. Old ones stay SHA-256.
 - **C:** every device gets an ML-DSA-87 key and signs its side of each transfer's handshake. A
@@ -44,7 +46,7 @@ approve every contact.
   `@noble/post-quantum`), `kdf` (HKDF-SHA-384), `aes256gcm` (WebCrypto, JS fallback on plain HTTP).
   Tested in `pqc.test.ts`, including HKDF against WebCrypto's own HKDF-SHA-384.
 - `apps/web/src/features/media/secure.ts` uses it. Handshake frames are now
-  `tag ‖ version ‖ body` (1665-byte public key and ciphertext), version 1.
+  `tag ‖ version ‖ body` (1665-byte public key and ciphertext), version 1 (version 2 after §3a).
 - Cost: the lazy `secure` chunk is 21.5 KB gzipped (was 18.5 KB with X-Wing). A handshake is about
   15 ms of CPU. SHA-384 already sits in the main bundle (+2.4 KB gzipped) because phase B needs it
   there.
@@ -135,6 +137,27 @@ Leave MEDIA_PLAN.md (historical).
 big videos take longer to prepare and verify but the page doesn't stutter. Tabs left open across
 the deploy can't send media until reloaded. A file sent both before and after is stored twice.
 
+## 3a. Review fixes to the media crypto (Sonnet) — done 2026-12-04
+
+From a review of phases A and B, applied in one change:
+
+- **The key is bound to the handshake.** `info` = `jessdek/v1/media` ‖ SHA-384(HELLO frame ‖
+  ACCEPT frame), the frames whole (tag and version included). Handshake version 1 → 2. Any change to
+  either frame gives a different key (`sessionKey` in `secure.ts`).
+- **Domain separation by API.** `kdf(context: 'media' | 'message', secret, extra)` builds the info
+  from the label `jessdek/v1/<context>` followed by `extra`. Media uses `'media'`; CRYPTO.md §3 says
+  message encryption must use `'message'`. `transcriptHash(...frames)` is the SHA-384 of the parts.
+- **Known-answer tests** (`pqc.kat.test.ts`, vectors in `apps/web/src/lib/vectors/`): Wycheproof
+  AES-GCM (the 256-bit-key, 12-byte-IV group; the 48 vectors without AAD) against both `aes256gcm`
+  backends, and NIST ACVP ML-KEM-1024 encapsulation (10) and decapsulation (10) against
+  `ml_kem1024`. Also: a HELLO or ACCEPT whose P-384 part is not a valid point fails the handshake
+  with `PROTOCOL`.
+- **Wording.** The suite is a "CNSA 1.0 + 2.0 hybrid" (ML-KEM-1024 from CNSA 2.0, P-384 from CNSA
+  1.0). Docs no longer say "end-to-end encrypted" without the caveat that, until device keys
+  (phase C1), a server that actively rewrites the handshake could intercept. Plain HTTP is labelled
+  insecure: the page's code arrives unauthenticated there, so encryption only stops passive
+  recording.
+
 ## 4. Phase C1: device keys, protocol and data (crypto: Opus)
 
 **Suite.** `pqc.ts` gains `sign` (ML-DSA-87, FIPS 204, from `@noble/post-quantum/ml-dsa.js`) and
@@ -176,15 +199,16 @@ keygen 2 ms, sign 6 ms, verify 2 ms. The public key is 2592 bytes and a signatur
 - The store exposes a small API for C2: list per person, `approve`, `reject`, `fingerprint`,
   `pendingFor(userId)`, and change events.
 
-**Handshake version 2** (`secure.ts`).
-- HELLO = `tag ‖ 2 ‖ KEM public key ‖ signature`. ACCEPT = `tag ‖ 2 ‖ KEM ciphertext ‖ signature`.
+**Handshake version 3** (`secure.ts`; version 2 is §3a's key binding).
+- HELLO = `tag ‖ 3 ‖ KEM public key ‖ signature`. ACCEPT = `tag ‖ 3 ‖ KEM ciphertext ‖ signature`.
 - The requester signs `"jessDek media hello v2" ‖ requestId ‖ requester user and device ‖ holder
   user and device ‖ KEM public key`.
 - The holder signs the hash of that data plus the KEM ciphertext.
 - Each side checks the other's signature with the device key from the directory. If that device
   isn't `trusted` there, the handshake is refused: a holder doesn't serve, a requester skips that
   holder and reports `UNTRUSTED_DEVICE`.
-- The key derivation also mixes in the hash of the whole handshake. Frames are about 6.3 KB, within
+- The key already depends on the hash of the whole handshake (§3a), so the signatures, being part
+  of the frames, are bound into it too. Frames are about 6.3 KB, within
   every limit (relay requester budget 64 KiB, data-channel messages ≥ 16 KiB).
 
 **Tests.**

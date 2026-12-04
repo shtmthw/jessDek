@@ -1,6 +1,7 @@
 // @vitest-environment node
+import { kem } from '@/lib/pqc';
 import { HANDSHAKE_TIMEOUT_MS } from './limits';
-import { HandshakeError, SEAL_OVERHEAD, secureChannel } from './secure';
+import { HandshakeError, SEAL_OVERHEAD, secureChannel, sessionKey } from './secure';
 import { pair } from './testChannels';
 
 type Frame = string | ArrayBuffer;
@@ -24,6 +25,8 @@ const codeOf = (p: Promise<unknown>) =>
     (e: unknown) => (e instanceof HandshakeError ? e.code : String(e)),
   );
 
+const head = (f: Frame) => [...new Uint8Array(f as ArrayBuffer).subarray(0, 2)];
+
 /** A pipe with the post-quantum layer on both ends, handshake done. */
 async function sealedPair() {
   const p = pair();
@@ -34,14 +37,59 @@ async function sealedPair() {
   return { ...p, raw: { holder: p.holder, requester: p.requester }, holder, requester };
 }
 
+describe('the key is bound to the handshake', () => {
+  const shared = new Uint8Array(32).map((_, i) => i * 5 + 1);
+  const frameOf = (tag: number, fill: number) => {
+    const f = new Uint8Array(2 + 1665).fill(fill);
+    f[0] = tag;
+    f[1] = 2;
+    return f;
+  };
+  const hello = frameOf(0x01, 0xa1);
+  const accept = frameOf(0x02, 0xb2);
+  const key = (s: Uint8Array, h: Uint8Array, a: Uint8Array) =>
+    Buffer.from(sessionKey(s, h, a)).toString('hex');
+  const withByte = (f: Uint8Array, at: number) => {
+    const copy = f.slice();
+    copy[at]! ^= 0x01;
+    return copy;
+  };
+
+  it('gives both ends the same key for the same secret and the same two frames', () => {
+    expect(key(shared, hello, accept)).toBe(key(shared.slice(), hello.slice(), accept.slice()));
+    expect(sessionKey(shared, hello, accept)).toHaveLength(32);
+  });
+
+  it('gives a different key for any change to either frame, with the same shared secret', () => {
+    const keys = new Set([key(shared, hello, accept)]);
+    // The tag, the version, the first and last byte of the body, and some in between.
+    const positions = [0, 1, 2, 3, 800, 1665, 1666];
+    for (const at of positions) {
+      keys.add(key(shared, withByte(hello, at), accept));
+      keys.add(key(shared, hello, withByte(accept, at)));
+    }
+    // A frame cut short or with something added, the frames swapped, and one frame alone.
+    keys.add(key(shared, hello.subarray(0, hello.length - 1), accept));
+    keys.add(key(shared, hello, new Uint8Array([...accept, 0])));
+    keys.add(key(shared, accept, hello));
+    keys.add(key(shared, hello, new Uint8Array(0)));
+    keys.add(key(shared, new Uint8Array(0), accept));
+    // The unchanged key plus one per change: no two the same.
+    expect(keys.size).toBe(1 + positions.length * 2 + 5);
+  });
+
+  it('gives a different key for a different shared secret, with the same frames', () => {
+    expect(key(withByte(shared, 0), hello, accept)).not.toBe(key(shared, hello, accept));
+  });
+});
+
 describe('post-quantum channel', () => {
   it('opens with an ML-KEM-1024 + P-384 handshake, then the pipe only carries ciphertext', async () => {
     const { raw, holder, requester } = await sealedPair();
     // HELLO: tag, version, KEM public key. ACCEPT: tag, version, KEM ciphertext.
-    const head = (f: Frame) => [...new Uint8Array(f as ArrayBuffer).subarray(0, 2)];
-    expect(head(raw.requester.sent[0]!)).toEqual([0x01, 1]);
+    expect(head(raw.requester.sent[0]!)).toEqual([0x01, 2]);
     expect((raw.requester.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665);
-    expect(head(raw.holder.sent[0]!)).toEqual([0x02, 1]);
+    expect(head(raw.holder.sent[0]!)).toEqual([0x02, 2]);
     expect((raw.holder.sent[0] as ArrayBuffer).byteLength).toBe(2 + 1665);
 
     const atHolder = received(holder);
@@ -177,12 +225,68 @@ describe('post-quantum channel', () => {
     const p = pair();
     p.setTamper((f) => {
       const copy = new Uint8Array(f as ArrayBuffer).slice();
-      if (copy[0] === 0x01) copy[1] = 2; // a HELLO from a newer (or older) tab
+      if (copy[0] === 0x01) copy[1] = 1; // a HELLO from a tab that still has the previous version
       return [copy.buffer];
     });
     const holder = secureChannel(p.holder, 'holder');
     void secureChannel(p.requester, 'requester').catch(() => undefined);
     expect(await codeOf(holder)).toBe('PROTOCOL');
+  });
+
+  describe('an invalid P-384 point', () => {
+    // A KEM public key or ciphertext is ML-KEM's part, then P-384's: 0x04 ‖ x ‖ y, 97 bytes.
+    const P384 = 97;
+    const frame = (tag: number, body: Uint8Array) => {
+      const bytes = new Uint8Array(2 + body.length);
+      bytes[0] = tag;
+      bytes[1] = 2; // the handshake version
+      bytes.set(body, 2);
+      return bytes;
+    };
+    const attacks: [string, (point: Uint8Array) => void][] = [
+      ['a point that isn’t on the curve', (p) => void (p[p.length - 1]! ^= 0x01)],
+      ['the all-zero point', (p) => void p.fill(0, 1)],
+      ['an unknown point prefix', (p) => void (p[0] = 0x05)],
+      ['a compressed-point prefix on an uncompressed length', (p) => void (p[0] = 0x02)],
+    ];
+
+    it('is refused by the holder, who answers nothing', async () => {
+      // Control: the same frame, unmodified, is accepted.
+      const { publicKey } = kem.keygen();
+      const ok = pair();
+      const accepted = secureChannel(ok.holder, 'holder');
+      ok.requester.send(frame(0x01, publicKey).buffer);
+      await accepted;
+      expect(head(ok.holder.sent[0]!)).toEqual([0x02, 2]);
+
+      for (const [label, corrupt] of attacks) {
+        const bad = publicKey.slice();
+        corrupt(bad.subarray(bad.length - P384));
+        const p = pair();
+        const holder = secureChannel(p.holder, 'holder');
+        p.requester.send(frame(0x01, bad).buffer);
+        expect(await codeOf(holder), label).toBe('PROTOCOL');
+        expect(p.holder.closed, label).toBe(true);
+        expect(p.holder.sent, label).toEqual([]);
+      }
+    });
+
+    it('is refused by the requester, in the holder’s answer', async () => {
+      const probe = pair();
+      void secureChannel(probe.requester, 'requester').catch(() => undefined);
+      const hello = new Uint8Array(probe.requester.sent[0] as ArrayBuffer);
+      const { cipherText } = kem.encapsulate(hello.subarray(2));
+
+      for (const [label, corrupt] of attacks) {
+        const bad = cipherText.slice();
+        corrupt(bad.subarray(bad.length - P384));
+        const p = pair();
+        const requester = secureChannel(p.requester, 'requester');
+        p.holder.send(frame(0x02, bad).buffer);
+        expect(await codeOf(requester), label).toBe('PROTOCOL');
+        expect(p.requester.closed, label).toBe(true);
+      }
+    });
   });
 
   it('gives up when the other side never answers', async () => {

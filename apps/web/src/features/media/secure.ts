@@ -1,42 +1,46 @@
-import { aes256gcm, kdf, kem, type Aead } from '@/lib/pqc';
+import { aes256gcm, kdf, kem, transcriptHash, type Aead } from '@/lib/pqc';
 import type { Channel } from './channel';
 import { HANDSHAKE_TIMEOUT_MS } from './limits';
 
 /**
- * Post-quantum end-to-end encryption for every photo and video transfer, layered over whichever
- * pipe carries it. A WebRTC data channel is already encrypted by DTLS, but DTLS agrees its keys
+ * Post-quantum encryption between the two browsers for every photo and video transfer, layered over
+ * whichever pipe carries it. A WebRTC data channel is already encrypted by DTLS, but DTLS agrees its keys
  * with elliptic-curve Diffie-Hellman, which a quantum computer could undo later from a recording
  * of the traffic. The relay is a server that shouldn't see the bytes at all.
  *
- * The algorithms come from jessDek's shared CNSA 2.0 suite (@/lib/pqc, CRYPTO.md).
+ * The algorithms come from jessDek's shared CNSA 1.0 + 2.0 hybrid suite (@/lib/pqc, CRYPTO.md).
  *
  * Handshake, the first frame each way:
  *   requester → holder   HELLO   0x01 ‖ version ‖ KEM public key (1665 bytes), from a fresh key pair
  *   holder → requester   ACCEPT  0x02 ‖ version ‖ KEM ciphertext (1665 bytes)
  * The KEM is ML-KEM-1024 + P-384: an attacker has to break both. Both ends turn the shared secret
- * into one AES-256-GCM key with HKDF-SHA-384.
+ * into one AES-256-GCM key with HKDF-SHA-384, and the key also depends on the whole handshake: its
+ * HKDF info is `jessdek/v1/media` ‖ SHA-384(HELLO frame ‖ ACCEPT frame), the frames in full, tag and
+ * version included. A key only works for the exact exchange that produced it, so a handshake
+ * altered in transit (or one whose version or tag was rewritten) ends in two different keys.
  *
  * After that every frame is AES-256-GCM(type(1) ‖ payload). Nonces are implicit: a direction byte,
  * three zero bytes, then a 64-bit frame counter. Both pipes are ordered and reliable, so a dropped,
  * replayed, reordered or reflected frame fails to decrypt and the channel closes.
  *
- * Key pairs are made per channel and never stored. The handshake isn't authenticated yet, so a
- * server that actively rewrote it could sit in the middle; anything that only watches or records
- * (the relay, the network, a future quantum computer) sees nothing but ciphertext.
+ * Key pairs are made per channel and never stored. The handshake isn't authenticated yet (that
+ * needs the device keys of CNSA_PLAN.md phase C1), so a server that actively rewrote it could sit in
+ * the middle and read the transfer; anything that only watches or records (the relay, the network,
+ * a future quantum computer) sees nothing but ciphertext.
  */
 const HELLO = 0x01;
 const ACCEPT = 0x02;
-/** Bumped whenever the handshake or the suite changes; a mismatch fails the handshake. */
-const VERSION = 1;
+/**
+ * Bumped whenever the handshake or the suite changes; a mismatch fails the handshake.
+ * 1: the key came from the shared secret alone. 2: it also depends on the whole handshake.
+ */
+const VERSION = 2;
 const TEXT = 0;
 const BINARY = 1;
 const FROM_REQUESTER = 0x01;
 const FROM_HOLDER = 0x02;
 /** What sealing adds to a frame: the type byte and the 16-byte GCM tag. */
 export const SEAL_OVERHEAD = 1 + 16;
-const INFO = new TextEncoder().encode(
-  'jessDek media v1: ML-KEM-1024+P-384, HKDF-SHA-384, AES-256-GCM',
-);
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -49,6 +53,15 @@ export class HandshakeError extends Error {
     super(code);
     this.name = 'HandshakeError';
   }
+}
+
+/**
+ * The transfer's AES-256-GCM key: the KEM's shared secret, bound to the exact HELLO and ACCEPT
+ * frames that were exchanged (whole, including tag and version). Anything different in either
+ * frame gives a different key.
+ */
+export function sessionKey(shared: Uint8Array, hello: Uint8Array, accept: Uint8Array): Uint8Array {
+  return kdf('media', shared, transcriptHash(hello, accept));
 }
 
 function nonce(direction: number, counter: bigint): Uint8Array {
@@ -64,12 +77,12 @@ const ownBuffer = (bytes: Uint8Array): ArrayBuffer =>
     ? (bytes.buffer as ArrayBuffer)
     : (bytes.slice().buffer as ArrayBuffer);
 
-function tagged(tag: number, body: Uint8Array): ArrayBuffer {
+function tagged(tag: number, body: Uint8Array): Uint8Array {
   const frame = new Uint8Array(2 + body.length);
   frame[0] = tag;
   frame[1] = VERSION;
   frame.set(body, 2);
-  return frame.buffer;
+  return frame;
 }
 
 function untag(frame: Frame, tag: number, length: number): Uint8Array {
@@ -142,21 +155,28 @@ export async function secureChannel(raw: Channel, role: Role): Promise<Channel> 
   const inbox = takeOver(raw);
   try {
     let shared: Uint8Array;
+    // Both ends hold the same two frames, whole, once the handshake is over.
+    let hello: Uint8Array;
+    let accept: Uint8Array;
     if (role === 'requester') {
       const { publicKey, secretKey } = kem.keygen();
-      raw.send(tagged(HELLO, publicKey));
+      hello = tagged(HELLO, publicKey);
+      raw.send(hello.buffer as ArrayBuffer);
       const reply = await inbox.next(HANDSHAKE_TIMEOUT_MS);
       shared = kem.decapsulate(untag(reply, ACCEPT, kem.lengths.cipherText!), secretKey);
+      accept = new Uint8Array(reply as ArrayBuffer);
       secretKey.fill(0);
     } else {
-      const hello = await inbox.next(HANDSHAKE_TIMEOUT_MS);
+      const received = await inbox.next(HANDSHAKE_TIMEOUT_MS);
       const { cipherText, sharedSecret } = kem.encapsulate(
-        untag(hello, HELLO, kem.lengths.publicKey!),
+        untag(received, HELLO, kem.lengths.publicKey!),
       );
       shared = sharedSecret;
-      raw.send(tagged(ACCEPT, cipherText));
+      hello = new Uint8Array(received as ArrayBuffer);
+      accept = tagged(ACCEPT, cipherText);
+      raw.send(accept.buffer as ArrayBuffer);
     }
-    const key = kdf(shared, INFO);
+    const key = sessionKey(shared, hello, accept);
     shared.fill(0);
     const aead = await aes256gcm(key);
     key.fill(0);

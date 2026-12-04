@@ -1,7 +1,11 @@
 // @vitest-environment node
-import { aes256gcm, kdf, kem } from './pqc';
+import { aes256gcm, kdf, kem, transcriptHash } from './pqc';
 
-describe('the CNSA 2.0 suite', () => {
+const utf8 = (s: string) => new TextEncoder().encode(s);
+const join = (...parts: Uint8Array[]) => Buffer.concat(parts);
+const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+
+describe('the CNSA 1.0 + 2.0 hybrid suite', () => {
   it('agrees a shared secret with ML-KEM-1024 + P-384', () => {
     expect(kem.lengths).toMatchObject({ publicKey: 1665, cipherText: 1665 });
     const { publicKey, secretKey } = kem.keygen();
@@ -13,16 +17,46 @@ describe('the CNSA 2.0 suite', () => {
     );
   });
 
-  it('derives keys with standard HKDF-SHA-384', async () => {
+  describe('key derivation', () => {
     const secret = new Uint8Array(32).map((_, i) => i * 7);
-    const info = new TextEncoder().encode('jessDek test');
-    const base = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveBits']);
-    const expected = await crypto.subtle.deriveBits(
-      { name: 'HKDF', hash: 'SHA-384', salt: new Uint8Array(0), info },
-      base,
-      256,
-    );
-    expect(Buffer.from(kdf(secret, info))).toEqual(Buffer.from(expected));
+    const extra = utf8('a handshake transcript');
+
+    it('is standard HKDF-SHA-384 with the info `jessdek/v1/<context>` ‖ extra', async () => {
+      const base = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveBits']);
+      for (const context of ['media', 'message'] as const) {
+        const info = join(utf8(`jessdek/v1/${context}`), extra);
+        const expected = await crypto.subtle.deriveBits(
+          { name: 'HKDF', hash: 'SHA-384', salt: new Uint8Array(0), info },
+          base,
+          256,
+        );
+        expect(hex(kdf(context, secret, extra)), context).toBe(hex(new Uint8Array(expected)));
+      }
+    });
+
+    it('gives unrelated keys for media and for messages, from the same secret and extra', () => {
+      expect(hex(kdf('media', secret, extra))).not.toBe(hex(kdf('message', secret, extra)));
+      // And a context can't be faked through `extra`: the label is part of the input either way.
+      expect(hex(kdf('media', secret, utf8('x')))).not.toBe(hex(kdf('message', secret, utf8('x'))));
+    });
+
+    it('gives a different key for any different secret or extra, and the same for the same', () => {
+      const base = hex(kdf('media', secret, extra));
+      expect(hex(kdf('media', secret, extra))).toBe(base);
+      expect(hex(kdf('media', secret, utf8('another transcript')))).not.toBe(base);
+      expect(hex(kdf('media', secret, new Uint8Array(0)))).not.toBe(base);
+      const other = secret.slice();
+      other[31]! ^= 1;
+      expect(hex(kdf('media', other, extra))).not.toBe(base);
+    });
+
+    it('hashes a transcript with SHA-384 over the parts joined end to end', async () => {
+      const a = utf8('HELLO frame');
+      const b = utf8('ACCEPT frame');
+      const expected = new Uint8Array(await crypto.subtle.digest('SHA-384', join(a, b)));
+      expect(hex(transcriptHash(a, b))).toBe(hex(expected));
+      expect(hex(transcriptHash(a, b))).not.toBe(hex(transcriptHash(b, a)));
+    });
   });
 
   it('seals the same with WebCrypto and the plain-HTTP fallback, so those tabs can talk', async () => {

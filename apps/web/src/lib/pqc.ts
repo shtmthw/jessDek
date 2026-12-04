@@ -1,12 +1,18 @@
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha384 } from '@noble/hashes/sha2.js';
+import { concatBytes } from '@noble/hashes/utils.js';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
 
 /**
- * jessDek's one cryptographic suite, built from CNSA 2.0 algorithms (the NSA's Commercial National
- * Security Algorithm Suite 2.0, which is post-quantum). Every job that agrees keys, derives keys or
- * encrypts uses these exports and nothing else: photo and video transfers today, chat messages
- * next. Changing an algorithm means changing it here, for everything at once. See CRYPTO.md.
+ * jessDek's one cryptographic suite: a CNSA 1.0 + 2.0 hybrid, built from the NSA's Commercial
+ * National Security Algorithm Suites. ML-KEM-1024 (post-quantum) is from CNSA 2.0; P-384 sits beside
+ * it in the key exchange and is from CNSA 1.0; AES-256 and SHA-384 are in both (and ML-DSA-87, from
+ * CNSA 2.0, is planned for device keys). CNSA 2.0 itself specifies ML-KEM-1024 on its own, so this
+ * is not a pure CNSA 2.0 suite: the P-384 half is a deliberate addition (see `kem`).
+ *
+ * Every job that agrees keys, derives keys or encrypts uses these exports and nothing else: photo
+ * and video transfers today, chat messages next. Changing an algorithm means changing it here, for
+ * everything at once. See CRYPTO.md.
  *
  * Only the media layer imports this, and it's loaded with the first transfer, so the app's first
  * paint carries none of it. Anything that has to run earlier (hashing files) lives in digest.ts,
@@ -14,17 +20,47 @@ import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
  */
 
 /**
- * Key exchange: ML-KEM-1024 (FIPS 203) combined with ECDH on P-384, as the CFRG's MLKEM1024-P384
- * hybrid (built like X-Wing: the shared secret is SHA3-256 of both secrets plus the P-384 public
- * values). Both halves are NSA-approved. An attacker has to break both, so a flaw in the ML-KEM
- * code (whose library isn't independently audited yet) still leaves P-384 from the audited
+ * Key exchange: ML-KEM-1024 (FIPS 203, CNSA 2.0) combined with ECDH on P-384 (CNSA 1.0), as the
+ * CFRG's MLKEM1024-P384 hybrid (built like X-Wing: the shared secret is SHA3-256 of both secrets
+ * plus the P-384 public values). An attacker has to break both, so a flaw in the ML-KEM code
+ * (whose library isn't independently audited yet) still leaves P-384 from the audited
  * @noble/curves. Public keys and ciphertexts are 1665 bytes; a handshake costs ~15 ms of CPU.
+ * Both ends reject a P-384 value that isn't a point on the curve.
  */
 export const kem = ml_kem1024_p384;
 
-/** Key derivation: HKDF (RFC 5869) with SHA-384. */
-export const kdf = (secret: Uint8Array, info: Uint8Array, length = 32): Uint8Array =>
-  hkdf(sha384, secret, undefined, info, length);
+/** What a derived key is for. Each job has its own, so one job's key can never be another's. */
+export type KdfContext = 'media' | 'message';
+
+/**
+ * Key derivation: HKDF (RFC 5869) with SHA-384, separated by job. The HKDF `info` is the label
+ * `jessdek/v1/<context>` followed by `extra`, so the same secret gives unrelated keys for media and
+ * for messages. Photo and video transfers use `'media'`; chat-message encryption must use
+ * `'message'` (CRYPTO.md §3). No context is a prefix of another, which keeps label and `extra`
+ * from running together.
+ *
+ * `extra` ties the key to its session. Pass the hash of the whole handshake (`transcriptHash`), so
+ * a key only works for the exact exchange that produced it.
+ */
+export const kdf = (
+  context: KdfContext,
+  secret: Uint8Array,
+  extra: Uint8Array,
+  length = 32,
+): Uint8Array =>
+  hkdf(
+    sha384,
+    secret,
+    undefined,
+    concatBytes(new TextEncoder().encode(`jessdek/v1/${context}`), extra),
+    length,
+  );
+
+/**
+ * SHA-384 of the parts joined end to end. Hash a whole handshake with it (every frame, in order,
+ * including tags and versions) and pass the result to `kdf` as `extra`.
+ */
+export const transcriptHash = (...parts: Uint8Array[]): Uint8Array => sha384(concatBytes(...parts));
 
 /**
  * File hashing: SHA-384. Defined in digest.ts and re-exported here so the whole suite reads in one

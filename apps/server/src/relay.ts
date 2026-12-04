@@ -11,7 +11,7 @@ import { getPeer } from './services/peers.js';
  * The fallback path for photos and videos: when two devices can't connect directly, both open a
  * WebSocket to /media-relay and the server forwards frames between them *as they are*. Frames only
  * pass through memory (bounded by backpressure), are never logged and never written anywhere.
- * The browsers encrypt them end to end with a post-quantum handshake of their own, so the relay
+ * The browsers encrypt them with a post-quantum handshake of their own, so the relay
  * only ever sees ciphertext (apps/web/src/features/media/secure.ts).
  */
 type Side = 'a' | 'b';

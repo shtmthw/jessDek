@@ -9,7 +9,7 @@ import { wsRequest } from './wsRequest';
  * The fallback when a direct connection can't be made (or "Hide my IP address" is on): both tabs
  * connect to /media-relay and the server pipes frames between them in memory.
  *
- * A relay frame is type(1) ‖ payload. What travels inside is sealed end to end by the post-quantum
+ * A relay frame is type(1) ‖ payload. What travels inside is sealed by the post-quantum
  * layer (secure.ts), on HTTPS and plain HTTP alike: the two browsers agree the key between
  * themselves, so the server never has it and only ever sees the handshake's public values and
  * ciphertext.

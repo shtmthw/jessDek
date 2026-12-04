@@ -4,7 +4,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { attach, signUp, startDirect, unique } from './helpers';
 
 /**
- * Every photo and video transfer is sealed end to end by the post-quantum layer
+ * Every photo and video transfer is sealed by the post-quantum layer
  * (apps/web/src/features/media/secure.ts): these tests look at what actually crosses the wire.
  */
 const PHOTO = fileURLToPath(new URL('../fixtures/photo-gps.jpg', import.meta.url));
@@ -96,11 +96,12 @@ test('the relay only ever sees the handshake and ciphertext', async ({ browser }
   await expect(arrived(b.page, 'relay')).toBeVisible({ timeout: 30_000 });
 
   // Requester (b) opens with HELLO, the holder (a) answers with ACCEPT, each carrying an
-  // ML-KEM-1024 + P-384 public key or ciphertext. Relay framing adds 1 byte, the tag and version 2.
+  // ML-KEM-1024 + P-384 public key or ciphertext. Relay framing adds 1 byte; the tag and the
+  // version (2) add 2 more.
   expect(b.relayOut[0]!.length).toBe(1 + 2 + 1665);
-  expect([...b.relayOut[0]!.subarray(0, 3)]).toEqual([1, 0x01, 1]);
+  expect([...b.relayOut[0]!.subarray(0, 3)]).toEqual([1, 0x01, 2]);
   expect(a.relayOut[0]!.length).toBe(1 + 2 + 1665);
-  expect([...a.relayOut[0]!.subarray(0, 3)]).toEqual([1, 0x02, 1]);
+  expect([...a.relayOut[0]!.subarray(0, 3)]).toEqual([1, 0x02, 2]);
   const wire = [...a.relayOut, ...b.relayOut];
   expect(wire.length).toBeGreaterThan(3);
   for (const frame of wire) {

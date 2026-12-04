@@ -186,7 +186,7 @@ function openOn(link: Link, requestId: string): Promise<Channel> {
   });
 }
 
-/** Requester: an end-to-end encrypted channel to the holder for this request (see secure.ts). */
+/** Requester: an encrypted channel to the holder for this request (see secure.ts). */
 export async function openChannel(remotePeerId: string, requestId: string): Promise<Channel> {
   return secure(await openDataChannel(remotePeerId, requestId), 'requester');
 }

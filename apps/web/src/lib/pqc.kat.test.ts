@@ -1,0 +1,133 @@
+// @vitest-environment node
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
+import { aes256gcm } from './pqc';
+import acvpInputs from './vectors/acvp/ML-KEM-encapDecap-FIPS203/prompt.json';
+import acvpOutputs from './vectors/acvp/ML-KEM-encapDecap-FIPS203/expectedResults.json';
+import wycheproofFile from './vectors/wycheproof/aes_gcm_test.json';
+
+/**
+ * Known-answer tests: third-party vectors (see vectors/README.md) against the primitives the suite
+ * is built from, so a bad build, a bad upgrade or a bad backend shows up here, not in the field.
+ */
+
+// ---- AES-256-GCM: Wycheproof ------------------------------------------------------------------
+
+interface AeadVector {
+  tcId: number;
+  comment: string;
+  key: string;
+  iv: string;
+  aad: string;
+  msg: string;
+  ct: string;
+  tag: string;
+  result: 'valid' | 'invalid' | 'acceptable';
+}
+interface AeadGroup {
+  keySize: number;
+  ivSize: number;
+  tagSize: number;
+  tests: AeadVector[];
+}
+
+const groups = (wycheproofFile as unknown as { testGroups: AeadGroup[] }).testGroups;
+// The vendored groups are 256-bit keys with 12-byte IVs and 16-byte tags, which is what we use.
+const shape = groups.map((g) => [g.keySize, g.ivSize, g.tagSize]);
+// `aes256gcm` takes no additional authenticated data (the transfer protocol uses none), so only
+// the vectors without any can run.
+const vectors = groups.flatMap((g) => g.tests).filter((t) => t.aad === '');
+const valid = vectors.filter((t) => t.result === 'valid');
+const invalid = vectors.filter((t) => t.result === 'invalid');
+const sealedOf = (t: AeadVector) => hexToBytes(t.ct + t.tag);
+
+describe('Wycheproof AES-256-GCM vectors', () => {
+  it('are the shape the suite uses, and none was lost', () => {
+    expect(shape).toEqual([[256, 96, 128]]);
+    // 48 of the group's 66 vectors have no AAD; if this number moves, the vendored file changed.
+    expect({ valid: valid.length, invalid: invalid.length }).toEqual({ valid: 21, invalid: 27 });
+    expect(vectors.filter((t) => t.result === 'acceptable')).toEqual([]);
+  });
+
+  describe.each([
+    ['WebCrypto', true],
+    ['the JavaScript fallback for plain HTTP', false],
+  ] as const)('with %s', (_name, native) => {
+    it('seals every valid vector to the expected ciphertext and tag', async () => {
+      for (const t of valid) {
+        const aead = await aes256gcm(hexToBytes(t.key), native);
+        const sealed = await aead.seal(hexToBytes(t.iv), hexToBytes(t.msg));
+        expect(bytesToHex(sealed), `tcId ${t.tcId}: ${t.comment}`).toBe(t.ct + t.tag);
+      }
+    });
+
+    it('opens every valid vector to the expected message', async () => {
+      for (const t of valid) {
+        const aead = await aes256gcm(hexToBytes(t.key), native);
+        const plain = await aead.open(hexToBytes(t.iv), sealedOf(t));
+        expect(bytesToHex(plain), `tcId ${t.tcId}: ${t.comment}`).toBe(t.msg);
+      }
+    });
+
+    it('refuses every invalid vector', async () => {
+      for (const t of invalid) {
+        const aead = await aes256gcm(hexToBytes(t.key), native);
+        await expect(
+          aead.open(hexToBytes(t.iv), sealedOf(t)),
+          `tcId ${t.tcId}: ${t.comment}`,
+        ).rejects.toThrow();
+      }
+    });
+  });
+});
+
+// ---- ML-KEM-1024: NIST ACVP -------------------------------------------------------------------
+
+interface KemGroup<T> {
+  tgId: number;
+  parameterSet?: string;
+  function?: string;
+  tests: ({ tcId: number } & T)[];
+}
+type Encaps = { ek: string; m: string };
+type EncapsOut = { c: string; k: string };
+type Decaps = { dk: string; c: string };
+type DecapsOut = { k: string };
+
+const inputs = (acvpInputs as unknown as { testGroups: KemGroup<Encaps & Decaps>[] }).testGroups;
+const outputs = (acvpOutputs as unknown as { testGroups: KemGroup<EncapsOut & DecapsOut>[] })
+  .testGroups;
+const hex = (s: string) => hexToBytes(s.toLowerCase());
+
+/** The group's tests, each paired with its expected output by `tcId`. */
+function cases(tgId: number, fn: 'encapsulation' | 'decapsulation') {
+  const given = inputs.find((g) => g.tgId === tgId)!;
+  const wanted = outputs.find((g) => g.tgId === tgId)!;
+  expect(given.parameterSet).toBe('ML-KEM-1024');
+  expect(given.function).toBe(fn);
+  return given.tests.map((t) => ({
+    input: t,
+    output: wanted.tests.find((o) => o.tcId === t.tcId)!,
+  }));
+}
+
+describe('NIST ACVP ML-KEM-1024 vectors (ml_kem1024; the hybrid KEM builds on it)', () => {
+  it('encapsulates to the expected ciphertext and shared secret', () => {
+    const all = cases(3, 'encapsulation');
+    expect(all).toHaveLength(10);
+    for (const { input, output } of all) {
+      const { cipherText, sharedSecret } = ml_kem1024.encapsulate(hex(input.ek), hex(input.m));
+      expect(bytesToHex(cipherText), `tcId ${input.tcId}`).toBe(output.c.toLowerCase());
+      expect(bytesToHex(sharedSecret), `tcId ${input.tcId}`).toBe(output.k.toLowerCase());
+    }
+  });
+
+  it('decapsulates to the expected shared secret, including on altered ciphertexts', () => {
+    const all = cases(6, 'decapsulation');
+    expect(all).toHaveLength(10);
+    for (const { input, output } of all) {
+      const secret = ml_kem1024.decapsulate(hex(input.c), hex(input.dk));
+      expect(bytesToHex(secret), `tcId ${input.tcId}`).toBe(output.k.toLowerCase());
+    }
+  });
+});

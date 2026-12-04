@@ -1,16 +1,17 @@
 # CRYPTO.md: jessDek's cryptography
 
 > **The rule:** every cryptographic job in jessDek is post-quantum and uses **one shared suite**,
-> `apps/web/src/lib/pqc.ts`, built from the NSA's CNSA 2.0 algorithms. Nothing picks its own
-> algorithm or library. That includes **chat-message encryption, which is not built yet**: when it
-> is, it must follow §3.
+> `apps/web/src/lib/pqc.ts`: a **CNSA 1.0 + 2.0 hybrid** of the NSA's algorithm suites (ML-KEM-1024
+> and ML-DSA-87 from CNSA 2.0, P-384 from CNSA 1.0, AES-256 and SHA-384 from both). Nothing picks
+> its own algorithm or library. That includes **chat-message encryption, which is not built yet**:
+> when it is, it must follow §3.
 
 ## 1. The suite
 
 | Job | Algorithm | In `pqc.ts` |
 | --- | --- | --- |
-| Key exchange | **ML-KEM-1024 + ECDH P-384**, as the CFRG's MLKEM1024-P384 hybrid (FIPS 203 + an NSA-approved curve; breaking it takes breaking both) | `kem` |
-| Key derivation | **HKDF-SHA-384** (RFC 5869) | `kdf` |
+| Key exchange | **ML-KEM-1024** (FIPS 203, CNSA 2.0) **+ ECDH P-384** (CNSA 1.0), as the CFRG's MLKEM1024-P384 hybrid; breaking it takes breaking both | `kem` |
+| Key derivation | **HKDF-SHA-384** (RFC 5869), separated by job: `kdf(context, secret, extra)` with the info `jessdek/v1/<context>` ‖ `extra`, where the context is `'media'` or `'message'` | `kdf`, `transcriptHash` |
 | Encryption | **AES-256-GCM** (WebCrypto; the same cipher in JavaScript on plain-HTTP pages) | `aes256gcm` |
 | Hashing | **SHA-384** (file hashes; `digest.ts` below) | `fileHash`, re-exported from `lib/digest.ts` |
 | Signatures | **ML-DSA-87** (FIPS 204; planned: [CNSA_PLAN.md](CNSA_PLAN.md) phase C) | — |
@@ -20,10 +21,23 @@ so key exchange and signatures need the new lattice algorithms. They only halve 
 symmetric cryptography (Grover's algorithm), so AES and SHA need 256- and 384-bit sizes. CNSA 2.0
 asks for the strongest parameter sets of each: ML-KEM-1024, ML-DSA-87, AES-256, SHA-384.
 
+**This is not a pure CNSA 2.0 suite.** CNSA 2.0 specifies ML-KEM-1024 on its own; P-384 is a CNSA
+1.0 algorithm. We keep it beside ML-KEM on purpose (see the note about the ML-KEM library's audit below), so the suite is a
+CNSA 1.0 + 2.0 hybrid.
+
 `fileHash` lives in `apps/web/src/lib/digest.ts`, not in `pqc.ts` itself, and `pqc.ts` re-exports it. The
 reason is bundle size: hashing runs in the first page's worker and composer, while `pqc.ts` pulls in
 ML-KEM and loads with the first transfer. Code that runs early imports `digest.ts`; the import
 never points back from `digest.ts` to `pqc.ts`.
+
+**Keys are bound to their session.** A transfer's key comes from the shared secret and the SHA-384
+hash of the whole handshake (the HELLO and ACCEPT frames in full, tag and version included), so a
+handshake altered in transit ends in two different keys. The handshake version is 2 for that
+reason.
+
+**Known-answer tests** run the primitives against third-party vectors (`apps/web/src/lib/vectors/`,
+with their sources in its README): Wycheproof's AES-GCM vectors against both `aes256gcm` backends,
+and NIST ACVP's ML-KEM-1024 encapsulation and decapsulation vectors against `ml_kem1024`.
 
 The ML-KEM code (`@noble/post-quantum`) hasn't had an independent audit yet. The P-384 half comes
 from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today's protection.
@@ -32,7 +46,7 @@ from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today
 
 | Job | What it uses | Post-quantum | CNSA 2.0 |
 | --- | --- | --- | --- |
-| Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, every frame sealed (`apps/web/src/features/media/secure.ts`) | Yes | Yes. The handshake isn't authenticated until phase C |
+| Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, bound to its handshake, every frame sealed (`apps/web/src/features/media/secure.ts`) | Yes | Partly: ML-KEM-1024, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the key exchange is CNSA 1.0, kept on purpose. And the handshake isn't authenticated until phase C1, so a server that actively rewrites it could intercept |
 | File hashes (integrity of photos and videos) | **SHA-384** for every new file (`apps/web/src/lib/digest.ts`). Files sent before keep their SHA-256 hash: the server never had the bytes, so it can't re-hash them. A digest is lowercase hex, and its length says which algorithm made it: 96 characters is SHA-384, 64 is SHA-256 (`digestAlgorithm`). The server accepts only 96 on a new upload, and receivers check each file with its own algorithm | Yes (SHA-256 keeps 128-bit security even against quantum search) | Yes for new files. Files sent before still use SHA-256 |
 | Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
 | Passwords | argon2id | Yes | Not covered by CNSA 2.0. Its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays |
@@ -52,7 +66,9 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   enough, because browsers can't do CNSA 2.0 TLS. Typing, presence and other metadata still rely on
   HTTPS.
 - **Same suite, imported from `apps/web/src/lib/pqc.ts`:** the KEM to each recipient device's
-  published key, HKDF-SHA-384, AES-256-GCM with a unique nonce per message. Each message is signed
+  published key, HKDF-SHA-384 through `kdf('message', …)`, AES-256-GCM with a unique nonce per
+  message. **Message keys must use the `'message'` context** (never `'media'`), so a key derived for
+  a message can't equal one derived for a transfer, even from the same secret. Each message is signed
   by the sending device with ML-DSA-87 (the device keys from phase C), so the server can't alter or
   forge one.
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
@@ -62,7 +78,12 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
 
 ## 4. Known limits
 
-- The media handshake isn't authenticated yet. A server that actively rewrote it could read a
-  transfer; one that only watches or records can't. Phase C (device keys) closes this.
-- Plain-HTTP pages have no WebCrypto, so they encrypt with the JavaScript AES, about 20× slower.
-  Serve jessDek over HTTPS.
+- **The media handshake isn't authenticated yet**, so don't read "encrypted" as "end-to-end
+  secure". A server that actively rewrote the handshake could sit in the middle and read a
+  transfer; one that only watches or records (the relay, the network, a future quantum computer)
+  can't. Device keys (CNSA_PLAN.md phase C1) close this.
+- **Plain HTTP is insecure.** The page's own code arrives unauthenticated there, so anyone on the
+  path can swap in code that reads everything. Encryption on plain HTTP only stops passive
+  recording. Serve jessDek over HTTPS.
+- Plain-HTTP pages also have no WebCrypto, so they encrypt with the JavaScript AES, about 20×
+  slower.
