@@ -19,6 +19,7 @@ export {
   approve,
   devicesFor,
   fingerprintFor,
+  isStrict,
   isTrusted,
   keyFor,
   onDeviceAdded,
@@ -27,6 +28,8 @@ export {
   pendingFor,
   refresh as refreshDevices,
   reject,
+  setStrict,
+  verify,
   type DeviceEntry,
   type TrustState,
 } from './trust';

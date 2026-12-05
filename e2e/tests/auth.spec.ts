@@ -57,3 +57,32 @@ test('greets a new account once, and never again', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Chats' })).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'Welcome to jessDek' })).toHaveCount(0);
 });
+
+test('signing out ends the session on the server: a saved copy of the cookie gets nothing', async ({
+  page,
+  playwright,
+}) => {
+  const name = unique('ivy');
+  await signUp(page, name);
+  const saved = (await page.context().cookies()).find((c) => c.name === 'rt_session')!;
+  expect(saved).toBeDefined();
+  const origin = new URL(page.url()).origin;
+  const me = async () => {
+    // A fresh client with only that cookie, as someone who copied it would send it.
+    const api = await playwright.request.newContext({ baseURL: origin });
+    const res = await api.post('/graphql', {
+      headers: { 'content-type': 'application/json', cookie: `rt_session=${saved.value}`, origin },
+      data: { query: '{ me { username } }' },
+    });
+    const body = (await res.json()) as { data?: { me: { username: string } | null } };
+    await api.dispose();
+    return body.data?.me ?? null;
+  };
+  // Control: the copy works while the session is live.
+  expect(await me()).toEqual({ username: name });
+
+  await page.getByRole('link', { name: /@/ }).click();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+  expect(await me()).toBeNull();
+});

@@ -39,6 +39,17 @@ To stop, run `docker compose down`. Your data is kept in the `realtime_db` volum
 
 The password pepper (see `PASSWORD_PEPPER` below) is generated on first start and kept in its own volume, `jessdek_secrets`, apart from the database. **Back it up together with the database**: without it nobody can sign in, and the server refuses to start if the database's passwords were sealed under a different one. To read it: `docker compose exec app cat /app/secrets/password-pepper`. Upgrading from an older version seals every existing password hash on the first start.
 
+### Rotating the pepper
+
+1. Read the current one: `docker compose exec app cat /app/secrets/password-pepper`.
+2. In `.env`, set `PASSWORD_PEPPER_PREVIOUS` to it and `PASSWORD_PEPPER` to a new one (`openssl rand -hex 32`).
+3. `docker compose up -d`. The log says how many hashes were re-sealed.
+4. Remove `PASSWORD_PEPPER_PREVIOUS` and back up the new pepper with the database.
+
+### Sessions
+
+Signing in starts a session that ends after **30 days without use** (each use pushes that back), when you sign out, or when that browser's device is removed in **Settings → Your devices**. Ending a session works from the server: a copied cookie stops working and the browser's open connections close. Upgrading from a version before sessions signs everyone out once.
+
 ## Features
 
 - **Instant delivery.** Messages, typing indicators, unread counts and online status arrive live over WebSockets, with no polling.
@@ -141,6 +152,9 @@ Set these in `.env` next to `docker-compose.yml`.
 | `JWT_SECRET`         | _(random)_  | Signs session cookies. At least 32 characters (`openssl rand -hex 32`). If unset, a random secret is generated at startup, so everyone is signed out whenever the container restarts                            |
 | `POSTGRES_PASSWORD`  | `realtime`  | Database password                                                                                                                                              |
 | `PASSWORD_PEPPER`    | _(generated)_ | 64 hex characters (`openssl rand -hex 32`). Encrypts every stored password hash (argon2id, then AES-256-GCM), so a copy of the database alone can't be cracked. If unset, the Docker image generates one into the `jessdek_secrets` volume. `PASSWORD_PEPPER_FILE` reads it from a file instead. Keep it out of the database's backups' location, but back it up: changing or losing it locks everyone out |
+| `PASSWORD_PEPPER_PREVIOUS` | _(none)_ | Peppers being rotated out, comma-separated. At startup every password hash sealed under one of them is re-sealed under `PASSWORD_PEPPER`; remove it after that start. See [Rotating the pepper](#rotating-the-pepper) |
+| `TRUST_PROXY`        | private and loopback | Which hops may report the client's address in `X-Forwarded-For` (used by the sign-in and sign-up limits): `true`, `false`, a hop count, or addresses and CIDRs. The default trusts a reverse proxy on the same machine or network. Use `false` if clients reach the app directly but appear with private addresses (Docker Desktop); never `true` on the open internet, or anyone can dodge the limits |
+| `SIGNUPS_PER_HOUR`   | `20`        | New accounts per address per hour                                                                                                                              |
 | `COOKIE_SECURE`      | `false`     | Set to `true` when serving over HTTPS so cookies are marked `Secure`                                                                                           |
 | `MEDIA_ENABLED`      | `true`      | Turns photos and videos on or off                                                                                                                              |
 | `MEDIA_RELAY`        | `true`      | Lets the server pass media between two devices (in memory, nothing kept) when they can't connect directly                                                      |

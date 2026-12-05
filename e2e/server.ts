@@ -23,6 +23,8 @@ export function webServer(port: number, databaseUrl: string) {
       DATABASE_URL: databaseUrl,
       JWT_SECRET: 'e2e-secret-e2e-secret-e2e-secret',
       PASSWORD_PEPPER: 'e2e0'.repeat(16),
+      // Every test signs up its own people from 127.0.0.1, far past the default 20 an hour.
+      SIGNUPS_PER_HOUR: '100000',
       // No external STUN in CI: browsers on one machine connect over host candidates.
       ICE_SERVERS: '[]',
     },

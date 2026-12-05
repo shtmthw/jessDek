@@ -8,6 +8,8 @@ export interface SessionChange {
 
 export interface Context {
   userId: string | null;
+  /** The live session the request came with (services/sessions.ts); set whenever userId is. */
+  sessionId: string | null;
   ip: string;
   session: SessionChange;
   /** The browser tab's peer id, only on a graphql-ws connection that sent a valid one. */
@@ -19,6 +21,13 @@ export interface Context {
 export function requireUser(ctx: Context): string {
   if (!ctx.userId) throw fail('UNAUTHENTICATED', 'Please sign in to continue');
   return ctx.userId;
+}
+
+/** The signed-in user and the session the request came with. */
+export function requireSession(ctx: Context): { userId: string; sessionId: string } {
+  const userId = requireUser(ctx);
+  if (!ctx.sessionId) throw fail('UNAUTHENTICATED', 'Please sign in to continue');
+  return { userId, sessionId: ctx.sessionId };
 }
 
 export function requirePeer(ctx: Context): string {

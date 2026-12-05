@@ -71,6 +71,19 @@ function ownDevice(page: Page) {
   });
 }
 
+/** `me` as the server sees it for a request carrying this session cookie and nothing else. */
+async function meWith(page: Page, token: string): Promise<unknown> {
+  const res = await page.request.post('/graphql', {
+    headers: {
+      'content-type': 'application/json',
+      cookie: `rt_session=${token}`,
+      origin: new URL(page.url()).origin,
+    },
+    data: { query: '{ me { id } }' },
+  });
+  return ((await res.json()) as { data?: { me: unknown } }).data?.me ?? null;
+}
+
 /** The 30-digit code shown in a group with that accessible name. */
 async function codeIn(scope: Page | Locator, name: string | RegExp): Promise<string> {
   const group = scope.getByRole('group', { name });
@@ -158,8 +171,9 @@ test('a new device gets no photos until it is approved in the banner, and a remo
   await conversationLink(bob2.page, new RegExp(a.username)).click();
   await expect(tile(bob2.page)).toHaveAttribute('data-phase', 'ready', { timeout: 30_000 });
 
-  // That device is removed (as from Settings on another of Bob's devices): its key is refused
-  // everywhere, the browser registers a new one, and Alice's chat holds that one back again.
+  // That device is removed (as from Settings on another of Bob's devices): its browser is signed
+  // out and wiped, its key is refused everywhere, and signing in again makes a new device that
+  // Alice's chat holds back again.
   await bob2.page.evaluate(async (id) => {
     await fetch('/graphql', {
       method: 'POST',
@@ -170,10 +184,15 @@ test('a new device gets no photos until it is approved in the banner, and a remo
       }),
     });
   }, second);
-  await expect
-    .poll(async () => (await ownDevice(bob2.page))?.deviceId, { timeout: 20_000 })
-    .not.toBe(second);
+  await expect(bob2.page.getByRole('heading', { name: 'Welcome back' })).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect.poll(() => ownDevice(bob2.page), { timeout: 20_000 }).toBeNull();
+  await signIn(bob2.page, b.username);
+  await expect.poll(() => ownDevice(bob2.page)).not.toBeNull();
   const third = (await ownDevice(bob2.page))!.deviceId;
+  expect(third).not.toBe(second);
+  await conversationLink(bob2.page, new RegExp(a.username)).click();
   await expect
     .poll(() => trustOf(a.page, bobId), { timeout: 20_000 })
     .toMatchObject({
@@ -188,7 +207,8 @@ test('a new device gets no photos until it is approved in the banner, and a remo
   await expect(log(bob2.page).getByText('0:02')).toBeVisible({ timeout: 20_000 });
   const pictures = log(bob2.page).locator('img[src^="blob:"]');
   await bob2.page.waitForTimeout(4_000);
-  await expect(pictures).toHaveCount(1); // only the photo from before
+  // None: signing that browser out wiped the photo it had, and Alice serves the new device nothing.
+  await expect(pictures).toHaveCount(0);
   await banner(a.page).getByRole('button', { name: 'Approve' }).click();
   await expect(banner(a.page)).toHaveCount(0);
   await bob2.page.reload();
@@ -419,16 +439,20 @@ test('Settings → Your devices: this device, another, approving, removing, and 
   await row(alice1.page, second).getByRole('button', { name: 'Approve' }).click();
   await expect(row(alice1.page, second)).toContainText('Approved');
 
-  // Remove it: it goes from the list. That browser is still signed in, so it makes a new key.
+  // Remove it: it goes from the list, and that browser is signed out and wiped for good.
+  const saved = (await alice2.context.cookies()).find((c) => c.name === 'rt_session')!;
+  expect(saved).toBeDefined();
   await row(alice1.page, second).getByRole('button', { name: 'Remove this other device' }).click();
-  await expect(row(alice1.page, second)).toContainText('approve it again');
+  await expect(row(alice1.page, second)).toContainText('Its browser is signed out');
   await row(alice1.page, second).getByRole('button', { name: 'Remove device' }).click();
   await expect(row(alice1.page, second)).toHaveCount(0);
-  await expect
-    .poll(async () => (await ownDevice(alice2.page))?.deviceId, { timeout: 20_000 })
-    .not.toBe(second);
-  const third = (await ownDevice(alice2.page))!.deviceId;
-  await expect(row(alice1.page, third)).toContainText('Not approved yet');
+  await expect(alice2.page.getByRole('heading', { name: 'Welcome back' })).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect.poll(() => ownDevice(alice2.page), { timeout: 20_000 }).toBeNull();
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  // A copy of its cookie, replayed, gets nothing.
+  expect(await meWith(alice2.page, saved.value)).toBeNull();
 
   // Removing this device is signing out.
   await row(alice1.page, first).getByRole('button', { name: 'Remove this device' }).click();

@@ -3,9 +3,9 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { FastifyBaseLogger } from 'fastify';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import { sessionFromCookieHeader } from './auth.js';
 import { deny, sameOrigin } from './origin.js';
 import { getPeer } from './services/peers.js';
+import { sessionFromCookieHeader } from './services/sessions.js';
 
 /**
  * The fallback path for photos and videos: when two devices can't connect directly, both open a
@@ -175,7 +175,7 @@ export async function handleRelayUpgrade(
   const url = new URL(req.url ?? '', 'http://relay.local');
   const relayId = url.searchParams.get('relay') ?? '';
   const peerId = url.searchParams.get('peer') ?? '';
-  const userId = await sessionFromCookieHeader(req.headers.cookie).catch(() => null);
+  const userId = (await sessionFromCookieHeader(req.headers.cookie).catch(() => null))?.userId;
 
   const relay = relays.get(relayId);
   const side: Side | null =

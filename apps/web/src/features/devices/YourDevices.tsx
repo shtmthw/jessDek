@@ -26,8 +26,8 @@ const ACTIVE_MS = 2 * 60_000;
 
 /**
  * Settings → Your devices: every browser signed in to your account, when it was added and last
- * seen, this one marked, each with its code. Removing a device stops it sharing photos and videos
- * until your contacts approve it again; removing this one signs you out here.
+ * seen, this one marked, each with its code. Removing a device signs its browser out for good
+ * (HARDENING.md §1); removing this one signs you out here.
  */
 export function YourDevices({
   userId,
@@ -204,7 +204,7 @@ export function YourDevices({
                   <p className="text-sm text-muted-foreground">
                     {mine
                       ? 'Removing this device signs you out here, and photos and videos on it are removed.'
-                      : 'Remove this device? If its browser is still signed in, it will make a new key and your contacts will have to approve it again. Sign out there to end it for good.'}
+                      : 'Remove this device? Its browser is signed out, and photos and videos on it are removed when it’s next open.'}
                   </p>
                   <div className="flex gap-2">
                     <Button

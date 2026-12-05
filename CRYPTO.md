@@ -73,8 +73,11 @@ from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today
   which tells everyone who shares a chat, a message request or a group invite with that user. The
   live connection names its device, and the server stamps that device on every media request and
   signal (`fromDeviceId`). The server never checks a signature; the browsers do.
-- **Sign-out** removes the key on the server (it is then refused everywhere), then deletes it here.
-  A removed device's open connections are closed; the browser registers a new key and reconnects.
+- **A device lives exactly as long as its session** ([HARDENING.md](HARDENING.md) §1). Signing out,
+  removing the device in Settings, signing in as someone else in that browser, or 30 days without
+  use ends the session; its key is then refused everywhere and its open connections close. A
+  removed device's browser is signed out, so it can't come back with a new key. A session has one
+  device at a time, and a live connection can only name its own session's device.
 - **Who is trusted** (per browser, per signed-in user, wiped on sign-out): the first time a browser
   looks at a person (at sign-in for your own account, otherwise the first time it needs them), their
   devices at that moment are trusted. A device added after that is **pending** until approved here.
@@ -101,8 +104,8 @@ from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today
 | Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, bound to its handshake, every frame sealed, the handshake signed by both devices' ML-DSA-87 keys (`apps/web/src/features/media/secure.ts`) | Yes | Partly: ML-KEM-1024, ML-DSA-87, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the key exchange is CNSA 1.0, kept on purpose |
 | Device keys | **ML-DSA-87**, one per signed-in browser (`apps/web/src/features/devices`); public keys on the server (`Device`) | Yes | Yes |
 | File hashes (integrity of photos and videos) | **SHA-384** for every new file (`apps/web/src/lib/digest.ts`). Files sent before keep their SHA-256 hash: the server never had the bytes, so it can't re-hash them. A digest is lowercase hex, and its length says which algorithm made it: 96 characters is SHA-384, 64 is SHA-256 (`digestAlgorithm`). The server accepts only 96 on a new upload, and receivers check each file with its own algorithm | Yes (SHA-256 keeps 128-bit security even against quantum search) | Yes for new files. Files sent before still use SHA-256 |
-| Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
-| Passwords | Two layers (`apps/server/src/auth.ts`): **argon2id**, then the hash is encrypted with **AES-256-GCM** under a *pepper*, a key kept outside the database (`PASSWORD_PEPPER`, or a file; the Docker image keeps it in its own volume). The account id is bound in as associated data. A stolen database alone can't be cracked: every guess needs the pepper first. Older hashes are sealed at startup; a bare argon2id hash is never accepted, and the server won't start if hashes were sealed under another pepper | Yes: both layers are symmetric (Grover halves AES-256 to 128 bits) | argon2id isn't covered by CNSA 2.0 (its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays); AES-256 is |
+| Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters, naming a server-side session (a random UUID) that must still be live ([HARDENING.md](HARDENING.md) §1) | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
+| Passwords | Two layers (`apps/server/src/auth.ts`): **argon2id**, then the hash is encrypted with **AES-256-GCM** under a *pepper*, a key kept outside the database (`PASSWORD_PEPPER`, or a file; the Docker image keeps it in its own volume). The account id is bound in as associated data. A stolen database alone can't be cracked: every guess needs the pepper first. Older hashes are sealed at startup; a bare argon2id hash is never accepted, and the server won't start if hashes were sealed under another pepper. The pepper can be rotated (`PASSWORD_PEPPER_PREVIOUS`: hashes move to the new one at startup, and the old one never opens a hash at sign-in) | Yes: both layers are symmetric (Grover halves AES-256 to 128 bits) | argon2id isn't covered by CNSA 2.0 (its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays); AES-256 is |
 | Random ids and secrets | The browser's and Node's secure random generators | Yes | — |
 | HTTPS (your reverse proxy) | At best `X25519MLKEM768` | Yes, when the proxy offers it (README, "Behind a reverse proxy") | Not possible yet: browsers offer no ML-KEM-1024 key exchange and accept no ML-DSA certificates. Prefer the AES-256 cipher suite where the proxy allows it (nginx: `ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;`) |
 | WebRTC's own encryption (DTLS) | The browser's elliptic-curve key exchange | No | No. This is why transfers carry their own layer on top |
@@ -136,17 +139,19 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   moment could slip in a device of its own then. Comparing codes (card, Group info) is the check,
   and nothing makes anyone do it. Every device added later is held back until approved. A person
   with no device at that moment counts as looked at too, so their first device later shows up as a
-  banner rather than being trusted quietly.
-- **Removing a device in Settings doesn't end its session.** If that browser is still signed in, it
-  sees its key was removed, makes a new one and reconnects, and your contacts have to approve the
-  new device. To cut a browser off for good, sign out there (which removes its key first).
+  banner rather than being trusted quietly. The trust store can mark a device *verified* once codes
+  matched, and has a strict mode in which first look trusts nothing (`verify`, `setStrict`); the
+  screens for both aren't built yet.
 - **The device key's seed can be read by script on the page** (browsers have no ML-DSA in WebCrypto,
   so it can't be a non-extractable key). Script injected into the page could read the chats anyway.
-- **A session that expired before sign-out** can't remove its device on the server; the key is
-  deleted in the browser, and the server keeps listing the device until it's removed in Settings.
+- **A browser whose session ended while no tab was open** keeps that account's device seed, photos
+  and videos on disk: opening it again just shows the sign-in screen. The server already refuses
+  that device, and the same account signing in there replaces the key. Only an open tab (or signing
+  out) wipes them.
 - **The pepper only helps if it stays apart from the database.** If an attacker gets both, it is
-  argon2id alone. Back the pepper up with the database: without it nobody can sign in. There is no
-  rotation yet (a different pepper stops the server at startup rather than locking everyone out).
+  argon2id alone. Back the pepper up with the database: without it nobody can sign in. A different
+  pepper stops the server at startup rather than locking everyone out; README, "Rotating the
+  pepper", says how to change it.
 - **Plain HTTP is insecure.** The page's own code arrives unauthenticated there, so anyone on the
   path can swap in code that reads everything. Encryption on plain HTTP only stops passive
   recording. Serve jessDek over HTTPS.

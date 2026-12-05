@@ -1,4 +1,4 @@
-import { createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { verify as argon2Verify } from '@node-rs/argon2';
 import { SignJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
@@ -6,7 +6,7 @@ import {
   argon2Hash,
   hashPassword,
   readSession,
-  sealLegacyPasswordHashes,
+  resealPasswordHashes,
   signSession,
   verifyPassword,
 } from '../src/auth.js';
@@ -20,18 +20,40 @@ import { prisma } from '../src/db.js';
  */
 
 const USER = 'user-under-attack';
+const SID = '0f8c1d2e-3b4a-4c5d-8e6f-708192a3b4c5';
 const secret = new TextEncoder().encode(config.jwtSecret);
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const now = () => Math.floor(Date.now() / 1000);
 
 describe('attack: forge or bend a session cookie', () => {
   it('control: a genuine session token is accepted', async () => {
-    expect(await readSession(await signSession(USER))).toBe(USER);
+    expect(await readSession(await signSession(USER, SID))).toEqual({
+      userId: USER,
+      sessionId: SID,
+    });
+  });
+
+  it('fails: a genuine token from before sessions (no session id), or one naming a malformed id', async () => {
+    for (const claims of [
+      {},
+      { sid: '' },
+      { sid: 'not-a-uuid' },
+      { sid: SID.toUpperCase() },
+      { sid: 7 },
+    ]) {
+      const old = await new SignJWT(claims)
+        .setProtectedHeader({ alg: 'HS256' })
+        .setSubject(USER)
+        .setIssuedAt()
+        .setExpirationTime('1h')
+        .sign(secret);
+      expect(await readSession(old)).toBeNull();
+    }
   });
 
   it('fails: a token signed with any other secret', async () => {
     for (const guess of ['change-me-to-a-long-random-string', 'secret', config.jwtSecret + 'x']) {
-      const forged = await new SignJWT({})
+      const forged = await new SignJWT({ sid: SID })
         .setProtectedHeader({ alg: 'HS256' })
         .setSubject(USER)
         .setIssuedAt()
@@ -42,19 +64,19 @@ describe('attack: forge or bend a session cookie', () => {
   });
 
   it('fails: an unsigned token ("alg": "none")', async () => {
-    const forged = `${b64({ alg: 'none', typ: 'JWT' })}.${b64({ sub: USER, iat: now(), exp: now() + 3600 })}.`;
+    const forged = `${b64({ alg: 'none', typ: 'JWT' })}.${b64({ sub: USER, sid: SID, iat: now(), exp: now() + 3600 })}.`;
     expect(await readSession(forged)).toBeNull();
   });
 
   it('fails: a genuine token with its user swapped', async () => {
-    const [header, , signature] = (await signSession('someone-else')).split('.');
-    const bent = `${header}.${b64({ sub: USER, iat: now(), exp: now() + 3600 })}.${signature}`;
+    const [header, , signature] = (await signSession('someone-else', SID)).split('.');
+    const bent = `${header}.${b64({ sub: USER, sid: SID, iat: now(), exp: now() + 3600 })}.${signature}`;
     expect(await readSession(bent)).toBeNull();
   });
 
   it('fails: the right secret under another algorithm (algorithm confusion)', async () => {
     for (const alg of ['HS384', 'HS512']) {
-      const forged = await new SignJWT({})
+      const forged = await new SignJWT({ sid: SID })
         .setProtectedHeader({ alg })
         .setSubject(USER)
         .setIssuedAt()
@@ -65,7 +87,7 @@ describe('attack: forge or bend a session cookie', () => {
   });
 
   it('fails: replaying an expired token', async () => {
-    const expired = await new SignJWT({})
+    const expired = await new SignJWT({ sid: SID })
       .setProtectedHeader({ alg: 'HS256' })
       .setSubject(USER)
       .setIssuedAt(now() - 7200)
@@ -75,11 +97,11 @@ describe('attack: forge or bend a session cookie', () => {
   });
 
   it('fails: garbage, truncation and an empty subject', async () => {
-    const genuine = await signSession(USER);
+    const genuine = await signSession(USER, SID);
     for (const bad of [genuine.slice(0, -2), 'a.b.c', '', genuine + '.extra']) {
       expect(await readSession(bad)).toBeNull();
     }
-    const noSubject = await new SignJWT({})
+    const noSubject = await new SignJWT({ sid: SID })
       .setProtectedHeader({ alg: 'HS256' })
       .setSubject('')
       .setExpirationTime('1h')
@@ -173,7 +195,7 @@ describe('attack: get at a password through its stored hash', () => {
       },
     });
     try {
-      await expect(sealLegacyPasswordHashes()).rejects.toThrow(/different PASSWORD_PEPPER/);
+      await expect(resealPasswordHashes()).rejects.toThrow(/different PASSWORD_PEPPER/);
     } finally {
       await prisma.user.delete({ where: { id: user.id } });
     }
@@ -189,12 +211,92 @@ describe('attack: get at a password through its stored hash', () => {
       },
     });
     try {
-      expect(await sealLegacyPasswordHashes()).toBeGreaterThanOrEqual(1);
+      expect((await resealPasswordHashes()).sealed).toBeGreaterThanOrEqual(1);
       const { passwordHash } = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
       expect(passwordHash).toMatch(/^\$jessdek-pepper\$/);
       expect(await verifyPassword(passwordHash, password, user.id)).toBe(true);
     } finally {
       await prisma.user.delete({ where: { id: user.id } });
+    }
+  });
+});
+
+describe('rotating the pepper (PASSWORD_PEPPER_PREVIOUS)', () => {
+  const password = 'correct horse battery staple';
+  const OLD = Buffer.from('aced'.repeat(16), 'hex'); // the test config's previous pepper
+
+  /** A hash sealed the way the server sealed it under the old pepper. */
+  async function sealedUnderOld(userId: string, argon?: string) {
+    const id = createHash('sha384')
+      .update('jessdek/v1/pepper-id\0')
+      .update(OLD)
+      .digest('hex')
+      .slice(0, 16);
+    const iv = randomBytes(12);
+    const c = createCipheriv('aes-256-gcm', OLD, iv);
+    c.setAAD(Buffer.from(`jessdek/v1/password\0${userId}`));
+    const body = Buffer.concat([
+      c.update(argon ?? (await argon2Hash(password)), 'utf8'),
+      c.final(),
+      c.getAuthTag(),
+    ]);
+    return `$jessdek-pepper$v1$${id}$${Buffer.concat([iv, body]).toString('base64url')}`;
+  }
+
+  async function account(passwordHash: (id: string) => Promise<string> | string) {
+    const n = `${Date.now() % 1e9}${Math.floor(Math.random() * 1e4)}`;
+    const user = await prisma.user.create({
+      data: {
+        username: `rot_${n}`,
+        email: `rot_${n}@example.com`,
+        displayName: 'R',
+        passwordHash: '!',
+      },
+    });
+    return prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash: await passwordHash(user.id) },
+    });
+  }
+
+  it('fails: signing in with a hash still under the old pepper (only the current one opens)', async () => {
+    const user = await account((id) => sealedUnderOld(id));
+    try {
+      expect(await verifyPassword(user.passwordHash, password, user.id)).toBe(false);
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it('control: at startup it moves to the current pepper, and then signs in', async () => {
+    const user = await account((id) => sealedUnderOld(id));
+    try {
+      expect((await resealPasswordHashes()).resealed).toBeGreaterThanOrEqual(1);
+      const { passwordHash } = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+      expect(passwordHash).not.toBe(user.passwordHash);
+      expect(await verifyPassword(passwordHash, password, user.id)).toBe(true);
+      // Nothing is left under the old pepper, so it can be thrown away.
+      expect(passwordHash.split('$')[3]).not.toBe(user.passwordHash.split('$')[3]);
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it('fails: a damaged value under the old pepper (left as it is; the server still starts)', async () => {
+    const user = await account(async (id) => {
+      const good = await sealedUnderOld(id);
+      return good.slice(0, -3) + (good.at(-3) === 'A' ? 'B' : 'A') + good.slice(-2);
+    });
+    const copied = await account(async () => sealedUnderOld('someone-else')); // another account's
+    try {
+      await expect(resealPasswordHashes()).resolves.toBeDefined();
+      for (const u of [user, copied]) {
+        const { passwordHash } = await prisma.user.findUniqueOrThrow({ where: { id: u.id } });
+        expect(passwordHash).toBe(u.passwordHash);
+        expect(await verifyPassword(passwordHash, password, u.id)).toBe(false);
+      }
+    } finally {
+      await prisma.user.deleteMany({ where: { id: { in: [user.id, copied.id] } } });
     }
   });
 });

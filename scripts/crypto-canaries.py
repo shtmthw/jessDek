@@ -1,10 +1,12 @@
-"""Canary runs: break the crypto on purpose, one way at a time, and check the attack tests catch it.
+"""Canary runs: break the security on purpose, one way at a time, and check the tests catch it.
 
 Usage, from the repo root (server tests need Postgres, as for `npm test -w apps/server`):
     export DATABASE_URL=… DATABASE_URL_TEST=…
     python3 scripts/crypto-canaries.py /tmp/canaries.json
 
-Each break must turn at least one attack test red (*.attacks.test.ts, apps/server/test/attacks.test.ts).
+Each break must turn at least one test red: the attack tests (*.attacks.test.ts,
+apps/server/test/attacks.test.ts, abuse.test.ts), the trust store's and the server's session and
+device tests. The crypto (CRYPTO.md) and the hardening (HARDENING.md) both have breaks here.
 Each mutation must match exactly once. Backups live inside the repo (.canary-backup/), every file is
 restored and compared byte for byte after its run, and every test run is capped in memory and time
 (systemd-run, Linux). See CRYPTO.md.
@@ -21,8 +23,10 @@ BACKUP = os.path.join(ROOT, '.canary-backup')
 OUT = sys.argv[1]
 CAP = ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=3G', '-p', 'MemorySwapMax=0',
        'timeout', '300']
-WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts'])
-SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts'])
+WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts',
+                    'src/features/devices/trust.test.ts'])
+SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
+                          'test/abuse.test.ts'])
 
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
@@ -30,6 +34,12 @@ FETCH = 'apps/web/src/features/media/fetch.ts'
 TRUST = 'apps/web/src/features/devices/trust.ts'
 AUTH = 'apps/server/src/auth.ts'
 DEVICES = 'apps/server/src/services/devices.ts'
+SESSIONS = 'apps/server/src/services/sessions.ts'
+RESOLVERS = 'apps/server/src/resolvers.ts'
+APP = 'apps/server/src/app.ts'
+CONFIG = 'apps/server/src/config.ts'
+LIMITS = 'apps/server/src/limits.ts'
+USERS = 'apps/server/src/services/users.ts'
 
 MUTATIONS = [
     ('Encryption becomes a no-op (plaintext on the wire)', WEB, [
@@ -74,7 +84,14 @@ MUTATIONS = [
     ('A changed key under a known device id replaces the old one', WEB, [
         (TRUST, 'entry.keyChanged = true;', 'entry.publicKey = key;')]),
     ('Live connections can claim any user’s device', SERVER, [
-        (DEVICES, 'where: { id: deviceId, userId, removedAt: null },', 'where: { id: deviceId },')]),
+        (DEVICES, 'where: { id: deviceId, userId, sessionId, removedAt: null, session: liveSession() },',
+         'where: { id: deviceId },')]),
+    ('Live connections can claim another session’s device of the same account', SERVER, [
+        (DEVICES, 'where: { id: deviceId, userId, sessionId, removedAt: null, session: liveSession() },',
+         'where: { id: deviceId, userId, removedAt: null, session: (void sessionId, liveSession()) },')]),
+    ('A strict-mode first look still trusts what it finds', WEB, [
+        (TRUST, 'const firstSight = trust.people[userId] === undefined && !trust.strict;',
+         'const firstSight = trust.people[userId] === undefined;')]),
     ('The received file’s hash is not checked', WEB, [
         (FETCH, "if (result.digest !== expected.digest) return fail('HASH', 'HASH');",
          "if (false as boolean) return fail('HASH', 'HASH');")]),
@@ -89,11 +106,61 @@ MUTATIONS = [
          'return (await verify(argon, password)) || true;')]),
     # The pepper: argon2id hashes sealed with AES-256-GCM under a key outside the database.
     ('Passwords: a bare argon2id hash (no pepper) is accepted', SERVER, [
-        (AUTH, 'if (!stored.startsWith(currentPepper)) return null;',
-         "if (!stored.startsWith(currentPepper)) return stored.startsWith('$argon2') ? stored : null;")]),
+        (AUTH, 'if (!stored.startsWith(prefix)) return null;',
+         "if (!stored.startsWith(prefix)) return stored.startsWith('$argon2') ? stored : null;")]),
+    ('Passwords: a pepper being rotated out still opens hashes at sign-in', SERVER, [
+        (AUTH, 'const argon = openPasswordHash(stored, userId);',
+         'const argon = openPasswordHash(stored, userId) ?? previousPeppers.map(({ key, prefix }) => '
+         'openPasswordHash(stored, userId, key, prefix)).find(Boolean) ?? null;')]),
     ('Passwords: the sealed hash is not bound to its account', SERVER, [
         (AUTH, "Buffer.from(`jessdek/v1/password\\0${userId}`, 'utf8');",
          "Buffer.from(`jessdek/v1/password\\0${void userId ?? ''}`, 'utf8');")]),
+    # Server-side sessions (HARDENING.md §1).
+    ('Sessions: an ended (signed-out, removed) session’s cookie still works', SERVER, [
+        (SESSIONS, '    session.revokedAt ||\n', '')]),
+    ('Sessions: a session unused for 30 days still works', SERVER, [
+        (SESSIONS, '    session.revokedAt ||\n    session.expiresAt.getTime() <= now\n', '    session.revokedAt\n')]),
+    ('Sessions: a token can name another account’s session', SERVER, [
+        (SESSIONS, '    session.userId !== claims.userId ||\n', '')]),
+    ('Sessions: tokens from before sessions (no session id) are read', SERVER, [
+        (AUTH, 'return userId && SESSION_ID.test(sessionId) ? { userId, sessionId } : null;',
+         'return userId ? { userId, sessionId } : null;')]),
+    ('Signing out only clears the cookie (the session stays live)', SERVER, [
+        (RESOLVERS, '      // Ends the session on the server too, so a copy of the cookie stops working.\n'
+                    '      if (ctx.sessionId) await sessions.endSession(ctx.sessionId);\n', '')]),
+    ('A new sign-in leaves the browser’s old session live', SERVER, [
+        (RESOLVERS, '  if (ctx.sessionId) await sessions.endSession(ctx.sessionId);\n  const { sessionId, token }',
+         '  const { sessionId, token }')]),
+    ('Removing a device leaves its browser signed in', SERVER, [
+        (DEVICES, '    await endSession(device.sessionId);\n    return true;\n', '')]),
+    ('Ending a session leaves its sockets open', SERVER, [
+        (SESSIONS, "      socket.close(SESSION_ENDED_CLOSE, 'Session ended');", '      void SESSION_ENDED_CLOSE;'),
+        (SESSIONS, '    setTimeout(() => socket.terminate(), 1000).unref();', '')]),
+    ('A socket still acts for its session after the session ends', SERVER, [
+        (APP, 'const live = s && socketIsLive(s.sessionId, socket) ? s : null;',
+         'const live = (void socketIsLive, s ?? null);')]),
+    # Abuse (HARDENING.md §2–3).
+    ('Any client may set its address with X-Forwarded-For', SERVER, [
+        (CONFIG, "z.string().default('loopback,linklocal,uniquelocal')", "z.string().default('true')")]),
+    ('Sign-in: no limit per address across accounts', SERVER, [
+        (USERS, '    !signInAddressLimiter.allow(ip) ||\n', '')]),
+    ('Sign-in: no limit per account across addresses', SERVER, [
+        (USERS, '    !signInLimiter.allow(key) ||\n    !signInAddressLimiter.allow(ip) ||\n    !signInAccountLimiter.allow(identifier)\n',
+         '    !signInLimiter.allow(key) ||\n    !signInAddressLimiter.allow(ip)\n')]),
+    ('Sign-up: no limit per address', SERVER, [
+        (USERS, '  if (!signUpLimiter.allow(ip))', '  if (false as boolean)')]),
+    ('GraphQL: no depth limit', SERVER, [
+        (LIMITS, '      if (depth > LIMITS.depth)', '      if (false as boolean)')]),
+    ('GraphQL: no alias limit', SERVER, [
+        (LIMITS, '      if (aliases > LIMITS.aliases)', '      if (false as boolean)')]),
+    ('GraphQL: no field limit', SERVER, [
+        (LIMITS, '      if (fields > LIMITS.fields)', '      if (false as boolean)')]),
+    ('GraphQL: no top-level field limit', SERVER, [
+        (LIMITS, '      if (rootFields > LIMITS.rootFields)', '      if (false as boolean)')]),
+    ('GraphQL: the WebSocket skips the limits', SERVER, [
+        (APP, '      validate: limitedValidate,\n', '')]),
+    ('WebSocket: no cap on sockets per account', SERVER, [
+        (APP, 'if (open >= MAX_SOCKETS_PER_USER) {', 'if (false as boolean) {')]),
 ]
 
 

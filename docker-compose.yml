@@ -33,6 +33,12 @@ services:
       # Encrypts stored password hashes. Leave empty and the container makes one in the
       # jessdek_secrets volume, apart from the database. Back that volume up with the database.
       PASSWORD_PEPPER: ${PASSWORD_PEPPER:-}
+      # Peppers being rotated out (README, "Rotating the pepper"). Remove after one start.
+      PASSWORD_PEPPER_PREVIOUS: ${PASSWORD_PEPPER_PREVIOUS:-}
+      # Which hops may report the client's address. Default: private and loopback addresses.
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      # New accounts per address per hour (default 20).
+      SIGNUPS_PER_HOUR: ${SIGNUPS_PER_HOUR:-}
       # Set to "true" when you serve the app over HTTPS.
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       # Photos and videos travel device to device and are never stored on the server.

@@ -1,7 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { prisma } from '../src/db.js';
-import { avatarLimiter, signInLimiter } from '../src/services/users.js';
+import {
+  avatarLimiter,
+  signInAccountLimiter,
+  signInAddressLimiter,
+  signInLimiter,
+  signUpLimiter,
+} from '../src/services/users.js';
 import { clearRelays } from '../src/relay.js';
 import { clearBlockCache } from '../src/services/blocks.js';
 import { cardLimiter } from '../src/services/cards.js';
@@ -13,6 +19,7 @@ import { reactLimiter } from '../src/services/reactions.js';
 import { themeLimiter } from '../src/services/themes.js';
 import { clearPeers } from '../src/services/peers.js';
 import { resetDeviceState } from '../src/services/devices.js';
+import { clearSessionSockets } from '../src/services/sessions.js';
 
 export async function resetDb() {
   await prisma.block.deleteMany();
@@ -27,6 +34,10 @@ export async function resetDb() {
   resetMediaState();
   clearRelays();
   signInLimiter.clear();
+  signInAddressLimiter.clear();
+  signInAccountLimiter.clear();
+  signUpLimiter.clear();
+  clearSessionSockets();
   avatarLimiter.clear();
   sendLimiter.clear();
   typingLimiter.clear();
@@ -92,6 +103,15 @@ export async function signUp(client: Client, username: string, extra: Record<str
   );
   if (res.errors) throw new Error(res.errors[0]!.message);
   return res.data!.signUp as { id: string; username: string; displayName: string };
+}
+
+/** Signs `client` in as an existing account (a second browser of the same person, say). */
+export async function signIn(client: Client, username: string) {
+  const res = await client.gql(`mutation($i: SignInInput!) { signIn(input: $i) { id username } }`, {
+    i: { identifier: username, password: 'test-password-1' },
+  });
+  if (res.errors) throw new Error(res.errors[0]!.message);
+  return res.data!.signIn as { id: string; username: string };
 }
 
 export async function newApp() {

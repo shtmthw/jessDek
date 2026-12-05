@@ -1,7 +1,6 @@
 import type { User } from '@prisma/client';
 import { filter, pipe } from 'graphql-yoga';
-import { requireUser, type Context } from './context.js';
-import { signSession } from './auth.js';
+import { requireSession, requireUser, type Context } from './context.js';
 import { config } from './config.js';
 import { fail } from './errors.js';
 import { pubsub, userTopic } from './pubsub.js';
@@ -15,12 +14,25 @@ import * as reactions from './services/reactions.js';
 import * as requests from './services/requests.js';
 import { blockedBetween, listBlocked } from './services/blocks.js';
 import * as safety from './services/safety.js';
+import * as sessions from './services/sessions.js';
 import * as themes from './services/themes.js';
 import { announceUser, isOnline } from './services/presence.js';
 import * as users from './services/users.js';
 import type { MessageWithSender, ServerEvent } from './types.js';
 
 const iso = (d: Date) => d.toISOString();
+
+/**
+ * Signs this browser in as `userId`: a new session and its cookie. A session the browser already
+ * had (someone else signed in here, say) ends first, device and all.
+ */
+async function startSession(ctx: Context, userId: string): Promise<void> {
+  if (ctx.sessionId) await sessions.endSession(ctx.sessionId);
+  const { sessionId, token } = await sessions.createSession(userId);
+  ctx.userId = userId;
+  ctx.sessionId = sessionId;
+  ctx.session.token = token;
+}
 
 export const resolvers = {
   Query: {
@@ -57,8 +69,8 @@ export const resolvers = {
 
   Mutation: {
     signUp: async (_: unknown, { input }: { input: unknown }, ctx: Context) => {
-      const user = await users.signUp(input);
-      ctx.session.token = await signSession(user.id);
+      const user = await users.signUp(input, ctx.ip);
+      await startSession(ctx, user.id);
       return user;
     },
     signIn: async (
@@ -67,10 +79,12 @@ export const resolvers = {
       ctx: Context,
     ) => {
       const user = await users.signIn(input, ctx.ip);
-      ctx.session.token = await signSession(user.id);
+      await startSession(ctx, user.id);
       return user;
     },
-    signOut: (_: unknown, __: unknown, ctx: Context) => {
+    signOut: async (_: unknown, __: unknown, ctx: Context) => {
+      // Ends the session on the server too, so a copy of the cookie stops working.
+      if (ctx.sessionId) await sessions.endSession(ctx.sessionId);
       ctx.session.token = null;
       return true;
     },
@@ -164,8 +178,10 @@ export const resolvers = {
       media.sendSignal(ctx, input),
     openRelay: (_: unknown, args: { requestId: string; holderPeerId: string }, ctx: Context) =>
       media.openRelay(ctx, args.requestId, args.holderPeerId),
-    registerDevice: (_: unknown, { publicKey }: { publicKey: string }, ctx: Context) =>
-      devices.registerDevice(requireUser(ctx), publicKey),
+    registerDevice: (_: unknown, { publicKey }: { publicKey: string }, ctx: Context) => {
+      const { userId, sessionId } = requireSession(ctx);
+      return devices.registerDevice(userId, sessionId, publicKey);
+    },
     removeDevice: (_: unknown, { id }: { id: string }, ctx: Context) =>
       devices.removeDevice(requireUser(ctx), id),
     markRead: (_: unknown, { conversationId }: { conversationId: string }, ctx: Context) =>

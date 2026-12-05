@@ -20,6 +20,8 @@ export default defineConfig({
       DATABASE_URL: TEST_DB,
       JWT_SECRET: 'test-secret-test-secret-test-secret',
       PASSWORD_PEPPER: '7e57'.repeat(16),
+      // A pepper being rotated out (attacks.test.ts checks hashes move off it).
+      PASSWORD_PEPPER_PREVIOUS: 'aced'.repeat(16),
     },
   },
 });

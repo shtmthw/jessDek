@@ -11,6 +11,9 @@ vi.mock('@/features/media/downloads', () => ({ retryUnavailable: vi.fn() }));
 const toasts = vi.hoisted(() => Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }));
 vi.mock('sonner', () => ({ toast: toasts }));
 
+// Midday, so "90 minutes ago" is still today (in the small hours it would read "yesterday").
+vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 5, 12, 0, 0) });
+
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 const device = (id: string, createdMin: number, seenMin: number) => ({
   __typename: 'Device' as const,
@@ -136,8 +139,7 @@ describe('YourDevices', () => {
       await userEvent.click(
         within(row('d2')).getByRole('button', { name: 'Remove this other device' }),
       );
-      expect(row('d2')).toHaveTextContent('approve it again');
-      expect(row('d2')).toHaveTextContent('Sign out there to end it for good');
+      expect(row('d2')).toHaveTextContent('Its browser is signed out');
       await userEvent.click(within(row('d2')).getByRole('button', { name: 'Keep' }));
       await waitFor(() =>
         expect(within(row('d2')).queryByRole('button', { name: 'Remove device' })).toBeNull(),

@@ -7,6 +7,7 @@ import {
   approve,
   devicesFor,
   fingerprintFor,
+  isStrict,
   keyFor,
   mergeDevices,
   onDeviceAdded,
@@ -16,8 +17,10 @@ import {
   refresh,
   reject,
   setDeviceFetcher,
+  setStrict,
   startTrust,
   stopTrust,
+  verify,
 } from './trust';
 
 const key = (fill: number) => new Uint8Array(2592).fill(fill);
@@ -90,6 +93,22 @@ describe('mergeDevices: the trust rules', () => {
     mergeDevices(t, 'alice', [device('alice', 'a1', 1)]);
     mergeDevices(t, 'alice', [device('alice', 'a1', 1), device('alice', 'a2', 2)], 0, 'a2');
     expect(t.people.alice!.a2!.state).toBe('trusted');
+  });
+
+  it('strict mode: first look trusts nothing, not even what someone has then', () => {
+    const t: StoredTrust = { ...empty(), strict: true };
+    mergeDevices(t, 'bob', [device('bob', 'b1', 1), device('bob', 'b2', 2)]);
+    expect(Object.values(t.people.bob!).map((d) => d.state)).toEqual(['pending', 'pending']);
+    // This device is still trusted among your own.
+    mergeDevices(t, 'alice', [device('alice', 'a1', 1), device('alice', 'a2', 2)], 0, 'a2');
+    expect(t.people.alice!.a1!.state).toBe('pending');
+    expect(t.people.alice!.a2!.state).toBe('trusted');
+  });
+
+  it('nothing is verified until someone compares codes', () => {
+    const t = empty();
+    mergeDevices(t, 'bob', [device('bob', 'b1', 1)]);
+    expect(t.people.bob!.b1!.verified).toBeFalsy();
   });
 
   it('addDevice: pending for someone known, nothing for someone never seen', () => {
@@ -198,5 +217,65 @@ describe('the trust store', () => {
     listed = [device('bob', 'b1', 1), device('bob', 'b2', 2)];
     expect(await keyFor('bob', 'b2')).toEqual(key(2)); // carol's first sight of bob
     expect((await readTrust('alice'))!.people.bob!.b2).toBeUndefined();
+  });
+
+  it('verify: trusted and marked verified; approve alone doesn’t verify; reject clears it', async () => {
+    listed = [device('bob', 'b1', 1)];
+    await keyFor('bob', 'b1');
+    listed.push(device('bob', 'b2', 2, '2026-12-05T11:00:00Z'));
+    await refresh('bob', { force: true });
+    expect(await approve('bob', 'b2')).toBe(true);
+    expect(devicesFor('bob').map((d) => [d.deviceId, d.verified ?? false])).toEqual([
+      ['b1', false], // trusted at first look: not checked
+      ['b2', false], // approved without comparing
+    ]);
+    expect(await verify('bob', 'b1')).toBe(true);
+    expect(await verify('bob', 'b2')).toBe(true);
+    expect(devicesFor('bob').every((d) => d.verified && d.state === 'trusted')).toBe(true);
+    // Approving again (from another screen) doesn't take the mark away…
+    await approve('bob', 'b2');
+    expect(devicesFor('bob').find((d) => d.deviceId === 'b2')!.verified).toBe(true);
+    // …rejecting does, and so approving after all starts unverified.
+    await reject('bob', 'b2');
+    await approve('bob', 'b2');
+    expect(devicesFor('bob').find((d) => d.deviceId === 'b2')!.verified).toBe(false);
+    // Kept across restarts.
+    stopTrust();
+    startTrust('alice');
+    expect((await readTrust('alice'))!.people.bob!.b1!.verified).toBe(true);
+  });
+
+  it('fails: verifying a device whose key changed', async () => {
+    listed = [device('bob', 'b1', 1)];
+    await keyFor('bob', 'b1');
+    listed = [device('bob', 'b1', 5)];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await refresh('bob', { force: true });
+    warn.mockRestore();
+    expect(await verify('bob', 'b1')).toBe(false);
+    expect(await keyFor('bob', 'b1')).toBeNull();
+  });
+
+  it('strict mode: someone first seen afterwards gets nothing until approved; it’s kept per user', async () => {
+    listed = [device('bob', 'b1', 1)];
+    await keyFor('bob', 'b1'); // seen before strict mode: stays trusted
+    expect(isStrict()).toBe(false);
+    await setStrict(true);
+    expect(isStrict()).toBe(true);
+    listed.push(device('carol', 'c1', 3));
+    expect(await keyFor('carol', 'c1')).toBeNull();
+    expect(pendingFor('carol').map((d) => d.deviceId)).toEqual(['c1']);
+    expect(await keyFor('bob', 'b1')).toEqual(key(1));
+    expect(await approve('carol', 'c1')).toBe(true);
+    expect(await keyFor('carol', 'c1')).toEqual(key(3));
+
+    stopTrust();
+    startTrust('alice');
+    await keyFor('bob', 'b1'); // loads the stored copy
+    expect(isStrict()).toBe(true);
+    stopTrust();
+    startTrust('dave'); // another account on this browser: its own setting
+    await keyFor('bob', 'b1');
+    expect(isStrict()).toBe(false);
   });
 });

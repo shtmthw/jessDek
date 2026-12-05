@@ -64,8 +64,30 @@ model User {
   invites      GroupInvite[]        @relation("Invitee")
   invitesSent  GroupInvite[]        @relation("Inviter")
   devices      Device[]
+  sessions     Session[]
 
   @@index([interestKeys], type: Gin)
+}
+
+/// A signed-in browser (HARDENING.md §1). The session cookie names one, so it can be ended from
+/// the server: signing out, removing its device, or 30 days without use. The id is random (UUID
+/// v4), so knowing JWT_SECRET alone isn't enough to forge a cookie: it must also name a live session.
+model Session {
+  id         String    @id @default(uuid())
+  userId     String
+  createdAt  DateTime  @default(now())
+  /// Last use (written at most once an hour).
+  lastSeenAt DateTime  @default(now())
+  /// 30 days after the last use; pushed back with it.
+  expiresAt  DateTime
+  /// Set when it ends early: signed out, its device removed, or replaced by a new sign-in.
+  revokedAt  DateTime?
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  devices Device[]
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 /// A signed-in browser's ML-DSA-87 public key (CNSA_PLAN.md phase C). The private key never
@@ -79,10 +101,14 @@ model Device {
   lastSeenAt DateTime  @default(now())
   /// Set on sign-out or removal. The key is refused everywhere from then on.
   removedAt  DateTime?
+  /// The session that registered it. A device lives exactly as long as its session.
+  sessionId  String?
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session Session? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
 
   @@index([userId])
+  @@index([sessionId])
 }
 
 /// `blocker` blocked `blocked`: no DMs or group invites from them, and no presence or typing

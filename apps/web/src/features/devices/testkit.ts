@@ -15,6 +15,7 @@ const trustListeners = new Set<() => void>();
 const deviceListeners = new Set<() => void>();
 let devices: DeviceEntry[] = [];
 let own: { userId: string; deviceId: string } | null = { userId: 'me', deviceId: 'mine' };
+let strict = false;
 
 // In act(), so a change made from outside a test's own calls doesn't warn about unwrapped updates.
 const emitTrust = () => act(() => trustListeners.forEach((l) => l()));
@@ -36,8 +37,11 @@ export const fake = {
   reset() {
     devices = [];
     own = { userId: 'me', deviceId: 'mine' };
+    strict = false;
     approve.mockClear();
+    verify.mockClear();
     reject.mockClear();
+    setStrict.mockClear();
     refreshDevices.mockClear();
   },
   set(next: DeviceEntry[]) {
@@ -78,15 +82,31 @@ export const devicesFor = (userId: string): DeviceEntry[] =>
 export const pendingFor = (userId: string): DeviceEntry[] =>
   devicesFor(userId).filter((d) => d.state === 'pending' && !d.keyChanged);
 
-function decide(userId: string, deviceId: string, state: DeviceEntry['state']): boolean {
+function decide(
+  userId: string,
+  deviceId: string,
+  state: DeviceEntry['state'],
+  verified?: boolean,
+): boolean {
   const d = devices.find((x) => x.userId === userId && x.deviceId === deviceId);
   if (!d || (state === 'trusted' && d.keyChanged)) return false;
-  fake.patch(userId, deviceId, { state });
+  fake.patch(userId, deviceId, {
+    state,
+    verified: state !== 'trusted' ? false : verified ? true : d.verified,
+  });
   return true;
 }
 export const approve = vi.fn(async (userId: string, deviceId: string) =>
   decide(userId, deviceId, 'trusted'),
 );
+export const verify = vi.fn(async (userId: string, deviceId: string) =>
+  decide(userId, deviceId, 'trusted', true),
+);
+export const isStrict = () => strict;
+export const setStrict = vi.fn(async (on: boolean) => {
+  strict = on;
+  emitTrust();
+});
 export const reject = vi.fn(async (userId: string, deviceId: string) =>
   decide(userId, deviceId, 'rejected'),
 );

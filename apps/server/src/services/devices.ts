@@ -6,6 +6,7 @@ import { publishToUsers } from '../pubsub.js';
 import { RateLimiter } from '../rateLimit.js';
 import { closeRelaysOf } from '../relay.js';
 import { peersOfUsers } from './peers.js';
+import { endSession } from './sessions.js';
 
 /**
  * Device keys (CNSA_PLAN.md phase C1). Every signed-in browser has an ML-DSA-87 key pair; the
@@ -20,7 +21,7 @@ import { peersOfUsers } from './peers.js';
 export const DEVICE_KEY_BYTES = 2592;
 /** Active devices per account. Sign-out removes a device, so honest lists stay short. */
 export const MAX_DEVICES = 20;
-/** Closes a removed device's live sockets; the browser reconnects and registers a new key. */
+/** Closes the live sockets of a device removed without a session (from before sessions). */
 export const DEVICE_REMOVED_CLOSE = 4410;
 
 // 10 registrations per user per hour: each one asks every contact to approve a device.
@@ -89,19 +90,38 @@ async function canSee(viewerId: string, userId: string): Promise<boolean> {
   return shared !== null;
 }
 
-const active = (userId: string) =>
-  prisma.device.findMany({ where: { userId, removedAt: null }, orderBy: { createdAt: 'asc' } });
+/** A device counts only while it isn't removed and its session is live (HARDENING.md §1). */
+const liveSession = () => ({ is: { revokedAt: null, expiresAt: { gt: new Date() } } });
 
-export async function registerDevice(userId: string, publicKey: unknown): Promise<Device> {
+const active = (userId: string) =>
+  prisma.device.findMany({
+    where: { userId, removedAt: null, session: liveSession() },
+    orderBy: { createdAt: 'asc' },
+  });
+
+/**
+ * Registers this browser's key, bound to the session it signed in with: the device lives exactly
+ * as long as that session. A session has one device at a time, so a browser that lost its key (its
+ * storage was cleared) and makes a new one retires the old one.
+ */
+export async function registerDevice(
+  userId: string,
+  sessionId: string,
+  publicKey: unknown,
+): Promise<Device> {
   const key = decodeKey(publicKey);
   if (!registerLimiter.allow(userId))
     throw fail('RATE_LIMITED', 'Too many new devices. Try again later');
   registerLimiter.hit(userId);
-  if ((await prisma.device.count({ where: { userId, removedAt: null } })) >= MAX_DEVICES)
+  await retireSessionDevices(sessionId);
+  if (
+    (await prisma.device.count({ where: { userId, removedAt: null, session: liveSession() } })) >=
+    MAX_DEVICES
+  )
     throw fail('FORBIDDEN', 'You have too many devices. Remove one in Settings first');
   let device: Device;
   try {
-    device = await prisma.device.create({ data: { userId, publicKey: key } });
+    device = await prisma.device.create({ data: { userId, sessionId, publicKey: key } });
   } catch (err) {
     // A key is only ever registered once, by anyone, even after it's removed.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')
@@ -112,16 +132,29 @@ export async function registerDevice(userId: string, publicKey: unknown): Promis
   return device;
 }
 
-/** Your own devices only. Returns false when there was nothing (active) to remove. */
+/**
+ * Your own devices only. Removing one ends the session that registered it, so that browser is
+ * signed out (its cookie stops working, its sockets close) rather than registering a new key.
+ * Returns false when there was nothing (active) to remove.
+ */
 export async function removeDevice(userId: string, deviceId: string): Promise<boolean> {
-  const { count } = await prisma.device.updateMany({
+  const device = await prisma.device.findFirst({
     where: { id: String(deviceId), userId, removedAt: null },
+    select: { id: true, sessionId: true },
+  });
+  if (!device) return false;
+  if (device.sessionId) {
+    await endSession(device.sessionId);
+    return true;
+  }
+  // From before sessions (the migration removed those, so this is a safety net).
+  const { count } = await prisma.device.updateMany({
+    where: { id: device.id, removedAt: null },
     data: { removedAt: new Date() },
   });
   if (count === 0) return false;
-  // Its live connections stop speaking for it straight away.
   for (const peer of peersOfUsers([userId])) {
-    if (peer.deviceId !== deviceId) continue;
+    if (peer.deviceId !== device.id) continue;
     closeRelaysOf(peer.peerId);
     try {
       peer.socket.close(DEVICE_REMOVED_CLOSE, 'Device removed');
@@ -129,12 +162,30 @@ export async function removeDevice(userId: string, deviceId: string): Promise<bo
       /* already closed */
     }
   }
-  publishToUsers(await deviceAudience(userId), {
-    __typename: 'DeviceRemoved',
-    userId,
-    deviceId: String(deviceId),
-  });
+  await announceRemoved(userId, device.id);
   return true;
+}
+
+/**
+ * The session ended (or got a new key): its devices are removed and their contacts told. Called by
+ * `endSession`; safe to call twice (each device is announced once).
+ */
+export async function retireSessionDevices(sessionId: string): Promise<void> {
+  const devices = await prisma.device.findMany({
+    where: { sessionId, removedAt: null },
+    select: { id: true, userId: true },
+  });
+  for (const d of devices) {
+    const { count } = await prisma.device.updateMany({
+      where: { id: d.id, removedAt: null },
+      data: { removedAt: new Date() },
+    });
+    if (count === 1) await announceRemoved(d.userId, d.id);
+  }
+}
+
+async function announceRemoved(userId: string, deviceId: string): Promise<void> {
+  publishToUsers(await deviceAudience(userId), { __typename: 'DeviceRemoved', userId, deviceId });
 }
 
 export const myDevices = (userId: string) => active(userId);
@@ -145,15 +196,17 @@ export async function devicesOf(viewerId: string, userId: string): Promise<Devic
 }
 
 /**
- * For a new live connection: the device, if it's this user's and not removed. Marks it seen.
+ * For a new live connection: the device, if it's this user's, not removed, and registered by this
+ * very session (another session of the same account can't speak for it). Marks it seen.
  */
 export async function deviceForConnection(
   deviceId: unknown,
   userId: string,
+  sessionId: string,
 ): Promise<string | null> {
   if (typeof deviceId !== 'string' || deviceId.length === 0 || deviceId.length > 64) return null;
   const { count } = await prisma.device.updateMany({
-    where: { id: deviceId, userId, removedAt: null },
+    where: { id: deviceId, userId, sessionId, removedAt: null, session: liveSession() },
     data: { lastSeenAt: new Date() },
   });
   return count === 1 ? deviceId : null;

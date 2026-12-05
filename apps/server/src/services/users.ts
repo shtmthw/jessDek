@@ -1,6 +1,7 @@
 import { Prisma, type User } from '@prisma/client';
 import { z } from 'zod';
 import { argon2Hash, burnPasswordCheck, sealPasswordHash, verifyPassword } from '../auth.js';
+import { config } from '../config.js';
 import { prisma } from '../db.js';
 import { fail, parseInput } from '../errors.js';
 import { RateLimiter } from '../rateLimit.js';
@@ -90,11 +91,22 @@ const colorFor = (username: string) => {
   return AVATAR_COLORS[h % AVATAR_COLORS.length]!;
 };
 
-// 10 failed sign-ins per identifier+IP per 15 minutes.
+// Failed sign-ins (HARDENING.md §2). Three windows, so no one way of spreading guesses gets far:
+// 10 per account from one address per 15 minutes; 30 from one address across any accounts
+// (trying one password on many accounts); 100 per account an hour from anywhere (many addresses
+// against one account). The last can lock an account out for up to an hour, which is the price of
+// slowing down guessing from many machines.
 export const signInLimiter = new RateLimiter(10, 15 * 60 * 1000);
+export const signInAddressLimiter = new RateLimiter(30, 15 * 60 * 1000);
+export const signInAccountLimiter = new RateLimiter(100, 60 * 60 * 1000);
+// New accounts per address per hour (SIGNUPS_PER_HOUR): each runs argon2id, slow on purpose.
+export const signUpLimiter = new RateLimiter(config.signupsPerHour, 60 * 60 * 1000);
 
-export async function signUp(input: unknown): Promise<User> {
+export async function signUp(input: unknown, ip: string): Promise<User> {
   const data = parseInput(signUpSchema, input);
+  if (!signUpLimiter.allow(ip))
+    throw fail('RATE_LIMITED', 'Too many new accounts from here. Try again later.');
+  signUpLimiter.hit(ip);
   const argon = await argon2Hash(data.password);
   try {
     // The sealed hash is bound to the account id, which exists only once the row does. In one
@@ -138,7 +150,11 @@ export async function signIn(
     throw fail('BAD_USER_INPUT', 'Enter your username or email and password');
 
   const key = `${ip}|${identifier}`;
-  if (!signInLimiter.allow(key)) {
+  if (
+    !signInLimiter.allow(key) ||
+    !signInAddressLimiter.allow(ip) ||
+    !signInAccountLimiter.allow(identifier)
+  ) {
     throw fail('RATE_LIMITED', 'Too many attempts. Try again in a few minutes.');
   }
 
@@ -150,8 +166,12 @@ export async function signIn(
     : (await burnPasswordCheck(password), false);
   if (!user || !ok) {
     signInLimiter.hit(key);
+    signInAddressLimiter.hit(ip);
+    signInAccountLimiter.hit(identifier);
     throw fail('UNAUTHENTICATED', 'Incorrect username/email or password');
   }
+  // Only this address's count for this account starts over: a success doesn't wipe the record of
+  // guesses made elsewhere.
   signInLimiter.reset(key);
   return user;
 }

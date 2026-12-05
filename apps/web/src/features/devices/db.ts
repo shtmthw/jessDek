@@ -29,12 +29,23 @@ export interface KnownDevice {
    * can't happen honestly: the device is refused for good, whatever its state.
    */
   keyChanged: boolean;
+  /**
+   * Someone here compared its code with its owner and they matched (HARDENING.md §4). A device
+   * trusted only because it was there at first look isn't verified. Missing in records from
+   * before this existed, which reads as not verified.
+   */
+  verified?: boolean;
 }
 
 /** One signed-in user's view of everyone's devices: userId → deviceId → what's known. */
 export interface StoredTrust {
   owner: string;
   people: Record<string, Record<string, KnownDevice>>;
+  /**
+   * Approve every device myself: first look at a person trusts nothing, so even the devices they
+   * have then wait for approval (HARDENING.md §4). Off unless turned on, per signed-in user.
+   */
+  strict?: boolean;
 }
 
 interface DeviceDB extends DBSchema {

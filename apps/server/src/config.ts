@@ -26,6 +26,19 @@ const schema = z.object({
   // image makes one in its own volume). Keep it safe and keep it: without it nobody can sign in.
   PASSWORD_PEPPER: z.preprocess(blankToUndefined, z.string().optional()),
   PASSWORD_PEPPER_FILE: z.preprocess(blankToUndefined, z.string().optional()),
+  // Peppers being rotated out, comma-separated: at startup every hash sealed under one of them is
+  // re-sealed under PASSWORD_PEPPER. Remove them once the server has started once.
+  PASSWORD_PEPPER_PREVIOUS: z.preprocess(blankToUndefined, z.string().optional()),
+  // Which hops may tell us the client's address in X-Forwarded-For (Fastify's trustProxy). By
+  // default only private and loopback addresses, i.e. a reverse proxy on the same machine or
+  // network. Trusting everyone ("true") lets any client pick its own address and so dodge every
+  // per-address limit (sign-in attempts above all). "false", a hop count, or addresses and CIDRs.
+  TRUST_PROXY: z.preprocess(blankToUndefined, z.string().default('loopback,linklocal,uniquelocal')),
+  // New accounts per address per hour. Each sign-up runs argon2id, which is slow on purpose.
+  SIGNUPS_PER_HOUR: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(1).max(100_000).default(20),
+  ),
   WEB_DIST: z.preprocess(
     blankToUndefined,
     z.string().default(fileURLToPath(new URL('../../web/dist', import.meta.url))),
@@ -95,6 +108,32 @@ if (!pepperHex || !/^[0-9a-fA-F]{64}$/.test(pepperHex)) {
   process.exit(1);
 }
 
+const HEX_KEY = /^[0-9a-fA-F]{64}$/;
+const previousPeppers = (env.PASSWORD_PEPPER_PREVIOUS ?? '').split(/[\s,]+/).filter(Boolean);
+if (previousPeppers.some((p) => !HEX_KEY.test(p))) {
+  console.error(
+    'Invalid configuration:\n  - PASSWORD_PEPPER_PREVIOUS: each pepper must be 64 hex characters, separated by commas',
+  );
+  process.exit(1);
+}
+
+/** Fastify's trustProxy from TRUST_PROXY: true/false, a hop count, or a list of addresses. */
+function parseTrustProxy(
+  raw: string,
+): boolean | string[] | ((address: string, hop: number) => boolean) {
+  const value = raw.trim().toLowerCase();
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (/^\d+$/.test(value)) {
+    const hops = Number(value);
+    return (_address, hop) => hop < hops;
+  }
+  return value
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 let jwtSecret = env.JWT_SECRET;
 if (!jwtSecret) {
   if (env.NODE_ENV === 'production') {
@@ -114,6 +153,9 @@ export const config = {
   databaseUrl: env.DATABASE_URL,
   jwtSecret,
   passwordPepper: Buffer.from(pepperHex, 'hex'),
+  previousPeppers: previousPeppers.map((p) => Buffer.from(p, 'hex')),
+  trustProxy: parseTrustProxy(env.TRUST_PROXY),
+  signupsPerHour: env.SIGNUPS_PER_HOUR,
   webDist: env.WEB_DIST,
   cookieSecure: env.COOKIE_SECURE === 'true',
   media: {

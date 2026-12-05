@@ -62,3 +62,61 @@ describe('PASSWORD_PEPPER', () => {
     expect(unreadable.stderr).toContain("PASSWORD_PEPPER_FILE: can't read");
   });
 });
+
+describe('PASSWORD_PEPPER_PREVIOUS', () => {
+  it('takes peppers being rotated out, each 32 bytes of hex', () => {
+    expect(loadConfig({ PASSWORD_PEPPER_PREVIOUS: 'cd'.repeat(32) }).status).toBe(0);
+    expect(
+      loadConfig({ PASSWORD_PEPPER_PREVIOUS: `${'cd'.repeat(32)}, ${'ef'.repeat(32)}` }).status,
+    ).toBe(0);
+    for (const bad of ['cd'.repeat(31), `${'cd'.repeat(32)},nope`, 'a-password']) {
+      const res = loadConfig({ PASSWORD_PEPPER_PREVIOUS: bad });
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('PASSWORD_PEPPER_PREVIOUS');
+    }
+  });
+});
+
+describe('TRUST_PROXY and SIGNUPS_PER_HOUR', () => {
+  const show = (env: Record<string, string>) =>
+    spawnSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '-e',
+        "const { config } = await import('./src/config.ts'); const t = config.trustProxy; console.log(JSON.stringify(typeof t === 'function' ? ['fn', t('1.2.3.4', 0), t('1.2.3.4', 2)] : t), config.signupsPerHour)",
+      ],
+      {
+        cwd: serverDir,
+        env: {
+          PATH: process.env.PATH,
+          NODE_ENV: 'test',
+          DATABASE_URL: 'postgresql://x/y',
+          PASSWORD_PEPPER: PEPPER,
+          ...env,
+        },
+        encoding: 'utf8',
+        timeout: 15_000,
+      },
+    ).stdout.trim();
+
+  it('trusts only private and loopback hops by default', () => {
+    expect(show({})).toBe('["loopback","linklocal","uniquelocal"] 20');
+  });
+
+  it('reads true, false, a hop count and address lists', () => {
+    expect(show({ TRUST_PROXY: 'false' })).toBe('false 20');
+    expect(show({ TRUST_PROXY: 'true' })).toBe('true 20');
+    expect(show({ TRUST_PROXY: '2' })).toBe('["fn",true,false] 20');
+    expect(show({ TRUST_PROXY: '10.0.0.0/8, 192.168.1.4' })).toBe(
+      '["10.0.0.0/8","192.168.1.4"] 20',
+    );
+    expect(show({ SIGNUPS_PER_HOUR: '5' })).toBe('["loopback","linklocal","uniquelocal"] 5');
+  });
+
+  it('refuses a sign-up limit that isn’t a positive number', () => {
+    for (const bad of ['0', '-1', 'lots'])
+      expect(loadConfig({ SIGNUPS_PER_HOUR: bad }).status).toBe(1);
+  });
+});

@@ -5,7 +5,8 @@ import { createClient, type Client as WsClient } from 'graphql-ws';
 import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/db.js';
-import { DEVICE_REMOVED_CLOSE, MAX_DEVICES } from '../src/services/devices.js';
+import { MAX_DEVICES } from '../src/services/devices.js';
+import { SESSION_ENDED_CLOSE } from '../src/services/sessions.js';
 import {
   Client,
   REGISTER_DEVICE,
@@ -14,6 +15,7 @@ import {
   newApp,
   resetDb,
   settle,
+  signIn,
   signUp,
   types,
   until,
@@ -150,15 +152,49 @@ describe('registering a device', () => {
     const first = await register(a, key);
     expect(codeOf(await register(b, key))).toBe('CONFLICT');
     await a.gql(REMOVE, { id: first.data!.registerDevice.id });
-    expect(codeOf(await register(a, key))).toBe('CONFLICT');
+    // Removing it signed that browser out; signed in again, the old key is still taken.
+    const again = new Client(app);
+    await signIn(again, 'alice');
+    expect(codeOf(await register(again, key))).toBe('CONFLICT');
   });
 
   it('needs a session, and caps how many devices an account has', async () => {
     expect(codeOf(await register(new Client(app)))).toBe('UNAUTHENTICATED');
     const { a, alice } = await people();
-    for (let i = 0; i < MAX_DEVICES; i++)
-      await prisma.device.create({ data: { userId: alice.id, publicKey: Buffer.alloc(2592, i) } });
+    const expiresAt = new Date(Date.now() + 60_000);
+    for (let i = 0; i < MAX_DEVICES; i++) {
+      const session = await prisma.session.create({ data: { userId: alice.id, expiresAt } });
+      await prisma.device.create({
+        data: { userId: alice.id, sessionId: session.id, publicKey: Buffer.alloc(2592, i) },
+      });
+    }
     expect(codeOf(await register(a))).toBe('FORBIDDEN');
+  });
+
+  it('counts only devices whose session is live', async () => {
+    const { a, alice } = await people();
+    for (let i = 0; i < MAX_DEVICES; i++) {
+      const ended = await prisma.session.create({
+        data: { userId: alice.id, expiresAt: new Date(Date.now() - 1000) },
+      });
+      await prisma.device.create({
+        data: { userId: alice.id, sessionId: ended.id, publicKey: Buffer.alloc(2592, i) },
+      });
+    }
+    expect(codeOf(await register(a))).toBeUndefined();
+    expect((await a.gql(MY_DEVICES)).data!.myDevices).toHaveLength(1);
+  });
+
+  it('a session has one device: a new key retires the one it had', async () => {
+    const { a, b } = await people();
+    await connect(a, b);
+    const first = (await register(a)).data!.registerDevice;
+    const second = (await register(a)).data!.registerDevice;
+    expect((await a.gql(MY_DEVICES)).data!.myDevices).toEqual([second]);
+    expect((await b.gql(DEVICES, { u: first.userId })).data!.devices).toEqual([second]);
+    expect(await prisma.device.findUnique({ where: { id: first.id } })).toMatchObject({
+      removedAt: expect.any(Date),
+    });
   });
 
   it('limits how fast new devices can be registered', async () => {
@@ -178,14 +214,28 @@ describe('removing a device', () => {
     expect((await b.gql(REMOVE, { id: dev.id })).data!.removeDevice).toBe(false);
     expect((await b.gql(DEVICES, { u: dev.userId })).data!.devices).toHaveLength(1);
 
-    expect((await a.gql(REMOVE, { id: dev.id })).data!.removeDevice).toBe(true);
-    expect((await a.gql(REMOVE, { id: dev.id })).data!.removeDevice).toBe(false);
-    expect((await a.gql(MY_DEVICES)).data!.myDevices).toEqual([]);
+    // From another browser of the same person.
+    const laptop = new Client(app);
+    await signIn(laptop, 'alice');
+    expect((await laptop.gql(REMOVE, { id: dev.id })).data!.removeDevice).toBe(true);
+    expect((await laptop.gql(REMOVE, { id: dev.id })).data!.removeDevice).toBe(false);
+    expect((await laptop.gql(MY_DEVICES)).data!.myDevices).toEqual([]);
     expect((await b.gql(DEVICES, { u: dev.userId })).data!.devices).toEqual([]);
     // The row stays, so the id and key are never reused.
     expect(await prisma.device.findUnique({ where: { id: dev.id } })).toMatchObject({
       removedAt: expect.any(Date),
     });
+  });
+
+  it('signs that browser out for good: it can’t register a new key', async () => {
+    const { a } = await people();
+    const dev = (await register(a)).data!.registerDevice;
+    const laptop = new Client(app);
+    await signIn(laptop, 'alice');
+    await laptop.gql(REMOVE, { id: dev.id });
+    expect((await a.gql(`{ me { id } }`)).data!.me).toBeNull();
+    expect(codeOf(await register(a))).toBe('UNAUTHENTICATED');
+    expect((await laptop.gql(MY_DEVICES)).data!.myDevices).toEqual([]);
   });
 });
 
@@ -258,31 +308,52 @@ describe('a live connection and its device', () => {
     ).toBe(0);
   });
 
-  it('fails: claiming someone else’s device, or a removed one', async () => {
+  it('fails: claiming someone else’s device, another session’s, or a retired one', async () => {
     const { a, b, att } = await chatWithPhoto();
     const aDev = (await register(a)).data!.registerDevice.id;
-    const stolen = tab(b.cookie, { peerId: randomUUID(), deviceId: aDev });
-    const removed = (await register(b)).data!.registerDevice.id;
-    await b.gql(REMOVE, { id: removed });
-    const stale = tab(b.cookie, { peerId: randomUUID(), deviceId: removed });
-    await settle();
-    for (const t of [stolen, stale]) {
+    const refused = async (t: ReturnType<typeof tab>) => {
+      await settle();
       expect(t.state.ack).toEqual({ device: 'unknown' });
       expect(codeOf(await t.request(REQUEST_MEDIA, { a: att.id }))).toBe('BAD_USER_INPUT');
-    }
+    };
+    await refused(tab(b.cookie, { peerId: randomUUID(), deviceId: aDev }));
+    // Bob's phone registered a device; his laptop (same account, another session, both live)
+    // names it. Checked before anything retires the phone's device.
+    const phoneDev = (await register(b)).data!.registerDevice.id;
+    const laptop = new Client(app);
+    await signIn(laptop, 'bob');
+    await refused(tab(laptop.cookie, { peerId: randomUUID(), deviceId: phoneDev }));
+    // Control: the phone itself may name it.
+    const own = tab(b.cookie, { peerId: randomUUID(), deviceId: phoneDev });
+    await settle();
+    expect(own.state.ack).toEqual({ device: 'ok' });
+    // The phone lost its key and made a new one: the old one is retired.
+    await register(b);
+    await refused(tab(b.cookie, { peerId: randomUUID(), deviceId: phoneDev }));
   });
 
-  it('removing a device closes its live connections', async () => {
+  it('removing a device closes every connection of its session, and only those', async () => {
     const { a } = await people();
     const dev = (await register(a)).data!.registerDevice.id;
     const live = tab(a.cookie, { peerId: randomUUID(), deviceId: dev });
-    const other = tab(a.cookie, { peerId: randomUUID() });
+    const sameBrowser = tab(a.cookie, { peerId: randomUUID() });
+    const laptop = new Client(app);
+    await signIn(laptop, 'alice');
+    const elsewhere = tab(laptop.cookie, { peerId: randomUUID() });
     await settle();
     expect(live.state.ack).toEqual({ device: 'ok' });
-    await a.gql(REMOVE, { id: dev });
-    await until(() => live.state.closeCode !== undefined);
-    expect(live.state.closeCode).toBe(DEVICE_REMOVED_CLOSE);
-    expect(other.state.closeCode).toBeUndefined();
+    await laptop.gql(REMOVE, { id: dev });
+    await until(
+      () => live.state.closeCode !== undefined && sameBrowser.state.closeCode !== undefined,
+    );
+    expect(live.state.closeCode).toBe(SESSION_ENDED_CLOSE);
+    expect(sameBrowser.state.closeCode).toBe(SESSION_ENDED_CLOSE);
+    await settle();
+    expect(elsewhere.state.closeCode).toBeUndefined();
+    // And it can't come back.
+    const retry = tab(a.cookie, { peerId: randomUUID(), deviceId: dev });
+    await until(() => retry.state.closeCode !== undefined);
+    expect(retry.state.closeCode).toBe(SESSION_ENDED_CLOSE);
   });
 });
 
@@ -301,7 +372,7 @@ describe('device events', () => {
     );
     expect(types(partner, 'DeviceAdded')[0]).toEqual({ __typename: 'DeviceAdded', device: dev });
 
-    await a.gql(REMOVE, { id: dev.id });
+    await a.gql(`mutation { signOut }`);
     await until(() => types(partner, 'DeviceRemoved').length > 0);
     expect(types(partner, 'DeviceRemoved')[0]).toEqual({
       __typename: 'DeviceRemoved',

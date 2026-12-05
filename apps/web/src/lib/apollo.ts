@@ -130,8 +130,9 @@ export const wsClient = createClient({
     closed: (event) => {
       const code = (event as CloseEvent | undefined)?.code;
       setConnectionState(code === 1000 ? 'idle' : 'closed');
-      // 4401/4403: the server refused our session. Re-check who we are.
-      if (code === 4401 || code === 4403) void client.refetchQueries({ include: ['Me'] });
+      // 4401/4403: the server refused our session, or ended it (signed out elsewhere, this device
+      // removed in Settings, 30 days unused). Re-check who we are.
+      if (code === 4401 || code === 4403) void sessionEndedCheck();
     },
   },
 });
@@ -158,6 +159,21 @@ export async function resetSession() {
     /* the Me query will report the problem */
   } finally {
     resetting = false;
+  }
+}
+
+/**
+ * After the server refused this browser's session on the socket: if it really has ended, leave
+ * the signed-in state the way signing out does, wiping this device's key, photos and videos, not
+ * just showing the sign-in screen over them.
+ */
+export async function sessionEndedCheck(): Promise<void> {
+  if (!client.readQuery({ query: ME })?.me) return; // already signed out here
+  try {
+    const { data } = await client.query({ query: ME, fetchPolicy: 'network-only' });
+    if (!data?.me) await resetSession();
+  } catch {
+    /* offline: the next connection asks again */
   }
 }
 

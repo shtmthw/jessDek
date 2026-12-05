@@ -9,7 +9,10 @@ import { getDevice } from './identity';
  * transfer handshake is signed by both devices, and checked against the keys kept here.
  *
  * - The first time this browser sees a person, their devices at that moment become trusted (there
- *   is nothing to compare against yet; comparing fingerprints is how to check them).
+ *   is nothing to compare against yet; comparing fingerprints is how to check them). Unless this
+ *   user turned on strict mode (`setStrict`): then those wait for approval too.
+ * - A device whose code was compared and matched is `verified` (`verify`); one trusted only
+ *   because it was there at first look isn't.
  * - A device that appears after that is pending until someone approves it here.
  * - A known device id that comes back with a different key is refused for good, whatever its state:
  *   ids are never reused, so that can't happen honestly. Its old key is kept, never the new one.
@@ -99,7 +102,8 @@ export function mergeDevices(
   now = Date.now(),
   ownDeviceId?: string,
 ): string[] {
-  const firstSight = trust.people[userId] === undefined;
+  // Strict mode: nothing is trusted unseen, not even at first look.
+  const firstSight = trust.people[userId] === undefined && !trust.strict;
   const people = trust.people[userId] ?? {};
   const keyChanges: string[] = [];
   const listed = new Set<string>();
@@ -257,13 +261,20 @@ export async function onDeviceRemoved(userId: string, deviceId: string): Promise
   });
 }
 
-async function decide(userId: string, deviceId: string, state: TrustState): Promise<boolean> {
+async function decide(
+  userId: string,
+  deviceId: string,
+  state: TrustState,
+  verified?: boolean,
+): Promise<boolean> {
   let ok = false;
   await update((t) => {
     const entry = t.people[userId]?.[deviceId];
     // A device whose key changed can't be approved: there's no honest way to get there.
     if (!entry || (state === 'trusted' && entry.keyChanged)) return;
     entry.state = state;
+    if (state !== 'trusted') entry.verified = false;
+    else if (verified) entry.verified = true;
     ok = true;
   });
   return ok;
@@ -271,8 +282,27 @@ async function decide(userId: string, deviceId: string, state: TrustState): Prom
 
 /** Trust this device: photos and videos go to and come from it. False if it can't be approved. */
 export const approve = (userId: string, deviceId: string) => decide(userId, deviceId, 'trusted');
+/**
+ * Its code was compared with its owner's and they matched: trusted and marked verified. False if
+ * it can't be approved (its key changed).
+ */
+export const verify = (userId: string, deviceId: string) =>
+  decide(userId, deviceId, 'trusted', true);
 /** Never trust this device (until approved after all). */
 export const reject = (userId: string, deviceId: string) => decide(userId, deviceId, 'rejected');
+
+/** Whether this user turned on strict mode (approve every device myself). */
+export const isStrict = (): boolean => data?.strict === true;
+
+/**
+ * Strict mode on or off. It changes only what happens at the first look at someone from now on:
+ * devices already trusted stay trusted.
+ */
+export async function setStrict(on: boolean): Promise<void> {
+  await update((t) => {
+    t.strict = on;
+  });
+}
 
 /** Someone's active devices as this browser knows them, oldest first. */
 export function devicesFor(userId: string): DeviceEntry[] {

@@ -8,13 +8,21 @@ import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import { useDisableIntrospection } from '@graphql-yoga/plugin-disable-introspection';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import {
+  GraphQLError,
+  specifiedRules,
+  validate,
+  type DocumentNode,
+  type GraphQLSchema,
+} from 'graphql';
 import { useServer } from 'graphql-ws/use/ws';
-import { createYoga } from 'graphql-yoga';
+import { createYoga, type Plugin } from 'graphql-yoga';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { SESSION_COOKIE, SESSION_MAX_AGE_S, sessionFromCookieHeader } from './auth.js';
+import { SESSION_COOKIE, SESSION_IDLE_S } from './auth.js';
 import { config } from './config.js';
 import type { Context, SessionChange } from './context.js';
 import { prisma } from './db.js';
+import { OperationLimitsRule, parseLimited } from './limits.js';
 import { deny, sameOrigin } from './origin.js';
 import { closeAllRelays, closeRelaysOf, handleRelayUpgrade, setRelayLogger } from './relay.js';
 import { schema } from './schema.js';
@@ -22,6 +30,43 @@ import { getCard } from './services/cards.js';
 import { deviceForConnection } from './services/devices.js';
 import { getPeer, PEER_ID, registerPeer, unregisterPeer } from './services/peers.js';
 import { userConnected, userDisconnected } from './services/presence.js';
+import {
+  checkSession,
+  claimsFromCookieHeader,
+  sessionFromCookieHeader,
+  socketIsLive,
+  stopSessionSweeps,
+  trackSocket,
+  untrackSocket,
+} from './services/sessions.js';
+
+/** Live WebSockets per account (each browser tab has one). More is a client gone wrong. */
+export const MAX_SOCKETS_PER_USER = 50;
+/** Operations in flight on one socket at once (a tab needs one subscription plus a few media calls). */
+export const MAX_OPERATIONS_PER_SOCKET = 100;
+/** The close code for a socket over MAX_SOCKETS_PER_USER. */
+export const TOO_MANY_SOCKETS_CLOSE = 4429;
+
+const limitedValidate = (s: GraphQLSchema, document: DocumentNode) =>
+  validate(s, document, [...specifiedRules, OperationLimitsRule]);
+
+/** The same limits for GraphQL over HTTP (limits.ts). */
+const limitsPlugin: Plugin = {
+  onParse({ setParseFn }) {
+    setParseFn((source) => parseLimited(source));
+  },
+  onValidate({ addValidationRule }) {
+    addValidationRule(OperationLimitsRule);
+  },
+};
+
+/** The request's own host, for the CSP's WebSocket sources, if it's a plain host[:port]. */
+const wsSources = (req: IncomingMessage): string => {
+  const host = String(req.headers.host ?? '');
+  return /^[a-z0-9.-]+(:\d{1,5})?$/i.test(host) || /^\[[0-9a-f:.]+\](:\d{1,5})?$/i.test(host)
+    ? `ws://${host} wss://${host}`
+    : "'self'";
+};
 
 interface ServerContext {
   req: FastifyRequest;
@@ -32,7 +77,9 @@ interface ServerContext {
 export async function buildApp() {
   const app = Fastify({
     logger: config.isTest ? false : { level: config.isProd ? 'info' : 'debug' },
-    trustProxy: true,
+    // Only the hops TRUST_PROXY names may set the client's address (X-Forwarded-For); trusting
+    // everyone would let any client pick its own address and dodge every per-address limit.
+    trustProxy: config.trustProxy,
     bodyLimit: 64 * 1024,
     disableRequestLogging: config.isProd,
   });
@@ -48,7 +95,9 @@ export async function buildApp() {
             imgSrc: ["'self'", 'data:', 'blob:'],
             mediaSrc: ["'self'", 'blob:'],
             fontSrc: ["'self'", 'data:'],
-            connectSrc: ["'self'", 'ws:', 'wss:'],
+            // This host's WebSockets only (not any ws: or wss: anywhere), so script injected into
+            // the page can't open a socket to somewhere else to send what it reads.
+            connectSrc: ["'self'", (req) => wsSources(req)],
             objectSrc: ["'none'"],
             frameAncestors: ["'none'"],
             upgradeInsecureRequests: null,
@@ -84,14 +133,20 @@ export async function buildApp() {
     landingPage: false,
     graphiql: !config.isProd,
     logging: config.isTest ? false : 'warn',
-    plugins: config.isProd ? [useDisableIntrospection()] : [],
-    context: async ({ req, session }): Promise<Context> => ({
-      userId: await sessionFromCookieHeader(req.headers.cookie),
-      ip: req.ip,
-      session,
-      peerId: null,
-      deviceId: null,
-    }),
+    plugins: config.isProd ? [useDisableIntrospection(), limitsPlugin] : [limitsPlugin],
+    context: async ({ req, session }): Promise<Context> => {
+      const live = await sessionFromCookieHeader(req.headers.cookie);
+      // A session renewed by this request gets a fresh cookie (a sign-out below still wins).
+      if (live?.renewedToken) session.token = live.renewedToken;
+      return {
+        userId: live?.userId ?? null,
+        sessionId: live?.sessionId ?? null,
+        ip: req.ip,
+        session,
+        peerId: null,
+        deviceId: null,
+      };
+    },
   });
 
   app.route({
@@ -108,7 +163,7 @@ export async function buildApp() {
           sameSite: 'lax',
           secure: config.cookieSecure,
           path: '/',
-          maxAge: SESSION_MAX_AGE_S,
+          maxAge: SESSION_IDLE_S,
         });
       } else if (session.token === null) {
         reply.clearCookie(SESSION_COOKIE, { path: '/' });
@@ -123,6 +178,9 @@ export async function buildApp() {
   const socketUsers = new WeakMap<WebSocket, string>();
   const socketPeers = new WeakMap<WebSocket, string>();
   const socketDevices = new WeakMap<WebSocket, string>();
+  /** Every accepted-so-far socket's session and account (counted toward MAX_SOCKETS_PER_USER). */
+  const socketSessions = new WeakMap<WebSocket, { userId: string; sessionId: string }>();
+  const socketsPerUser = new Map<string, number>();
 
   app.server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const path = (req.url ?? '').split('?')[0];
@@ -139,15 +197,37 @@ export async function buildApp() {
   const disposeWs = useServer(
     {
       schema,
+      parse: parseLimited,
+      validate: limitedValidate,
       onConnect: async (ctx) => {
-        const userId = await sessionFromCookieHeader(ctx.extra.request.headers.cookie);
-        if (!userId) return false; // closes with 4403; the client treats it as fatal
+        const socket = ctx.extra.socket;
+        const claims = await claimsFromCookieHeader(ctx.extra.request.headers.cookie);
+        if (!claims) return false; // closes with 4403; the browser then checks who it is
+        // Tracked before the database says yes: a session that ends from here on closes this
+        // socket, and one that ended before is seen as ended just below. No gap either way.
+        trackSocket(claims.sessionId, socket);
+        const live = await checkSession(claims);
+        if (!live) {
+          untrackSocket(claims.sessionId, socket);
+          return false;
+        }
+        const { userId, sessionId } = live;
+        const open = socketsPerUser.get(userId) ?? 0;
+        if (open >= MAX_SOCKETS_PER_USER) {
+          untrackSocket(sessionId, socket);
+          socket.close(TOO_MANY_SOCKETS_CLOSE, 'Too many connections');
+          return false;
+        }
+        socketsPerUser.set(userId, open + 1);
+        socketSessions.set(socket, { userId, sessionId });
         const params = ctx.connectionParams as { peerId?: unknown; deviceId?: unknown } | undefined;
         const raw = params?.peerId;
         const peerId = typeof raw === 'string' && PEER_ID.test(raw) ? raw : null;
-        // The tab's device key, if it's this user's and not removed. Media requests and signals
+        // The tab's device key, if it's this session's and not removed. Media requests and signals
         // are stamped with it, and the other browser checks the handshake against that key.
-        const deviceId = peerId ? await deviceForConnection(params?.deviceId, userId) : null;
+        const deviceId = peerId
+          ? await deviceForConnection(params?.deviceId, userId, sessionId)
+          : null;
         // A peer id already owned by someone else is refused, so ids can't be hijacked.
         if (peerId && !registerPeer(peerId, userId, ctx.extra.socket, deviceId)) return false;
         if (peerId) socketPeers.set(ctx.extra.socket, peerId);
@@ -158,7 +238,24 @@ export async function buildApp() {
         // never registered here), and the browser registers a new key and reconnects.
         return { device: deviceId ? 'ok' : params?.deviceId ? 'unknown' : 'none' };
       },
+      onSubscribe: (ctx) => {
+        // graphql-ws has already counted this one.
+        if (Object.keys(ctx.subscriptions).length > MAX_OPERATIONS_PER_SOCKET)
+          return [
+            new GraphQLError('Too many operations at once on this connection', {
+              extensions: { code: 'RATE_LIMITED' },
+            }),
+          ];
+      },
       onClose: async (ctx) => {
+        const counted = socketSessions.get(ctx.extra.socket);
+        if (counted) {
+          socketSessions.delete(ctx.extra.socket);
+          untrackSocket(counted.sessionId, ctx.extra.socket);
+          const left = (socketsPerUser.get(counted.userId) ?? 1) - 1;
+          if (left > 0) socketsPerUser.set(counted.userId, left);
+          else socketsPerUser.delete(counted.userId);
+        }
         const peerId = socketPeers.get(ctx.extra.socket);
         if (peerId) {
           socketPeers.delete(ctx.extra.socket);
@@ -171,13 +268,21 @@ export async function buildApp() {
         socketUsers.delete(ctx.extra.socket);
         await userDisconnected(userId);
       },
-      context: (ctx): Context => ({
-        userId: socketUsers.get(ctx.extra.socket) ?? null,
-        ip: ctx.extra.request.socket.remoteAddress ?? '',
-        session: {},
-        peerId: socketPeers.get(ctx.extra.socket) ?? null,
-        deviceId: socketDevices.get(ctx.extra.socket) ?? null,
-      }),
+      context: (ctx): Context => {
+        const socket = ctx.extra.socket;
+        const s = socketSessions.get(socket);
+        // Once its session has ended, nothing more runs as that user on this socket, even if the
+        // client ignores the close.
+        const live = s && socketIsLive(s.sessionId, socket) ? s : null;
+        return {
+          userId: live ? (socketUsers.get(socket) ?? null) : null,
+          sessionId: live?.sessionId ?? null,
+          ip: ctx.extra.request.socket.remoteAddress ?? '',
+          session: {},
+          peerId: live ? (socketPeers.get(socket) ?? null) : null,
+          deviceId: live ? (socketDevices.get(socket) ?? null) : null,
+        };
+      },
     },
     wsServer,
     30_000, // ping every 30s so dead connections are detected and presence stays accurate
@@ -186,6 +291,7 @@ export async function buildApp() {
   setRelayLogger(app.log);
 
   app.addHook('onClose', async () => {
+    stopSessionSweeps();
     closeAllRelays();
     await disposeWs.dispose();
     for (const client of wsServer.clients) client.terminate();
