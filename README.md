@@ -27,9 +27,12 @@
 
 <div align="center">
 
-**Photos and videos on a phone**, sent device to device, in a chat with the Doodles theme
+**On a phone:** photos and videos, saying hi from Discover, a message request, and the card studio
 
-<img src="docs/screenshots/chat-phone-dark.png" alt="A direct chat on a phone in dark mode with the Doodles theme, and a bowl of ramen, a puppy, a vintage car and a corgi video just sent" width="300">
+<img src="docs/screenshots/chat-phone-dark.png" alt="A direct chat on a phone in dark mode with the Doodles theme, and a bowl of ramen, a puppy, a vintage car and a corgi video just sent" width="190">
+<img src="docs/screenshots/discover-say-hi-phone-light.png" alt="One card opened from the Discover deck on a phone, with suggested openers about a shared interest" width="190">
+<img src="docs/screenshots/request-phone-light.png" alt="A message request on a phone: the one message, with Block, Decline and Accept where the composer would be" width="190">
+<img src="docs/screenshots/card-studio-phone-dark.png" alt="The card studio on a phone in dark mode: a peach card with hearts and stickers" width="190">
 
 <br><br>
 
@@ -39,27 +42,9 @@
 
 <br><br>
 
-**Saying hi**, with openers written from what you both like
-
-<img src="docs/screenshots/discover-say-hi-phone-light.png" alt="One card opened from the Discover deck on a phone, with suggested openers about a shared interest" width="300">
-
-<br><br>
-
-**A message request**, waiting for an answer
-
-<img src="docs/screenshots/request-phone-light.png" alt="A message request on a phone: the one message, with Block, Decline and Accept where the composer would be" width="300">
-
-<br><br>
-
 **The avatar studio**
 
 <img src="docs/screenshots/avatar-studio-desktop-light.png" alt="The avatar studio on desktop: a live preview with a flower crown and a bunny, beside a grid of headwear" width="800">
-
-<br><br>
-
-**The card studio**
-
-<img src="docs/screenshots/card-studio-phone-dark.png" alt="The card studio on a phone in dark mode: a peach card with hearts and stickers" width="300">
 
 </div>
 
