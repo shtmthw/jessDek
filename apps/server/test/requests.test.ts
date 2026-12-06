@@ -546,6 +546,19 @@ describe('blocking from a request', () => {
 // ---- group invites ----------------------------------------------------------------------------
 
 describe('creating a group', () => {
+  it('lists people invited together in a stable order (by username), every time', async () => {
+    const { alice } = await people('alice', 'dave', 'carol', 'erin', 'bob');
+    const group = ok(await alice.gql(CREATE, { n: 'Order', u: ['dave', 'carol', 'erin', 'bob'] }))
+      .data!.createGroup;
+    const names = (invites: Array<{ user: { username: string } }>) =>
+      invites.map((i) => i.user.username);
+    expect(names(group.invites)).toEqual(['bob', 'carol', 'dave', 'erin']);
+    for (let i = 0; i < 5; i++) {
+      const again = ok(await alice.gql(GROUP, { c: group.id })).data!.conversation;
+      expect(names(again.invites)).toEqual(['bob', 'carol', 'dave', 'erin']);
+    }
+  });
+
   it('makes the creator the only member and invites everyone else', async () => {
     const { alice, bob, carol } = await people('alice', 'bob', 'carol');
     const group = ok(await alice.gql(CREATE, { n: 'Book club', u: ['bob', 'carol'] })).data!

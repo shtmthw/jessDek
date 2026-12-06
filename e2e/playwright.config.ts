@@ -14,10 +14,30 @@ export default defineConfig({
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: 'retain-on-failure',
-    ...devices['Desktop Chrome'],
-    // Real IPs instead of mDNS names in ICE candidates, so device-to-device transfers connect in
-    // headless CI instead of silently falling back to the relay.
-    launchOptions: { args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] },
   },
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        // Real IPs instead of mDNS names in ICE candidates, so device-to-device transfers connect
+        // in headless CI instead of silently falling back to the relay.
+        launchOptions: { args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] },
+      },
+    },
+    {
+      // The encryption, device keys and transfers again in Firefox: its own WebCrypto, WebRTC and
+      // IndexedDB, so a browser difference in the parts that keep media private shows up here.
+      name: 'firefox',
+      testMatch: /\/(encryption|devices|media)\.spec\.ts$/,
+      use: {
+        ...devices['Desktop Firefox'],
+        // Firefox's version of the mDNS switch above.
+        launchOptions: {
+          firefoxUserPrefs: { 'media.peerconnection.ice.obfuscate_host_addresses': false },
+        },
+      },
+    },
+  ],
   webServer: webServer(PORT, e2eDatabaseUrl),
 });

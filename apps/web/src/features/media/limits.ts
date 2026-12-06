@@ -33,6 +33,16 @@ export const HANDSHAKE_TIMEOUT_MS = 10_000;
 export const IDLE_PEER_CLOSE_MS = 60_000;
 /** No frame for this long during a transfer means the other side is gone. */
 export const TRANSFER_IDLE_MS = 30_000;
+/**
+ * A holder must keep the file moving: in every window of PROGRESS_WINDOW_MS, at least
+ * MIN_PROGRESS_BYTES of it (or all that's left), and `done` within a window of the last byte.
+ * Frames that carry none of the file don't count, so a holder can't keep a download (and one of the
+ * MAX_DOWNLOADS slots) open forever by dripping bytes or control messages. 512 KiB per 30 s is
+ * about 17 KiB/s, far below any working link; a holder below it is given up on (SLOW) and the
+ * download resumes from another, keeping what arrived.
+ */
+export const PROGRESS_WINDOW_MS = 30_000;
+export const MIN_PROGRESS_BYTES = 512 * KiB;
 /** How long a holder waits for the requester's "ok" after the last byte. */
 export const ACK_WAIT_MS = 30_000;
 export const VIDEO_METADATA_TIMEOUT_MS = 8000;

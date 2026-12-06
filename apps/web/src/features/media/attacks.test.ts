@@ -4,6 +4,7 @@ import { resetDeviceDb } from '@/features/devices/db';
 import { approve, keyFor, setDeviceFetcher, startTrust, stopTrust } from '@/features/devices/trust';
 import { fileHash } from '@/lib/digest';
 import type { Device } from '@/lib/gql';
+import { isOutdated, resetOutdated } from '@/lib/outdated';
 import { aes256gcm, kem, sign } from '@/lib/pqc';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { Channel } from './channel';
@@ -269,6 +270,10 @@ describe('active attacker on the pipe (can change, add, drop or reorder frames)'
 });
 
 describe('attacks on the handshake', () => {
+  beforeEach(resetOutdated);
+  afterAll(resetOutdated);
+  const wire = (frames: Frame[]) => frames.map((f) => [...bytes(f)]);
+
   it('fails: downgrading to an older handshake version (3 and before: unsigned)', async () => {
     for (const old of [1, 2, 3]) {
       const p = pair();
@@ -278,10 +283,77 @@ describe('attacks on the handshake', () => {
         return [c.buffer];
       });
       const holder = secureChannel(p.holder, 'holder', auths.holder);
-      void secureChannel(p.requester, 'requester', auths.requester).catch(() => undefined);
-      expect(await codeOf(holder)).toBe('PROTOCOL');
-      expect(p.holder.sent).toEqual([]); // the holder answered nothing
+      const requester = codeOf(secureChannel(p.requester, 'requester', auths.requester));
+      expect(await codeOf(holder)).toBe('VERSION');
+      // The holder answered with its version alone (the notice): no KEM ciphertext, no signature…
+      expect(wire(p.holder.sent)).toEqual([[ACCEPT, HANDSHAKE_VERSION]]);
+      // …which the requester, on that same version, refuses as a cut-short ACCEPT.
+      expect(await requester).toBe('PROTOCOL');
+      expect(p.requester.sent).toHaveLength(1); // its HELLO, and nothing after it
     }
+    // Both real sides are up to date: neither is asked to reload.
+    expect(isOutdated()).toBe(false);
+  });
+
+  it('fails: a forged version notice from the relay can only ask for a reload', async () => {
+    // The relay swaps the holder's real ACCEPT for a notice claiming a newer version.
+    const p = pair();
+    p.setTamper((f) =>
+      bytes(f)[0] === ACCEPT && bytes(f).length === HANDSHAKE_FRAME_BYTES
+        ? [new Uint8Array([ACCEPT, HANDSHAKE_VERSION + 1]).buffer]
+        : [f],
+    );
+    const holderResult = secureChannel(p.holder, 'holder', auths.holder);
+    const requester = secureChannel(p.requester, 'requester', auths.requester);
+    const realHolder = watch(await holderResult);
+    const refused = await requester.catch((e: unknown) => e);
+    // Nothing is accepted from the forger: the requester's handshake fails…
+    expect(refused).toBeInstanceOf(HandshakeError);
+    expect(refused).toMatchObject({ code: 'VERSION', peerVersion: HANDSHAKE_VERSION + 1 });
+    await vi.waitFor(() => expect(p.holder.closed).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    // …no plaintext crosses either way: the requester sent its HELLO and nothing else…
+    expect(realHolder.got).toEqual([]);
+    expect(p.requester.sent).toHaveLength(1);
+    expect(p.holder.sent).toHaveLength(1);
+    // …and all the forger got was the reload banner on the requester's side.
+    expect(isOutdated()).toBe(true);
+
+    // The relay rewrites the requester's HELLO to claim a newer version instead.
+    resetOutdated();
+    const q = pair();
+    q.setTamper((f) => {
+      const c = bytes(f).slice();
+      if (c[0] === HELLO) c[1] = HANDSHAKE_VERSION + 1;
+      return [c.buffer];
+    });
+    const holder = codeOf(secureChannel(q.holder, 'holder', auths.holder));
+    const requester2 = codeOf(secureChannel(q.requester, 'requester', auths.requester));
+    expect(await holder).toBe('VERSION');
+    expect(await requester2).toBe('PROTOCOL');
+    // The holder's whole answer is the 2-byte notice: no KEM, no signature, nothing sealed.
+    expect(wire(q.holder.sent)).toEqual([[ACCEPT, HANDSHAKE_VERSION]]);
+    expect(q.requester.sent).toHaveLength(1);
+    expect(isOutdated()).toBe(true); // the holder's reload banner, and nothing else
+  });
+
+  it('fails: an older version (real, or forged by the relay) asking the newer side to reload', async () => {
+    for (const older of [HANDSHAKE_VERSION - 1, 1, 0]) {
+      const p = pair();
+      p.setTamper((f) =>
+        bytes(f)[0] === ACCEPT && bytes(f).length === HANDSHAKE_FRAME_BYTES
+          ? [new Uint8Array([ACCEPT, older]).buffer]
+          : [f],
+      );
+      void secureChannel(p.holder, 'holder', auths.holder).catch(() => undefined);
+      const refused = await secureChannel(p.requester, 'requester', auths.requester).catch(
+        (e: unknown) => e,
+      );
+      expect(refused).toMatchObject({ code: 'VERSION', peerVersion: older });
+      expect(p.requester.sent).toHaveLength(1);
+    }
+    // The older side is the one out of date, not this one.
+    expect(isOutdated()).toBe(false);
   });
 
   it('fails: skipping encryption with an old-style plaintext request', async () => {
@@ -383,6 +455,112 @@ describe('a malicious holder (a real peer that completes the handshake)', () => 
     const legacy = { ...expected, digest: bytesToHex(fileHash(swapped)).slice(0, 64) };
     const result = fetchOver(s.requester, { requestId: 'r', expected: legacy }, getSink('atk-old'));
     expect(await codeOf(result)).toBe('HASH');
+  });
+});
+
+/**
+ * A holder that keeps a download open without ever finishing it. A tab runs at most MAX_DOWNLOADS
+ * (3) at once, so three of these would stall every photo and video in it. Any frame resets the 30 s
+ * idle timer, so the attack sends something every 20 s. Pacing is the transfer protocol's job
+ * (fetch.ts), above the encryption, so these use a plain pipe, on fake timers.
+ */
+describe('a holder that stalls a download (resource exhaustion)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const fileOf = (size: number) => {
+    const body = new Uint8Array(size).map((_, i) => (i * 7 + 3) & 0xff);
+    body.set([0x89, 0x50, 0x4e, 0x47]);
+    return body;
+  };
+  let n = 0;
+
+  /**
+   * The holder answers `get` with an honest head, then calls `step` every `every` ms, for up to ten
+   * minutes or until the requester gives up. Returns how it ended and after how long.
+   */
+  async function holderThat(
+    body: Uint8Array,
+    step: (holder: Channel, i: number) => void,
+    every = 20_000,
+    head = true,
+  ) {
+    const p = pair();
+    const expected = { digest: bytesToHex(fileHash(body)), size: body.length, mime: 'image/png' };
+    p.holder.onmessage = (d) => {
+      if (head && typeof d === 'string' && d.includes('"get"'))
+        p.holder.send(JSON.stringify({ t: 'head', size: body.length, mime: 'image/png' }));
+    };
+    const key = `stall-${++n}`;
+    const start = Date.now(); // the fake clock
+    let outcome: string | undefined;
+    let endedAt = Infinity;
+    void codeOf(fetchOver(p.requester, { requestId: 'r', expected }, getSink(key))).then((code) => {
+      outcome = code;
+      endedAt = Date.now();
+    });
+    for (let i = 0, ms = 0; outcome === undefined && ms < 10 * 60_000; i++, ms += every) {
+      await vi.advanceTimersByTimeAsync(every);
+      if (outcome === undefined && !p.holder.closed) step(p.holder, i);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    return { outcome, seconds: (endedAt - start) / 1000, kept: getSink(key).received };
+  }
+
+  it('control: a slow but steady holder (about 21 KiB/s) still delivers a 1.5 MiB file', async () => {
+    const body = fileOf(1.5 * 1024 * 1024);
+    const chunk = 64 * 1024;
+    const result = await holderThat(
+      body,
+      (h, i) => {
+        const at = i * chunk;
+        if (at < body.length) h.send(body.slice(at, at + chunk).buffer);
+        else if (at === body.length) h.send('{"t":"done"}');
+      },
+      3_000,
+    );
+    expect(result.outcome).toBe('resolved');
+    expect(result.seconds).toBeGreaterThan(60); // it took more than two windows, and that's fine
+  });
+
+  it('fails: dripping one byte of the file every 20 s', async () => {
+    const body = fileOf(200_000);
+    const result = await holderThat(body, (h, i) => h.send(body.slice(i, i + 1).buffer));
+    expect(result.outcome).toBe('SLOW');
+    expect(result.seconds).toBeLessThan(61); // two windows after `head`
+    expect(result.kept).toBeGreaterThan(0); // what arrived is kept, to resume from another holder
+  });
+
+  it('fails: sending only control messages, none of the file', async () => {
+    const body = fileOf(200_000);
+    const result = await holderThat(body, (h, i) =>
+      h.send(
+        i % 2 ? '{"t":"keepalive"}' : JSON.stringify({ t: 'head', size: body.length, mime: 'x' }),
+      ),
+    );
+    expect(result.outcome).toBe('SLOW');
+    expect(result.seconds).toBeLessThan(61); // two windows after `head`
+  });
+
+  it('fails: never starting (no `head`), sending other control messages to look alive', async () => {
+    const body = fileOf(200_000);
+    const result = await holderThat(body, (h) => h.send('{"t":"keepalive"}'), 20_000, false);
+    expect(result.outcome).toBe('SLOW');
+    expect(result.seconds).toBeLessThan(31); // `head` was due within 30 s
+  });
+
+  it('fails: sending every byte, then holding back `done`', async () => {
+    const body = fileOf(20_000);
+    const result = await holderThat(body, (h, i) =>
+      h.send(i === 0 ? body.slice().buffer : '{"t":"keepalive"}'),
+    );
+    expect(result.outcome).toBe('SLOW');
+    expect(result.seconds).toBeLessThan(61); // two windows after `head`
+    expect(result.kept).toBe(body.length);
   });
 });
 

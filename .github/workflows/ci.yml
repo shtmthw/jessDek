@@ -36,11 +36,13 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - name: Crypto canaries (every deliberate break must be caught, before the tests are trusted)
+        run: python3 scripts/crypto-canaries.py canaries.json
       - run: npm test
       - run: npm run build
       - name: End-to-end tests
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox
           npm run e2e
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -49,6 +51,7 @@ jobs:
           path: |
             e2e/playwright-report
             e2e/test-results
+            canaries.json
 
   docker:
     name: Docker image

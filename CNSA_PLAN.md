@@ -32,15 +32,29 @@
 | Device key on sign-out | **Deleted** (and removed on the server), like the media wipe |
 | Fingerprints | Yes |
 | "Your devices" in Settings | Yes, with Remove |
+| First sight of a person (added by the plan, below) | **Trust on first use**: confirmed 2026-12-06 (report question 1) |
+| Plain HTTP | **Kept, with a warning**: still encrypted (JavaScript AES), but every plain-HTTP page shows that the connection isn't secure; confirmed 2026-12-06 (report question 2) |
+| JWT_SECRET under 32 characters | **Refused at startup** (no warning release); the Docker image now makes and keeps one in jessdek_secrets, and the .env.example placeholder is refused; confirmed 2026-12-06 (report question 3) |
+| Handshake version at the first release | **Keep counting** (no reset to 1): each number names one protocol forever; the next change is 5; confirmed 2026-12-06 (report question 4) |
+| How a transfer's end is checked | **As built**: the sealed `done`, the exact size and the whole-file hash (and `done` within 30 s of the last byte), no STREAM-style final-chunk flag; a cut-off stream is only ever resumed; confirmed 2026-12-06 (report question 5) |
+| AAD (report question 6) | **Required for message encryption**: every message's AES-256-GCM call carries AAD naming its context, and the 18 Wycheproof AAD vectors are switched on in the same change (CRYPTO.md §3); media stays without, its key and nonce already bind the context; confirmed 2026-12-06 |
+| The post-quantum library (report question 7) | **Keep `@noble/post-quantum` until WebCrypto supports ML-KEM and ML-DSA**, then move `kem` and `sign` to WebCrypto; ML-DSA-87 has no classical hedge, so check for an audit on each upgrade (CRYPTO.md §1); confirmed 2026-12-06 |
+| CI on Dev (report question 10) | **No**: Dev gets lots of commits, and CI runs on master pushes and pull requests; confirmed 2026-12-06 |
+| A tab on an old handshake version (report question 9) | **"Please reload"**: a version notice tells the out-of-date side, which shows a banner with Reload; still a failed handshake, no downgrade, handshake version unchanged (4); confirmed 2026-12-06 |
+| Crypto canaries in CI (report question 11) | **Yes, before the tests**: CI runs every deliberate break first and only then the test suite; about 24 minutes (23.7 measured locally for all 60 breaks, time-capped runs only); confirmed 2026-12-06 |
+| The device key's seed in IndexedDB (report question 8) | **Accepted until WebCrypto has ML-DSA**, same path as question 7; then a non-extractable key. Future agents check WebCrypto for ML-KEM-1024 and ML-DSA-87 at the start of crypto work (CLAUDE.md, CRYPTO.md §1); confirmed 2026-12-06 |
 
 **Consequence to know:** with "ask" plus "delete on sign-out", each time someone signs out and back
 in, the people they chat with approve the new device before media flows again. Lists stay short,
 because sign-out removes the old device.
 
-**Added by the plan (not asked):** the *first* time a device sees a person, it trusts that person's
-current devices (there's nothing to compare against yet; fingerprints are how to check). "Ask"
+**Added by the plan, confirmed 2026-12-06:** the *first* time a device sees a person, it trusts that
+person's current devices (there's nothing to compare against yet; fingerprints are how to check). "Ask"
 applies to devices that appear after that. Otherwise a freshly signed-in browser would have to
-approve every contact.
+approve every contact. Confirmed as the best that can be done without an in-person check (such as
+scanning a QR code on an already trusted device to add a new one): it stays as safe as it can
+without making approval a chore. Comparing codes (`verify`) and strict mode (HARDENING.md §4) are
+there for anyone who wants more.
 
 ## 2. Phase A: the shared suite (done)
 

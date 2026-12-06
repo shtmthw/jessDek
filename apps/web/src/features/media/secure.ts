@@ -1,3 +1,4 @@
+import { markOutdated } from '@/lib/outdated';
 import { aes256gcm, encodeFields, kdf, kem, sign, transcriptHash, type Aead } from '@/lib/pqc';
 import type { Channel } from './channel';
 import { HANDSHAKE_TIMEOUT_MS } from './limits';
@@ -24,6 +25,14 @@ import { HANDSHAKE_TIMEOUT_MS } from './limits';
  * and the requester never sends one to it (UNTRUSTED_DEVICE). So a server that runs a handshake of
  * its own with each side can't sign either, and the man-in-the-middle fails (SIGNATURE).
  *
+ * The first two bytes of a handshake frame, tag ‖ version, must keep this meaning in every future
+ * version, whatever follows them: that is how two versions tell each other apart. A holder that
+ * gets a HELLO from another version, from a device it trusts, answers with a version notice,
+ * ACCEPT ‖ its version (2 bytes, nothing else), and both sides fail with VERSION. The side with
+ * the lower version shows "Please reload" (@/lib/outdated). Nothing from another version is ever
+ * accepted. The notice is unsigned, so a relay could forge one, but all it can do is ask for a
+ * reload, and dropping frames would stop the transfer just the same.
+ *
  * Both ends turn the shared secret into one AES-256-GCM key with HKDF-SHA-384, bound to everything
  * above: the info is `jessdek/v1/media` ‖ 0x00 ‖ SHA-384(binding ‖ HELLO ‖ ACCEPT), the frames in
  * full, signatures included. A key only works for the exact exchange that produced it.
@@ -37,10 +46,12 @@ import { HANDSHAKE_TIMEOUT_MS } from './limits';
 const HELLO = 0x01;
 const ACCEPT = 0x02;
 /**
- * Bumped whenever the handshake or the suite changes; a mismatch fails the handshake.
+ * Bumped whenever the handshake or the suite changes; a mismatch fails the handshake (VERSION,
+ * after a version notice), and the side with the lower number is asked to reload.
  * 1: the key came from the shared secret alone. 2: it also depends on the whole handshake.
  * 3: a zero byte ends the key-derivation label (`kdf` in @/lib/pqc).
  * 4: both sides sign with their device keys, and the key also depends on who is talking.
+ * Never reset or reuse a number: each one names one protocol forever (CNSA_PLAN.md §1).
  */
 export const HANDSHAKE_VERSION = 4;
 const TEXT = 0;
@@ -60,13 +71,19 @@ export type HandshakeErrorCode =
   | 'TIMEOUT'
   | 'CLOSED'
   | 'PROTOCOL'
+  /** The other device speaks another handshake version (`peerVersion`): one tab is out of date. */
+  | 'VERSION'
   /** The other device isn't trusted here (new and not approved, rejected, removed, or its key changed). */
   | 'UNTRUSTED_DEVICE'
   /** The other side's signature didn't check out against its device key. */
   | 'SIGNATURE';
 
 export class HandshakeError extends Error {
-  constructor(readonly code: HandshakeErrorCode) {
+  constructor(
+    readonly code: HandshakeErrorCode,
+    /** VERSION only: the handshake version the other side speaks. */
+    readonly peerVersion?: number,
+  ) {
     super(code);
     this.name = 'HandshakeError';
   }
@@ -153,12 +170,16 @@ const SIGNATURE_BYTES = sign.lengths.signature;
 /** Every handshake frame: tag, version, KEM value, signature. */
 export const HANDSHAKE_FRAME_BYTES = 2 + KEM_BYTES + SIGNATURE_BYTES;
 
-/** A handshake frame, split: the part that was signed, the KEM value, and the signature. */
+/**
+ * A handshake frame, split: the part that was signed, the KEM value, and the signature. The tag and
+ * version come first: another version's frame may be another length, and fails with VERSION.
+ */
 function untag(frame: Frame, tag: number) {
-  if (typeof frame === 'string' || frame.byteLength !== HANDSHAKE_FRAME_BYTES)
-    throw new HandshakeError('PROTOCOL');
+  if (typeof frame === 'string' || frame.byteLength < 2) throw new HandshakeError('PROTOCOL');
   const bytes = new Uint8Array(frame);
-  if (bytes[0] !== tag || bytes[1] !== HANDSHAKE_VERSION) throw new HandshakeError('PROTOCOL');
+  if (bytes[0] !== tag) throw new HandshakeError('PROTOCOL');
+  if (bytes[1] !== HANDSHAKE_VERSION) throw new HandshakeError('VERSION', bytes[1]);
+  if (bytes.length !== HANDSHAKE_FRAME_BYTES) throw new HandshakeError('PROTOCOL');
   return {
     whole: bytes,
     unsigned: bytes.subarray(0, 2 + KEM_BYTES),
@@ -267,7 +288,22 @@ export async function secureChannel(
       accept = reply.whole;
       secretKey.fill(0);
     } else {
-      const received = untag(await inbox.next(HANDSHAKE_TIMEOUT_MS), HELLO);
+      let received: ReturnType<typeof untag>;
+      try {
+        received = untag(await inbox.next(HANDSHAKE_TIMEOUT_MS), HELLO);
+      } catch (err) {
+        // A HELLO from another version. A device this one trusts is told which version this side
+        // speaks, and nothing more: the version notice, ACCEPT ‖ version. Others get nothing.
+        if (err instanceof HandshakeError && err.code === 'VERSION') {
+          if (!(await auth.peerKey())) throw new HandshakeError('UNTRUSTED_DEVICE');
+          try {
+            raw.send(tagged(ACCEPT, new Uint8Array(0)).buffer as ArrayBuffer);
+          } catch {
+            /* already closed: it fails with VERSION all the same */
+          }
+        }
+        throw err;
+      }
       const requesterKey = await auth.peerKey();
       if (!requesterKey) throw new HandshakeError('UNTRUSTED_DEVICE');
       if (
@@ -301,6 +337,13 @@ export async function secureChannel(
     } catch {
       /* already closed */
     }
+    // The other side is newer: this tab is the one out of date, and only a reload fixes that.
+    if (
+      err instanceof HandshakeError &&
+      err.code === 'VERSION' &&
+      (err.peerVersion ?? 0) > HANDSHAKE_VERSION
+    )
+      markOutdated();
     throw err instanceof HandshakeError ? err : new HandshakeError('PROTOCOL');
   }
 }

@@ -3,12 +3,12 @@ import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { getDevice } from '@/features/devices';
 import { formatAgo } from '@/lib/time';
-import { approveDevice, rejectDevice } from './decisions';
+import { rejectDevice, verifyDevice } from './decisions';
 import { FingerprintCode } from './Fingerprint';
 
 /**
  * "Compare code": the new device's code and this device's, to check with its owner in person or on
- * a call. If they match, approve; if they don't, reject.
+ * a call. If they match, it's approved and marked verified; if they don't, reject.
  */
 export function CompareDialog({
   open,
@@ -31,11 +31,11 @@ export function CompareDialog({
   const own = getDevice();
   const label = `${name}’s new device`;
 
-  async function decide(approve: boolean) {
-    setBusy(approve ? 'approve' : 'reject');
+  async function decide(match: boolean) {
+    setBusy(match ? 'approve' : 'reject');
     try {
-      const done = approve
-        ? await approveDevice(userId, deviceId, label)
+      const done = match
+        ? await verifyDevice(userId, deviceId, label)
         : await rejectDevice(userId, deviceId, label);
       if (done) onOpenChange(false);
     } finally {

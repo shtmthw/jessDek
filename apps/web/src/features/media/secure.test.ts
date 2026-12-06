@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { isOutdated, resetOutdated } from '@/lib/outdated';
 import { kem, sign } from '@/lib/pqc';
 import { HANDSHAKE_TIMEOUT_MS } from './limits';
 import {
@@ -36,6 +37,7 @@ const codeOf = (p: Promise<unknown>) =>
   );
 
 const head = (f: Frame) => [...new Uint8Array(f as ArrayBuffer).subarray(0, 2)];
+const all = (f: Frame) => [...new Uint8Array(f as ArrayBuffer)];
 
 const auths = handshakeAuths();
 const binding = handshakeBinding(auths.holder);
@@ -274,7 +276,9 @@ describe('post-quantum channel', () => {
     });
     const holder = secureChannel(p.holder, 'holder', auths.holder);
     void secureChannel(p.requester, 'requester', auths.requester).catch(() => undefined);
-    expect(await codeOf(holder)).toBe('PROTOCOL');
+    expect(await codeOf(holder)).toBe('VERSION');
+    // All that went back is the version notice: no KEM ciphertext, no signature.
+    expect(p.holder.sent.map(all)).toEqual([[0x02, 4]]);
   });
 
   describe('an invalid P-384 point', () => {
@@ -389,5 +393,115 @@ describe('device keys in the handshake', () => {
       void secureChannel(p.requester, 'requester', auths.requester).catch(() => undefined);
       expect(await holder, JSON.stringify(patch)).toBe('SIGNATURE');
     }
+  });
+});
+
+describe('a tab on another handshake version (it asks for a reload)', () => {
+  beforeEach(resetOutdated);
+  afterAll(resetOutdated);
+
+  /** A frame that starts tag ‖ version, `length` bytes long (another version's may be any length). */
+  const fromVersion = (tag: number, version: number, length = 2) => {
+    const f = new Uint8Array(length).fill(0xa5);
+    f[0] = tag;
+    f[1] = version;
+    return f.buffer;
+  };
+  /** The code, and the other side's version when it is VERSION. */
+  const outcome = (p: Promise<unknown>) =>
+    p.then(
+      () => 'resolved',
+      (e: unknown) =>
+        e instanceof HandshakeError
+          ? [e.code, e.peerVersion].filter((x) => x !== undefined).join(' ')
+          : String(e),
+    );
+  /** A real requester that has sent its HELLO and gets `reply` from the holder. */
+  async function requesterGets(reply: Frame) {
+    const p = pair();
+    const requester = outcome(secureChannel(p.requester, 'requester', auths.requester));
+    await vi.waitFor(() => expect(p.requester.sent).toHaveLength(1));
+    p.holder.send(reply);
+    return { result: await requester, closed: p.requester.closed };
+  }
+
+  it('the holder answers a newer HELLO from a trusted device with the 2-byte notice alone', async () => {
+    for (const length of [2, HANDSHAKE_FRAME_BYTES, 9000]) {
+      resetOutdated();
+      const p = pair();
+      const holder = outcome(secureChannel(p.holder, 'holder', auths.holder));
+      const atRequester = received(p.requester);
+      p.requester.send(fromVersion(0x01, 5, length));
+      expect(await holder, `${length}`).toBe('VERSION 5');
+      // Exactly ACCEPT ‖ 4: no KEM ciphertext, no signature. Then the channel closes.
+      expect(p.holder.sent.map(all)).toEqual([[0x02, HANDSHAKE_VERSION]]);
+      await vi.waitFor(() => expect(atRequester).toHaveLength(1));
+      expect(atRequester.map(all)).toEqual([[0x02, 4]]);
+      expect(p.holder.closed).toBe(true);
+      // The holder is the older one here: it asks for a reload.
+      expect(isOutdated()).toBe(true);
+    }
+  });
+
+  it('the holder sends an untrusted device on another version nothing at all', async () => {
+    const b = handshakeAuths({ trust: { requester: null } });
+    for (const version of [5, 3]) {
+      const p = pair();
+      const holder = outcome(secureChannel(p.holder, 'holder', b.holder));
+      p.requester.send(fromVersion(0x01, version, HANDSHAKE_FRAME_BYTES));
+      expect(await holder).toBe('UNTRUSTED_DEVICE');
+      expect(p.holder.sent).toEqual([]);
+    }
+    expect(isOutdated()).toBe(false);
+  });
+
+  it('the holder answers an older HELLO with the notice too, but isn’t the one told to reload', async () => {
+    const p = pair();
+    const holder = outcome(secureChannel(p.holder, 'holder', auths.holder));
+    p.requester.send(fromVersion(0x01, 3, HANDSHAKE_FRAME_BYTES));
+    expect(await holder).toBe('VERSION 3');
+    expect(p.holder.sent.map(all)).toEqual([[0x02, 4]]);
+    expect(isOutdated()).toBe(false);
+  });
+
+  it('a requester given a notice or ACCEPT from a newer version fails and asks for a reload', async () => {
+    for (const length of [2, HANDSHAKE_FRAME_BYTES, 9000]) {
+      resetOutdated();
+      expect(await requesterGets(fromVersion(0x02, 5, length)), `${length}`).toEqual({
+        result: 'VERSION 5',
+        closed: true,
+      });
+      expect(isOutdated()).toBe(true);
+    }
+  });
+
+  it('a requester given a notice from an older version fails, and isn’t told to reload', async () => {
+    for (const version of [3, 1, 0]) {
+      expect(await requesterGets(fromVersion(0x02, version))).toEqual({
+        result: `VERSION ${version}`,
+        closed: true,
+      });
+    }
+    expect(isOutdated()).toBe(false);
+  });
+
+  it('is still PROTOCOL for a wrong tag, a frame too short, or a notice in its own version', async () => {
+    for (const reply of [
+      fromVersion(0x03, 5), // no such tag
+      fromVersion(0x01, 5), // a HELLO, sent to the requester
+      new Uint8Array([0x02]).buffer, // one byte: no version
+      new Uint8Array(0).buffer,
+      fromVersion(0x02, HANDSHAKE_VERSION), // its own version: a cut-short ACCEPT
+      '\u0002\u0005',
+    ] as Frame[])
+      expect((await requesterGets(reply)).result).toBe('PROTOCOL');
+    for (const hello of [fromVersion(0x02, 5), new Uint8Array([0x01]).buffer]) {
+      const p = pair();
+      const holder = outcome(secureChannel(p.holder, 'holder', auths.holder));
+      p.requester.send(hello);
+      expect(await holder).toBe('PROTOCOL');
+      expect(p.holder.sent).toEqual([]);
+    }
+    expect(isOutdated()).toBe(false);
   });
 });

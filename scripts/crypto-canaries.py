@@ -8,8 +8,10 @@ Each break must turn at least one test red: the attack tests (*.attacks.test.ts,
 apps/server/test/attacks.test.ts, abuse.test.ts), the trust store's and the server's session and
 device tests. The crypto (CRYPTO.md) and the hardening (HARDENING.md) both have breaks here.
 Each mutation must match exactly once. Backups live inside the repo (.canary-backup/), every file is
-restored and compared byte for byte after its run, and every test run is capped in memory and time
-(systemd-run, Linux). See CRYPTO.md.
+restored and compared byte for byte after its run, and every test run is capped in time, and in
+memory too where systemd can do it (a systemd user session; CI runners usually have none, so there
+the runs are only time-capped; CANARY_CAP=none forces that). See CRYPTO.md. CI runs this before
+the tests; the exit code is non-zero if any break goes uncaught or any file fails to restore.
 """
 import filecmp
 import json
@@ -17,20 +19,40 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
+STARTED = time.monotonic()
 ROOT = os.getcwd()
 BACKUP = os.path.join(ROOT, '.canary-backup')
 OUT = sys.argv[1]
-CAP = ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=3G', '-p', 'MemorySwapMax=0',
-       'timeout', '300']
+TIME_CAP = ['timeout', '300']
+
+
+def systemd_scopes_work():
+    """True if `systemd-run --user --scope` works here (it needs a systemd user session)."""
+    try:
+        return subprocess.run(['systemd-run', '--user', '--scope', '-q', 'true'], timeout=15,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+if os.environ.get('CANARY_CAP') != 'none' and systemd_scopes_work():
+    CAP = ['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=3G', '-p', 'MemorySwapMax=0',
+           *TIME_CAP]
+else:
+    CAP = TIME_CAP
+    print('no systemd scopes (or CANARY_CAP=none): test runs are only time-capped, not memory-capped',
+          flush=True)
 WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts',
-                    'src/features/devices/trust.test.ts'])
+                    'src/features/media/serve.attacks.test.ts', 'src/features/devices/trust.test.ts'])
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
-                          'test/abuse.test.ts'])
+                          'test/abuse.test.ts', 'test/relay.attacks.test.ts'])
 
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
 FETCH = 'apps/web/src/features/media/fetch.ts'
+SERVE = 'apps/web/src/features/media/serve.ts'
 TRUST = 'apps/web/src/features/devices/trust.ts'
 AUTH = 'apps/server/src/auth.ts'
 DEVICES = 'apps/server/src/services/devices.ts'
@@ -40,6 +62,8 @@ APP = 'apps/server/src/app.ts'
 CONFIG = 'apps/server/src/config.ts'
 LIMITS = 'apps/server/src/limits.ts'
 USERS = 'apps/server/src/services/users.ts'
+RELAY = 'apps/server/src/relay.ts'
+MEDIA = 'apps/server/src/services/media.ts'
 
 MUTATIONS = [
     ('Encryption becomes a no-op (plaintext on the wire)', WEB, [
@@ -47,6 +71,11 @@ MUTATIONS = [
          '(void params(iv), void k, plain.slice()),'),
         (PQC, 'new Uint8Array(await crypto.subtle.decrypt(params(iv), k, sealed as BufferSource)),',
          '(void params(iv), void k, sealed.slice()),')]),
+    ('Encryption becomes a no-op on plain HTTP (the JavaScript cipher)', WEB, [
+        (PQC, 'seal: async (iv, plain) => gcm(k, iv).encrypt(plain),',
+         'seal: async (iv, plain) => (void gcm(k, iv), plain.slice()),'),
+        (PQC, 'open: async (iv, sealed) => gcm(k, iv).decrypt(sealed),',
+         'open: async (iv, sealed) => (void gcm(k, iv), sealed.slice()),')]),
     ('Both directions share one nonce space', WEB, [
         (SECURE, "const out = role === 'requester' ? FROM_REQUESTER : FROM_HOLDER;", 'const out = FROM_REQUESTER;'),
         (SECURE, "const into = role === 'requester' ? FROM_HOLDER : FROM_REQUESTER;", 'const into = FROM_REQUESTER;')]),
@@ -60,6 +89,8 @@ MUTATIONS = [
          "return (void transcriptHash, void binding, void hello, void accept, kdf('media', shared, new Uint8Array(0)));")]),
     ('The handshake version is not checked', WEB, [
         (SECURE, 'bytes[1] !== HANDSHAKE_VERSION', 'false')]),
+    ('A tab on an older handshake version isn’t told to reload', WEB, [
+        (SECURE, 'markOutdated();', 'void markOutdated;')]),
     ('The key-derivation label ignores the job', WEB, [
         (PQC, 'concatBytes(new TextEncoder().encode(`jessdek/v1/${context}`), SEPARATOR, extra)',
          'concatBytes(new TextEncoder().encode(`jessdek/v1/media`), SEPARATOR, extra)'), ]),
@@ -95,6 +126,18 @@ MUTATIONS = [
     ('The received file’s hash is not checked', WEB, [
         (FETCH, "if (result.digest !== expected.digest) return fail('HASH', 'HASH');",
          "if (false as boolean) return fail('HASH', 'HASH');")]),
+    ('A holder can stall a download forever (no progress check)', WEB, [
+        (FETCH, "if (left === 0 || moved < Math.min(MIN_PROGRESS_BYTES, left)) return fail('SLOW');",
+         "if ((void left, void moved, false as boolean)) return fail('SLOW');")]),
+    ('A holder can put off starting forever (no deadline for `head`)', WEB, [
+        (FETCH, "headBy = setTimeout(() => fail('SLOW'), TRANSFER_IDLE_MS);",
+         "headBy = setTimeout(() => undefined, TRANSFER_IDLE_MS);")]),
+    ('A requester can hold a serve slot forever (no progress check)', WEB, [
+        (SERVE, 'if (left > 0 && now - windowStart < Math.min(MIN_PROGRESS_BYTES, left)) return finish();',
+         'if ((void left, void now, false as boolean)) return finish();')]),
+    ('A requester that never asks keeps the holder’s channel open', WEB, [
+        (SERVE, 'const asked = setTimeout(finish, TRANSFER_IDLE_MS);',
+         'const asked = setTimeout(() => undefined, TRANSFER_IDLE_MS);')]),
     ('Session tokens: any HMAC algorithm accepted', SERVER, [
         (AUTH, "{ algorithms: ['HS256'] }", '{}')]),
     ('Session tokens: signature not verified', SERVER, [
@@ -105,6 +148,9 @@ MUTATIONS = [
         (AUTH, 'return await verify(argon, password);',
          'return (await verify(argon, password)) || true;')]),
     # The pepper: argon2id hashes sealed with AES-256-GCM under a key outside the database.
+    ('Sign-in skips the password check for an account that doesn’t exist (timing)', SERVER, [
+        (USERS, '    : (await burnPasswordCheck(password), false);',
+         '    : (void burnPasswordCheck, false);')]),
     ('Passwords: a bare argon2id hash (no pepper) is accepted', SERVER, [
         (AUTH, 'if (!stored.startsWith(prefix)) return null;',
          "if (!stored.startsWith(prefix)) return stored.startsWith('$argon2') ? stored : null;")]),
@@ -139,6 +185,30 @@ MUTATIONS = [
     ('A socket still acts for its session after the session ends', SERVER, [
         (APP, 'const live = s && socketIsLive(s.sessionId, socket) ? s : null;',
          'const live = (void socketIsLive, s ?? null);')]),
+    # The media relay, attacked through the real server (test/relay.attacks.test.ts).
+    ('Relay: anyone signed in can join with a peer id they know', SERVER, [
+        (RELAY, '    getPeer(peerId)?.userId === userId &&\n    relay.users[side] === userId &&\n', '')]),
+    ('Relay: a second connection can take a side already joined', SERVER, [
+        (RELAY, '    relay.users[side] === userId &&\n    !relay.sockets[side];',
+         '    relay.users[side] === userId;')]),
+    ('Relay: a page on another site can join', SERVER, [
+        (RELAY, '  if (!sameOrigin(req)) return deny(socket);', '  void sameOrigin;')]),
+    ('Relay: the requester’s 64 KiB budget isn’t enforced', SERVER, [
+        (RELAY, "const cap = from === 'b' ? relay.maxBytes : MAX_REQUESTER_BYTES;",
+         "const cap = from === 'b' ? relay.maxBytes : (void MAX_REQUESTER_BYTES, Infinity);")]),
+    ('Relay: the holder may send more than the file', SERVER, [
+        (RELAY, "const cap = from === 'b' ? relay.maxBytes : MAX_REQUESTER_BYTES;",
+         "const cap = from === 'b' ? Infinity : MAX_REQUESTER_BYTES;")]),
+    ('Relay: frames of any size', SERVER, [
+        (RELAY, 'maxPayload: MAX_FRAME', 'maxPayload: (void MAX_FRAME, 0)')]),
+    ('Relay: a silent relay stays open', SERVER, [
+        (RELAY, 'setTimeout(() => close(relay, RELAY_CLOSE.timeout), relayTimeouts.idleMs)',
+         'setTimeout(() => void relay, relayTimeouts.idleMs)')]),
+    ('Relay: signing out leaves its relays open', SERVER, [
+        (APP, '          if (getPeer(peerId)?.socket === ctx.extra.socket) closeRelaysOf(peerId);\n', '')]),
+    ('Relay: no cap on relays at once', SERVER, [
+        (MEDIA, 'relayCountFor(userId) >= MAX_CONCURRENT_RELAYS',
+         '(void relayCountFor, void MAX_CONCURRENT_RELAYS, false)')]),
     # Abuse (HARDENING.md §2–3).
     ('Any client may set its address with X-Forwarded-For', SERVER, [
         (CONFIG, "z.string().default('loopback,linklocal,uniquelocal')", "z.string().default('true')")]),
@@ -167,10 +237,14 @@ MUTATIONS = [
 def run(target):
     cwd, files = target
     report = os.path.join(BACKUP, 'report.json')
+    if os.path.exists(report):
+        os.remove(report)  # never read the last run's report if this run dies before writing one
     env = dict(os.environ)
     subprocess.run(CAP + ['npx', 'vitest', 'run', *files, '--reporter=json', f'--outputFile={report}',
                           '--testTimeout=15000'], cwd=os.path.join(ROOT, cwd), env=env,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not os.path.exists(report):
+        raise SystemExit(f'no test report from {cwd} (killed by the time cap, or vitest did not start)')
     data = json.load(open(report))
     failed = [a['fullName'] for t in data['testResults'] for a in t['assertionResults']
               if a['status'] == 'failed']
@@ -199,10 +273,14 @@ for name, target, edits in MUTATIONS:
             open(f, 'w').write(text.replace(old, new, 1))
         failed, total, _ = run(target)
     finally:
-        for f in files:
-            shutil.copy2(os.path.join(BACKUP, os.path.basename(f) + '.orig'), f)
-            if not filecmp.cmp(f, os.path.join(BACKUP, os.path.basename(f) + '.orig'), shallow=False):
-                raise SystemExit(f'RESTORE FAILED for {f}')
+        unrestored = []
+        for f in files:  # restore every file before giving up on any
+            original = os.path.join(BACKUP, os.path.basename(f) + '.orig')
+            shutil.copy2(original, f)
+            if not filecmp.cmp(f, original, shallow=False):
+                unrestored.append(f)
+        if unrestored:
+            raise SystemExit(f'RESTORE FAILED for {unrestored}')
     results.append({'mutation': name, 'failed': failed, 'total': total})
     print(f'{len(failed):2d} red  {name}', flush=True)
     if not failed:
@@ -211,5 +289,7 @@ for name, target, edits in MUTATIONS:
 json.dump(results, open(OUT, 'w'), indent=1)
 shutil.rmtree(BACKUP)
 print('all files restored and verified; backups removed')
+print(f'{len(MUTATIONS) - len(missed)} of {len(MUTATIONS)} breaks caught, '
+      f'{time.monotonic() - STARTED:.0f} s ({(time.monotonic() - STARTED) / 60:.1f} min) in total')
 if missed:
     raise SystemExit(f'NOT CAUGHT by any attack test: {missed}')

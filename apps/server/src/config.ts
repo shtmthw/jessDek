@@ -11,15 +11,15 @@ const schema = z.object({
   PORT: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(65535).default(4000)),
   HOST: z.preprocess(blankToUndefined, z.string().default('0.0.0.0')),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
-  // The HMAC key for session cookies. Grover's algorithm would halve a key's strength on a quantum
-  // computer, so it needs 256 bits or more of randomness: `openssl rand -hex 32` gives exactly that.
-  JWT_SECRET: z.preprocess(
-    blankToUndefined,
-    z
-      .string()
-      .min(32, 'JWT_SECRET must be at least 32 characters (make one with: openssl rand -hex 32)')
-      .optional(),
-  ),
+  // The HMAC-SHA-256 key that signs session cookies. A token must also name a live server-side
+  // session (HARDENING.md §1), so a leaked secret alone can't forge a cookie. Only the length is
+  // checked (32 characters or more, below), not the randomness, so make it random:
+  // `openssl rand -hex 32` gives 64 hex characters = 256 random bits, which keep 128-bit security
+  // against Grover's algorithm. Given directly or in a file (JWT_SECRET_FILE); the Docker image
+  // makes one in its own volume. Unset: a random secret per start, so everyone is signed out on
+  // every restart.
+  JWT_SECRET: z.preprocess(blankToUndefined, z.string().optional()),
+  JWT_SECRET_FILE: z.preprocess(blankToUndefined, z.string().optional()),
   // The password pepper: an AES-256-GCM key that encrypts every stored argon2id hash. It lives
   // outside the database, so a leaked database alone can't be cracked. Exactly 32 random bytes as
   // 64 hex characters (`openssl rand -hex 32`), given directly or in a file (Docker secrets; the
@@ -134,14 +134,36 @@ function parseTrustProxy(
     .filter(Boolean);
 }
 
+/** Values that ship in the repo as examples. Anyone can read them, so they are never a secret. */
+const REFUSED_JWT_SECRETS = ['change-me-to-a-long-random-string'];
+
+// JWT_SECRET wins over JWT_SECRET_FILE, like the pepper. Either way the value must be long enough.
 let jwtSecret = env.JWT_SECRET;
-if (!jwtSecret) {
+if (jwtSecret === undefined && env.JWT_SECRET_FILE) {
+  try {
+    jwtSecret = readFileSync(env.JWT_SECRET_FILE, 'utf8').trim();
+  } catch {
+    console.error(`Invalid configuration:\n  - JWT_SECRET_FILE: can't read ${env.JWT_SECRET_FILE}`);
+    process.exit(1);
+  }
+}
+if (jwtSecret === undefined) {
   if (env.NODE_ENV === 'production') {
     console.warn(
-      '[config] JWT_SECRET is not set. Using a random secret: everyone is signed out on every restart. Set JWT_SECRET to keep sessions.',
+      '[config] JWT_SECRET is not set. Using a random secret: everyone is signed out on every restart. The Docker image keeps one in /app/secrets; otherwise set JWT_SECRET or JWT_SECRET_FILE (openssl rand -hex 32).',
     );
   }
   jwtSecret = randomBytes(32).toString('hex');
+} else if (jwtSecret.length < 32) {
+  console.error(
+    'Invalid configuration:\n  - JWT_SECRET must be at least 32 characters (make one with: openssl rand -hex 32)',
+  );
+  process.exit(1);
+} else if (REFUSED_JWT_SECRETS.includes(jwtSecret)) {
+  console.error(
+    'Invalid configuration:\n  - JWT_SECRET: still the example value from .env.example. Make one with: openssl rand -hex 32',
+  );
+  process.exit(1);
 }
 
 export const config = {

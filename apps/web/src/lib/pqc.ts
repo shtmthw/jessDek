@@ -15,6 +15,9 @@ import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
  * and video transfers today, chat messages next. Changing an algorithm means changing it here, for
  * everything at once. See CRYPTO.md.
  *
+ * `@noble/post-quantum` is used until WebCrypto supports ML-KEM and ML-DSA, then `kem` and `sign`
+ * move to it (CRYPTO.md §1). ML-DSA-87 has no classical half, so check for an audit on each upgrade.
+ *
  * Only the media layer imports this, and it's loaded with the first transfer, so the app's first
  * paint carries none of it. Anything that has to run earlier (hashing files) lives in digest.ts,
  * which this file builds on, and which never imports this one.
@@ -86,6 +89,10 @@ export interface Aead {
  * against Grover's algorithm. Runs through WebCrypto (hardware-accelerated, off the main thread).
  * Plain-HTTP pages have no `crypto.subtle`, so they use the same cipher in JavaScript: identical
  * output, about 20× slower, and only downloaded there.
+ *
+ * There is no AAD (additional authenticated data) parameter because media doesn't need one: each
+ * transfer's key and nonces already bind its context. Message encryption must add an AAD parameter
+ * here (both backends) and always use it, and switch on the 18 Wycheproof AAD vectors (CRYPTO.md §3).
  */
 export async function aes256gcm(
   key: Uint8Array,

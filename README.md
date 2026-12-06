@@ -31,13 +31,13 @@ The defaults are fine for a quick trial. For anything longer-lived, set your own
 
 ```bash
 curl -O https://raw.githubusercontent.com/shtmthw/jessDek/master/.env.example
-cp .env.example .env     # then set JWT_SECRET and POSTGRES_PASSWORD
+cp .env.example .env     # then set POSTGRES_PASSWORD
 docker compose up -d
 ```
 
 To stop, run `docker compose down`. Your data is kept in the `realtime_db` volume; add `-v` to delete it. (The volume keeps the name it had before the app was called jessDek, so existing installs carry their data over.)
 
-The password pepper (see `PASSWORD_PEPPER` below) is generated on first start and kept in its own volume, `jessdek_secrets`, apart from the database. **Back it up together with the database**: without it nobody can sign in, and the server refuses to start if the database's passwords were sealed under a different one. To read it: `docker compose exec app cat /app/secrets/password-pepper`. Upgrading from an older version seals every existing password hash on the first start.
+The password pepper (see `PASSWORD_PEPPER` below) is generated on first start and kept in its own volume, `jessdek_secrets`, apart from the database. **Back it up together with the database**: without it nobody can sign in, and the server refuses to start if the database's passwords were sealed under a different one. To read it: `docker compose exec app cat /app/secrets/password-pepper`. Upgrading from an older version seals every existing password hash on the first start. The session secret (`JWT_SECRET`) is generated on first start and kept in the same volume, so everyone stays signed in across restarts; losing it only signs everyone out.
 
 ### Rotating the pepper
 
@@ -149,7 +149,7 @@ Set these in `.env` next to `docker-compose.yml`.
 | Variable             | Default     | Description                                                                                                                                                    |
 | -------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `APP_PORT`           | `8080`      | Port the app is published on                                                                                                                                   |
-| `JWT_SECRET`         | _(random)_  | Signs session cookies. At least 32 characters (`openssl rand -hex 32`). If unset, a random secret is generated at startup, so everyone is signed out whenever the container restarts                            |
+| `JWT_SECRET`         | _(generated)_ | Signs session cookies. At least 32 characters, and random: `openssl rand -hex 32`. Shorter values, and the placeholder from `.env.example`, are refused at startup. If unset, the Docker image generates one into the `jessdek_secrets` volume and keeps it. `JWT_SECRET_FILE` reads it from a file instead. Outside Docker, unset means a random secret per start, so everyone is signed out whenever the server restarts |
 | `POSTGRES_PASSWORD`  | `realtime`  | Database password                                                                                                                                              |
 | `PASSWORD_PEPPER`    | _(generated)_ | 64 hex characters (`openssl rand -hex 32`). Encrypts every stored password hash (argon2id, then AES-256-GCM), so a copy of the database alone can't be cracked. If unset, the Docker image generates one into the `jessdek_secrets` volume. `PASSWORD_PEPPER_FILE` reads it from a file instead. Keep it out of the database's backups' location, but back it up: changing or losing it locks everyone out |
 | `PASSWORD_PEPPER_PREVIOUS` | _(none)_ | Peppers being rotated out, comma-separated. At startup every password hash sealed under one of them is re-sealed under `PASSWORD_PEPPER`; remove it after that start. See [Rotating the pepper](#rotating-the-pepper) |
@@ -164,7 +164,7 @@ Set these in `.env` next to `docker-compose.yml`.
 
 ### Behind a reverse proxy
 
-If you put jessDek behind Caddy, nginx or Traefik, the proxy must forward WebSocket upgrades on `/graphql` **and `/media-relay`**, and preserve the `Host` header. Serve it over HTTPS and set `COOKIE_SECURE=true`. Plain HTTP is insecure: the page's own code arrives unauthenticated, so anyone on the path can swap in code that reads everything, and encryption only stops passive recording.
+If you put jessDek behind Caddy, nginx or Traefik, the proxy must forward WebSocket upgrades on `/graphql` **and `/media-relay`**, and preserve the `Host` header. Serve it over HTTPS and set `COOKIE_SECURE=true`. Plain HTTP is insecure: the page's own code arrives unauthenticated, so anyone on the path can swap in code that reads everything, and encryption only stops passive recording. jessDek still works over plain HTTP, but it says so: a warning shows above the sign-in form and a banner stays across the top of the app on every plain-HTTP page (not on `localhost`).
 
 Photos and videos are encrypted by the browsers themselves whatever the proxy does (see [CRYPTO.md](CRYPTO.md)). Everything else (messages, sign-ins) is protected by the proxy's TLS. To keep that safe from a quantum computer decrypting recorded traffic later, the proxy should offer the hybrid key exchange `X25519MLKEM768`, which current browsers already use. Caddy 2.10+ does by default, and so does nginx built against OpenSSL 3.5+. To check (with OpenSSL 3.5+ on your machine): `openssl s_client -groups X25519MLKEM768 -connect your.host:443 </dev/null`. It should connect and report `Negotiated TLS1.3 group: X25519MLKEM768`.
 

@@ -48,8 +48,12 @@ export async function openDirect(page: Page, username: string) {
   await page.getByRole('button', { name: 'New chat' }).first().click();
   await page.getByLabel('Search people by username').fill(username.slice(0, 6));
   await page.getByRole('button', { name: new RegExp(`@${username}`) }).click();
+  // An empty chat can show both at once (the log and its "Say hi" prompt): either will do.
   await expect(
-    page.getByRole('log', { name: 'Messages' }).or(page.getByText(/Say hi to/)),
+    page
+      .getByRole('log', { name: 'Messages' })
+      .or(page.getByText(/Say hi to/))
+      .first(),
   ).toBeVisible();
 }
 

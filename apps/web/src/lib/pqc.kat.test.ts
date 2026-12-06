@@ -41,7 +41,8 @@ const groups = (wycheproofFile as unknown as { testGroups: AeadGroup[] }).testGr
 // The vendored groups are 256-bit keys with 12-byte IVs and 16-byte tags, which is what we use.
 const shape = groups.map((g) => [g.keySize, g.ivSize, g.tagSize]);
 // `aes256gcm` takes no additional authenticated data (the transfer protocol uses none), so only
-// the vectors without any can run.
+// the vectors without any can run. When `aes256gcm` gains AAD for message encryption (CRYPTO.md §3),
+// run all 66 here, on both backends.
 const vectors = groups.flatMap((g) => g.tests).filter((t) => t.aad === '');
 const valid = vectors.filter((t) => t.result === 'valid');
 const invalid = vectors.filter((t) => t.result === 'invalid');

@@ -8,11 +8,14 @@ type Frame = string | ArrayBuffer;
  * Test-only: two connected channel ends. Delivery is one frame per macrotask, so a fast sender
  * really does build up `bufferedAmount` and has to respect backpressure. `dropAfter` closes the
  * pipe once that many file bytes have been delivered. `setTamper` makes the pipe act like a hostile
- * relay: each frame in flight, either way, is replaced by whatever the function returns.
+ * relay: each frame in flight, either way, is replaced by whatever the function returns. `metered`
+ * makes the requester a slow reader: frames from the holder wait, counted in its `bufferedAmount`,
+ * until `take(bytes)` makes room for them.
  */
-export function pair({ dropAfter = Infinity } = {}) {
+export function pair({ dropAfter = Infinity, metered = false } = {}) {
   let delivered = 0;
   let tamper: ((frame: Frame) => Frame[]) | null = null;
+  let allowance = metered ? 0 : Infinity; // holder → requester bytes the requester will take
   class End implements Channel {
     other!: End;
     bufferedAmount = 0;
@@ -40,12 +43,15 @@ export function pair({ dropAfter = Infinity } = {}) {
       }
     }
     private pump() {
-      const data = this.queue.shift();
-      if (data === undefined || this.dead) {
+      const data = this.queue[0];
+      // Nothing to send, or (metered) the reader hasn't made room for the next frame.
+      if (data === undefined || this.dead || (this === holder && size(data) > allowance)) {
         this.pumping = false;
         if (this.closed) this.fireClose();
         return;
       }
+      this.queue.shift();
+      if (this === holder) allowance -= size(data);
       const before = this.bufferedAmount;
       this.bufferedAmount -= size(data);
       if (
@@ -56,6 +62,12 @@ export function pair({ dropAfter = Infinity } = {}) {
       if (typeof data !== 'string') delivered += data.byteLength;
       for (const frame of tamper ? tamper(data) : [data]) this.other.onmessage?.(frame);
       if (delivered >= dropAfter) return this.kill();
+      setTimeout(() => this.pump(), 0);
+    }
+    /** Starts delivering again after `take` made room (metered pipes). */
+    kick() {
+      if (this.pumping || this.dead || this.queue.length === 0) return;
+      this.pumping = true;
       setTimeout(() => this.pump(), 0);
     }
     /** Like the real thing: what was already sent is still delivered, then both ends close. */
@@ -85,7 +97,16 @@ export function pair({ dropAfter = Infinity } = {}) {
   const requester = new End();
   holder.other = requester;
   requester.other = holder;
-  return { holder, requester, setTamper: (fn: typeof tamper) => (tamper = fn) };
+  return {
+    holder,
+    requester,
+    setTamper: (fn: typeof tamper) => (tamper = fn),
+    /** Metered pipes: the requester makes room for `bytes` more from the holder. */
+    take: (bytes: number) => {
+      allowance += bytes;
+      holder.kick();
+    },
+  };
 }
 
 /** Test-only: a device with a real ML-DSA-87 key pair. */

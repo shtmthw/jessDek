@@ -12,8 +12,9 @@ export const SESSION_COOKIE = 'rt_session';
  */
 export const SESSION_IDLE_S = 60 * 60 * 24 * 30;
 
-// HMAC-SHA-256 is symmetric, so quantum computers don't break it: with JWT_SECRET's 256-bit
-// minimum it keeps 128-bit security even against Grover's algorithm (see config.ts).
+// HMAC-SHA-256 is symmetric, so quantum computers don't break it: with a random 256-bit secret
+// (`openssl rand -hex 32`, or the one the Docker image makes) it keeps 128-bit security even
+// against Grover's algorithm. config.ts checks the length only, not the randomness.
 const secret = new TextEncoder().encode(config.jwtSecret);
 
 /**
@@ -97,12 +98,18 @@ export async function verifyPassword(
 }
 
 // Verified against when the account does not exist, so response time doesn't reveal which
-// identifiers are registered.
+// identifiers are registered (the timing attack in test/attacks.test.ts).
 let dummyHash: Promise<string> | undefined;
+const dummy = () => (dummyHash ??= hashPassword('not-a-real-password', 'nobody'));
 export async function burnPasswordCheck(password: string): Promise<void> {
-  dummyHash ??= hashPassword('not-a-real-password', 'nobody');
-  await verifyPassword(await dummyHash, password, 'nobody');
+  await verifyPassword(await dummy(), password, 'nobody');
 }
+
+/**
+ * Makes the dummy hash at startup. Otherwise the first sign-in for a missing account would also
+ * pay for hashing it, taking twice as long as any other, and so say the account doesn't exist.
+ */
+export const preparePasswordCheck = async (): Promise<void> => void (await dummy());
 
 /**
  * Run at startup, before the server takes requests. Seals any bare argon2id hash (accounts from

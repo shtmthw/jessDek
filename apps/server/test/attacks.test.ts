@@ -1,10 +1,11 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { verify as argon2Verify } from '@node-rs/argon2';
 import { SignJWT } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   argon2Hash,
   hashPassword,
+  preparePasswordCheck,
   readSession,
   resealPasswordHashes,
   signSession,
@@ -12,6 +13,7 @@ import {
 } from '../src/auth.js';
 import { config } from '../src/config.js';
 import { prisma } from '../src/db.js';
+import { signIn, signUp } from '../src/services/users.js';
 
 /**
  * Fail checks for the server's cryptography: each test plays an attacker, and the attack must
@@ -298,5 +300,59 @@ describe('rotating the pepper (PASSWORD_PEPPER_PREVIOUS)', () => {
     } finally {
       await prisma.user.deleteMany({ where: { id: { in: [user.id, copied.id] } } });
     }
+  });
+});
+
+/**
+ * Timing. An attacker who learns nothing from the answer can still time it. Sign-in says
+ * "Incorrect username/email or password" either way (api.test.ts), but if it skipped argon2id for an
+ * account that doesn't exist, it would answer in about a millisecond instead of tens, and so tell
+ * which usernames and emails are registered. Runs are interleaved and their medians compared, so one
+ * slow moment on a busy machine can't decide the result. (The ciphers and signatures themselves
+ * can't be timed meaningfully from JavaScript; CRYPTO.md says why.)
+ */
+describe('attack: tell which accounts exist from how long sign-in takes', () => {
+  const password = 'test-password-1';
+  const username = `timing_${Date.now() % 1e9}`;
+  let ip = 0;
+  const nextIp = () => `10.77.${(++ip >> 8) & 255}.${ip & 255}`; // stays under the sign-in limits
+  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
+  async function time(identifier: string, guess: string) {
+    const start = performance.now();
+    await signIn({ identifier, password: guess }, nextIp()).catch(() => undefined);
+    return performance.now() - start;
+  }
+
+  /** Median milliseconds for each kind of attempt, nine of each, taken in turn. */
+  let ms: { wrongPassword: number; noAccount: number; noCheck: number };
+  beforeAll(async () => {
+    await signUp({ username, email: `${username}@test.dev`, password }, '10.77.255.254');
+    await preparePasswordCheck(); // as the server does at startup
+    const runs = {
+      wrongPassword: [] as number[],
+      noAccount: [] as number[],
+      noCheck: [] as number[],
+    };
+    for (let i = 0; i < 9; i++) {
+      runs.wrongPassword.push(await time(username, 'wrong-password'));
+      runs.noAccount.push(await time(`nobody_${i}_${Date.now() % 1e6}`, 'wrong-password'));
+      runs.noCheck.push(await time(username, '')); // refused before any lookup or password check
+    }
+    ms = {
+      wrongPassword: median(runs.wrongPassword),
+      noAccount: median(runs.noAccount),
+      noCheck: median(runs.noCheck),
+    };
+  });
+  afterAll(() => prisma.user.deleteMany({ where: { username } }));
+
+  it('control: the stopwatch tells an attempt that skips the password check from one that runs it', () => {
+    expect(ms.noCheck).toBeLessThan(ms.wrongPassword / 4);
+  });
+
+  it('fails: an account that doesn’t exist answers as slowly as a wrong password', () => {
+    const ratio = ms.noAccount / ms.wrongPassword;
+    expect(ratio, JSON.stringify(ms)).toBeGreaterThan(0.5);
+    expect(ratio, JSON.stringify(ms)).toBeLessThan(2);
   });
 });

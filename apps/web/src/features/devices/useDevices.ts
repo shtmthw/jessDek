@@ -3,6 +3,7 @@ import {
   devicesFor,
   fingerprintFor,
   getDevice,
+  isStrict,
   onDeviceChange,
   onTrustChange,
   pendingFor,
@@ -58,6 +59,9 @@ function personDevices(userId: string): PersonDevices {
     changed: all.filter((d) => d.keyChanged),
   };
 }
+
+/** Whether "Approve every device myself" is on, kept up to date. */
+export const useStrict = (): boolean => useSyncExternalStore(onTrustChange, isStrict, () => false);
 
 // ---- "Not now": hidden until the page is reloaded ------------------------------------------
 

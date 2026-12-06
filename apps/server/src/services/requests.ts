@@ -151,7 +151,7 @@ const toInviteView = (row: InviteRow): InviteView => ({
 export async function listInvites(userId: string): Promise<InviteView[]> {
   const rows = await prisma.groupInvite.findMany({
     where: { userId, state: 'PENDING' },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { conversationId: 'desc' }], // a stable order for ties
     include: inviteInclude,
   });
   return rows.map(toInviteView);

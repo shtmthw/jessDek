@@ -1,5 +1,5 @@
 import { useMutation } from '@apollo/client';
-import { Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff, ShieldAlert } from 'lucide-react';
 import { AnimatePresence, motion, useAnimate } from 'motion/react';
 import { useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router';
@@ -8,6 +8,7 @@ import { Field, Input } from '@/components/Input';
 import { Logo } from '@/components/Logo';
 import { Segmented } from '@/components/Segmented';
 import { ME, SIGN_IN, SIGN_UP } from '@/lib/gql';
+import { INSECURE_BODY, INSECURE_TITLE, isInsecureContext } from '@/lib/insecure';
 import { prefersReducedMotion } from '@/lib/media';
 import { exit, spring } from '@/lib/motion';
 import { validateSignIn, validateSignUp } from './validation';
@@ -34,6 +35,22 @@ const enter = {
   animate: { opacity: 1, y: 0 },
   transition: spring.soft,
 };
+
+/** On plain HTTP the password is about to cross the network in the clear: say so before the form. */
+function InsecureNotice() {
+  return (
+    <div
+      role="alert"
+      className="mb-5 flex items-start gap-2.5 rounded-xl bg-danger/10 px-3.5 py-3 text-sm"
+    >
+      <ShieldAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
+      <p className="min-w-0">
+        <strong className="block font-semibold text-danger">{INSECURE_TITLE}</strong>
+        <span className="mt-0.5 block text-foreground">{INSECURE_BODY}</span>
+      </p>
+    </div>
+  );
+}
 
 export function AuthPage() {
   const navigate = useNavigate();
@@ -159,6 +176,8 @@ export function AuthPage() {
               { value: 'signup', label: 'Sign up' },
             ]}
           />
+
+          {isInsecureContext() ? <InsecureNotice /> : null}
 
           <div ref={card}>
             <form onSubmit={submit} noValidate className="space-y-4">

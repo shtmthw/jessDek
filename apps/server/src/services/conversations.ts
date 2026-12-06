@@ -125,7 +125,12 @@ const usernamesSchema = z
 
 const include = {
   themeSetBy: true,
-  invites: { include: { user: true, invitedBy: true }, orderBy: { createdAt: 'asc' } },
+  // Everyone invited at once shares a createdAt, so ties go by username (else their order was
+  // whatever the database returned, which changed from run to run).
+  invites: {
+    include: { user: true, invitedBy: true },
+    orderBy: [{ createdAt: 'asc' }, { user: { username: 'asc' } }],
+  },
   // Join order, with a tiebreak: automatic member colours follow it, so it must be stable.
   members: { include: { user: true }, orderBy: [{ joinedAt: 'asc' }, { userId: 'asc' }] },
   messages: {

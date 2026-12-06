@@ -1,5 +1,5 @@
 import { toast } from 'sonner';
-import { approve, reject } from '@/features/devices';
+import { approve, reject, verify } from '@/features/devices';
 import { retryUnavailable } from '@/features/media/downloads';
 
 /**
@@ -20,6 +20,30 @@ export async function approveDevice(
     });
   } else {
     toast.error('Couldn’t approve that device', {
+      description: 'It may have been removed, or its key changed.',
+    });
+  }
+  return ok;
+}
+
+/**
+ * Its code was compared with its owner's and they matched (HARDENING.md §4): approved, and marked
+ * verified. Only the screens where that's what the person just confirmed call this; a plain
+ * "Approve" is `approveDevice`.
+ */
+export async function verifyDevice(
+  userId: string,
+  deviceId: string,
+  label: string,
+): Promise<boolean> {
+  const ok = await verify(userId, deviceId).catch(() => false);
+  if (ok) {
+    retryUnavailable();
+    toast.success(`Verified ${label}`, {
+      description: 'The codes matched. Photos and videos can go to and from it now.',
+    });
+  } else {
+    toast.error('Couldn’t verify that device', {
       description: 'It may have been removed, or its key changed.',
     });
   }

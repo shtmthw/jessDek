@@ -46,7 +46,8 @@ COPY --from=build --chown=node:node /repo/apps/server/dist ./dist
 COPY --from=build --chown=node:node /repo/apps/server/prisma ./prisma
 COPY --from=build --chown=node:node /repo/apps/web/dist ./web
 COPY --chown=node:node docker-entrypoint.sh ./docker-entrypoint.sh
-# The password pepper's volume (docker-entrypoint.sh); a new named volume copies this ownership.
+# The secrets volume: the password pepper and the session secret (docker-entrypoint.sh); a new
+# named volume copies this ownership.
 RUN mkdir -p /app/secrets && chown node:node /app/secrets && chmod 700 /app/secrets
 
 USER node

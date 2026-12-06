@@ -24,7 +24,8 @@ type Status = 'hidden' | 'offline' | 'reconnecting' | 'back';
 
 /**
  * A small floating pill: appears only if the live connection has been down for a moment,
- * says so plainly, and confirms briefly when everything is back.
+ * says so plainly, and confirms briefly when everything is back. It floats over the app area
+ * (not the whole window), so when the InsecureBanner strip shows it sits below the strip.
  */
 export function ConnectionBanner() {
   const state = useConnectionState();
@@ -63,7 +64,7 @@ export function ConnectionBanner() {
   return (
     <div
       role="status"
-      className="pointer-events-none fixed inset-x-0 top-[max(0.75rem,env(safe-area-inset-top))] z-50 flex justify-center px-4"
+      className="pointer-events-none absolute inset-x-0 top-[max(0.75rem,env(safe-area-inset-top))] z-50 flex justify-center px-4"
     >
       <AnimatePresence>
         {status !== 'hidden' ? (

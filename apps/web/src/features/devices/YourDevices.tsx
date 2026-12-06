@@ -12,7 +12,9 @@ import { formatAgo } from '@/lib/time';
 import { approveDevice } from './decisions';
 import { StateChip } from './DeviceCodes';
 import { FingerprintCode } from './Fingerprint';
+import { StrictSwitch } from './StrictSwitch';
 import { useDevices, useNow, useOwnDeviceId } from './useDevices';
+import { VerifiedMark } from './VerifiedMark';
 
 const swap = {
   initial: { opacity: 0, y: 6 },
@@ -27,9 +29,23 @@ const ACTIVE_MS = 2 * 60_000;
 /**
  * Settings → Your devices: every browser signed in to your account, when it was added and last
  * seen, this one marked, each with its code. Removing a device signs its browser out for good
- * (HARDENING.md §1); removing this one signs you out here.
+ * (HARDENING.md §1); removing this one signs you out here. Under the list, the switch for
+ * approving every device of new contacts yourself (HARDENING.md §4).
  */
-export function YourDevices({
+export function YourDevices(props: {
+  userId: string;
+  /** Removing this device is signing out. */
+  onRemoveThis: () => Promise<void>;
+}) {
+  return (
+    <div className="space-y-4">
+      <DeviceList {...props} />
+      <StrictSwitch />
+    </div>
+  );
+}
+
+function DeviceList({
   userId,
   onRemoveThis,
 }: {
@@ -137,7 +153,10 @@ export function YourDevices({
                       You’re here
                     </span>
                   ) : entry ? (
-                    <StateChip device={entry} />
+                    <>
+                      <StateChip device={entry} />
+                      <VerifiedMark device={entry} />
+                    </>
                   ) : null}
                 </p>
                 <p className="text-xs text-muted-foreground">

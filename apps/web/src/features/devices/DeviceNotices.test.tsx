@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runSignOutHooks } from '@/lib/sessionHooks';
 import { DeviceNotices } from './DeviceNotices';
-import { approve, codeOf, entry, fake, reject } from './testkit';
+import { approve, codeOf, entry, fake, reject, verify } from './testkit';
 
 vi.mock('@/features/devices', async () => await import('./testkit'));
 const retry = vi.hoisted(() => vi.fn());
@@ -66,6 +66,7 @@ describe('DeviceNotices', () => {
     render(<DeviceNotices people={[bob]} />);
     await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
     expect(approve).toHaveBeenCalledWith('bob', 'b2');
+    expect(verify).not.toHaveBeenCalled(); // approving isn't comparing
     expect(retry).toHaveBeenCalledTimes(1);
     expect(toasts.success).toHaveBeenCalledWith(
       'Approved Bob’s new device',
@@ -159,14 +160,19 @@ describe('DeviceNotices', () => {
       expect(mine).toHaveAttribute('data-code', codeOf('me', 'mine'));
     });
 
-    it('approves from "They match"', async () => {
+    it('verifies from "They match": approved, and marked as compared', async () => {
       fake.set([pending('bob', 'b2')]);
       render(<DeviceNotices people={[bob]} />);
       await userEvent.click(screen.getByRole('button', { name: 'Compare code' }));
       const dialog = await screen.findByRole('dialog', { name: 'Compare codes' });
       await userEvent.click(within(dialog).getByRole('button', { name: /They match/ }));
-      expect(approve).toHaveBeenCalledWith('bob', 'b2');
+      expect(verify).toHaveBeenCalledWith('bob', 'b2');
+      expect(approve).not.toHaveBeenCalled();
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(fake.devices.find((d) => d.deviceId === 'b2')).toMatchObject({
+        state: 'trusted',
+        verified: true,
+      });
     });
 
     it('rejects from "They don’t match"', async () => {

@@ -1,6 +1,6 @@
 # Pull and run:   docker compose up -d      → http://localhost:8080
 # Works with zero configuration. For anything beyond a trial, copy .env.example to .env
-# and set JWT_SECRET and POSTGRES_PASSWORD.
+# and set POSTGRES_PASSWORD.
 # The database user, name and volume keep their original "realtime" names on purpose:
 # renaming them would cut existing installs off from their data.
 services:
@@ -28,7 +28,8 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://realtime:${POSTGRES_PASSWORD:-realtime}@db:5432/realtime
-      # Leave empty for a random secret per start (everyone is signed out on restart).
+      # Signs session cookies. Leave empty and the container makes one in the jessdek_secrets
+      # volume, kept across restarts. If you set it: at least 32 random characters (openssl rand -hex 32).
       JWT_SECRET: ${JWT_SECRET:-}
       # Encrypts stored password hashes. Leave empty and the container makes one in the
       # jessdek_secrets volume, apart from the database. Back that volume up with the database.
@@ -56,5 +57,6 @@ services:
 
 volumes:
   realtime_db:
-  # The password pepper (unless PASSWORD_PEPPER is set): kept apart from the database's volume.
+  # The password pepper (unless PASSWORD_PEPPER is set) and the session secret (unless JWT_SECRET is
+  # set): kept apart from the database's volume.
   jessdek_secrets:

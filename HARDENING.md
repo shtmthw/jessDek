@@ -43,6 +43,10 @@ out either; it just made a new key, and its contacts had to approve it again.
   address across accounts (30 / 15 min), per account across addresses (100 / hour). The last can
   lock an account out for up to an hour; that is the price of slowing down guessing from many
   machines.
+- **Sign-in timing:** a username or email nobody has still runs a full argon2id check (against a
+  dummy hash, `burnPasswordCheck`), so it answers as slowly as a wrong password and the stopwatch
+  doesn't say which accounts exist. The dummy hash is made at startup (`preparePasswordCheck`), not
+  on the first such sign-in, which would otherwise take twice as long.
 - **Sign-up:** `SIGNUPS_PER_HOUR` per address (default 20). Each runs argon2id.
 - **Pepper rotation:** `PASSWORD_PEPPER_PREVIOUS` (README, "Rotating the pepper").
   `resealPasswordHashes` re-seals at startup; an old pepper never opens a hash at sign-in, and a
@@ -58,6 +62,22 @@ out either; it just made a new key, and its contacts had to approve it again.
   socket.
 - **CSP:** `connect-src` allows this host's WebSockets only (it allowed any `ws:`/`wss:`), so script
   injected into the page can't open a socket elsewhere to send what it reads.
+- **Media relay** (`apps/server/src/relay.ts`): only the two devices it was opened for may join, each
+  side once, from this site's own pages. The requester may send 64 KiB in all (control messages);
+  the holder, the file's size plus framing and 64 KiB to spare (`maxRelayBytes`). Frames over 256 KiB, 30 s of silence, or either side's
+  socket closing (signing out included) end it for both. 4 relays at once per account, 10 per 10 s.
+- **A stalling holder** (`apps/web/src/features/media/fetch.ts`): any frame resets the 30 s idle
+  timer, so a holder could keep a download (one of the tab's 3) open forever by sending a byte, or
+  a control message, every 29 s. Now it must start (`head`) within 30 s of being asked, whatever
+  else it sends; from then on each 30 s must move the file on by 512 KiB, or to its end, and `done`
+  must follow the last byte within 30 s. Otherwise the holder is given up on (`SLOW`) and the
+  download resumes from another, keeping what arrived. 512 KiB per 30 s is about 17 KiB/s. The
+  window starts at `head`, not at the request, so a holder busy serving others can queue us first.
+- **A stalling requester** (`apps/web/src/features/media/serve.ts`), the mirror image: a requester
+  could hold the holder's channel open by never asking, or hold one of its 4 serve slots forever by
+  never reading (or reading a byte now and then), so four of them stopped it sharing with anyone.
+  Now it must ask within 30 s and then take the file at the same 512 KiB per 30 s, counted as bytes
+  that left the holder's buffer; otherwise the holder lets go and the slot goes to the next in line.
 
 ## 4. Trust on first look
 
@@ -69,17 +89,31 @@ The trust store (`apps/web/src/features/devices/trust.ts`) gained:
   nothing, so even the devices they have then wait for approval. It only affects people first seen
   after it's turned on.
 
-**Not built yet (UI):** Compare code's "They match · Approve" should call `verify`; a Verified mark
-in Device codes and Settings; a strict-mode switch in Settings → Your devices. `testkit.ts` already
-fakes `verify`, `isStrict` and `setStrict`.
+**The screens** (`apps/web/src/features/devices/`):
+
+- **Compare code:** "They match · Approve" calls `verify` (`verifyDevice` in `decisions.ts`, toast "Verified
+  …"). The plain **Approve** buttons (chat banner, Device codes, Your devices) still only `approve`:
+  nothing was compared there.
+- **Verified mark** (`VerifiedMark.tsx`): beside the standing chip in Device codes (the card and Group
+  info both open it) and in Settings → Your devices. Shown only while the device is trusted, its key
+  hasn't changed and it's `verified`; it pops in when a device becomes verified while the list is open.
+- **Approve every device myself** (`StrictSwitch.tsx`), under the list in Settings → Your devices. It
+  reads `isStrict()` through `useStrict` (re-rendering on `onTrustChange`) and calls `setStrict`. The
+  knob moves at once and slides back with a toast if saving fails.
 
 ## 5. Tests
 
 - Server: `test/sessions.test.ts` (copied cookies after sign-out, legacy and forged tokens, renewal,
   expiry, sweeps, the session cap, a socket that ignores its close), `test/abuse.test.ts` (query
   bombs over HTTP and WebSocket, socket and operation caps, spoofed `X-Forwarded-For`, sign-in and
-  sign-up floods), pepper rotation in `test/attacks.test.ts`, `test/config.test.ts`, and
-  `test/devices.test.ts` updated for session-bound devices.
-- Web: `gql.limits.test.ts`, `devices/trust.test.ts` (verify, strict mode).
-- `scripts/crypto-canaries.py` breaks each defence above on purpose (44 breaks in all, crypto
-  included) and fails unless a test catches every one.
+  sign-up floods), pepper rotation and sign-in timing in `test/attacks.test.ts`,
+  `test/relay.attacks.test.ts` (the relay's rules above, attacked through the real server and its
+  sockets), `test/config.test.ts`, and `test/devices.test.ts` updated for session-bound devices.
+- Web: `gql.limits.test.ts`, `devices/trust.test.ts` (verify, strict mode), the stalling holder in
+  `media/attacks.test.ts`, the stalling requester in `media/serve.attacks.test.ts`, and the
+  screens' tests (`CompareDialog`, `DeviceCodes`, `YourDevices`, `DeviceNotices`, `VerifiedMark`,
+  `StrictSwitch`) on `testkit.ts`.
+- End to end: everything in Chromium, and the encryption, device and media specs in Firefox too.
+- `scripts/crypto-canaries.py` breaks each defence above on purpose (60 breaks in all, crypto
+  included) and fails unless a test catches every one. CI runs it before the tests (master pushes
+  and pull requests).

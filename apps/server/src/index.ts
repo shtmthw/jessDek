@@ -1,5 +1,5 @@
 import { buildApp } from './app.js';
-import { resealPasswordHashes } from './auth.js';
+import { preparePasswordCheck, resealPasswordHashes } from './auth.js';
 import { config } from './config.js';
 import { prisma } from './db.js';
 import { startSessionSweeps } from './services/sessions.js';
@@ -17,6 +17,8 @@ try {
   console.error(`[auth] ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
 }
+// Before taking requests, so no sign-in pays for it (auth.ts).
+await preparePasswordCheck();
 
 const app = await buildApp();
 // Sessions unused for 30 days end, and their devices with them (services/sessions.ts).

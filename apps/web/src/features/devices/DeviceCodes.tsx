@@ -8,6 +8,7 @@ import { type DeviceEntry } from '@/features/devices';
 import { approveDevice, rejectDevice } from './decisions';
 import { FingerprintCode } from './Fingerprint';
 import { useDevices } from './useDevices';
+import { VerifiedMark } from './VerifiedMark';
 
 /** What to say about a device's standing, and in what tone. */
 export function stateOf(d: Pick<DeviceEntry, 'state' | 'keyChanged'>): {
@@ -84,7 +85,10 @@ export function DeviceCodesDialog({
             <li key={d.deviceId} className="space-y-2.5 px-1 py-3.5 first:pt-1 last:pb-1">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm font-medium">Added {formatAgo(d.createdAt)}</p>
-                <StateChip device={d} />
+                <span className="flex shrink-0 items-center gap-2">
+                  <VerifiedMark device={d} />
+                  <StateChip device={d} />
+                </span>
               </div>
               <FingerprintCode
                 userId={userId}

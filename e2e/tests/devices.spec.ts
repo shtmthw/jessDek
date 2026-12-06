@@ -325,9 +325,11 @@ test('a device whose key changed is blocked, with a warning and no way to approv
   await expect.poll(() => trustOf(a.page, bobId)).toEqual({ [bobDevice]: 'trusted' });
 
   // The server lists Bob's device under another key (it can't happen honestly: ids aren't reused).
+  // 2592 bytes like a real ML-DSA-87 key, ending in this device's own 16 so it's unique (keys are,
+  // and the database is shared by every browser's run of this test).
   runSql(
     e2eDatabaseUrl,
-    `UPDATE "Device" SET "publicKey" = decode(repeat('ab', 2592), 'hex') WHERE id = '${bobDevice}';`,
+    `UPDATE "Device" SET "publicKey" = decode(repeat('ab', 2576) || md5('${bobDevice}'), 'hex') WHERE id = '${bobDevice}';`,
   );
 
   // Alice's next look at the chat sees it.

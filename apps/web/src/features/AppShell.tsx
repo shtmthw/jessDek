@@ -53,6 +53,8 @@ import { useIsDesktop, useWindowWidth } from '@/lib/media';
 import { easeOut, spring } from '@/lib/motion';
 import { ChatView } from './chat/ChatView';
 import { ConnectionBanner } from './ConnectionBanner';
+import { InsecureBanner } from './InsecureBanner';
+import { OutdatedBanner } from './OutdatedBanner';
 import { ConversationList, sortConversations } from './conversations/ConversationList';
 import { isIncomingRequest } from './requests/inbox';
 import { InvitePage } from './requests/InvitePage';
@@ -381,110 +383,116 @@ export function AppShell() {
 
   return (
     <DeckProvider>
-      <div className="relative flex h-dvh w-full overflow-clip bg-background">
-        <motion.aside
-          ref={aside}
-          style={{ x: desktop || reduced ? 0 : listX }}
-          className="relative flex w-full shrink-0 flex-col border-border bg-surface md:w-80 md:border-r lg:w-96"
-        >
-          <header className="flex h-[calc(4rem+env(safe-area-inset-top))] shrink-0 items-center justify-between px-4 pt-[env(safe-area-inset-top)]">
-            <h1 className="flex items-center">
-              <Wordmark height={34} />
-              <span className="sr-only">Chats</span>
-            </h1>
-            <div className="-mr-1.5 flex items-center gap-1">
-              <NavLink
-                to="/discover"
-                aria-label="Discover"
-                title="Discover people who share your interests"
-                className={({ isActive }) =>
-                  cn(
-                    'inline-flex size-11 items-center justify-center rounded-xl transition-colors md:size-9',
-                    isActive
-                      ? 'bg-brand/10 text-brand-text'
-                      : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-                  )
-                }
-              >
-                <Compass className="size-5" />
-              </NavLink>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="New chat"
-                title={`New chat (${modKey()} K)`}
-                onClick={openNewChat}
-              >
-                <SquarePen className="size-5" />
-              </Button>
-            </div>
-          </header>
-
-          <ConversationList onNewChat={openNewChat} />
-
-          <NavLink
-            to="/settings"
-            title="Settings"
-            className={({ isActive }) =>
-              cn(
-                'mx-2 mb-[max(0.5rem,env(safe-area-inset-bottom))] mt-1 flex min-h-14 shrink-0 items-center gap-3 rounded-xl px-2.5 py-2 transition-colors',
-                isActive ? 'bg-muted' : 'hover:bg-muted/70',
-              )
-            }
+      <div className="flex h-dvh w-full flex-col bg-background">
+        {/* On plain HTTP only: a strip above everything, for the whole session. */}
+        <InsecureBanner />
+        {/* Once a newer jessDek is met (a photo or video handshake): until the reload. */}
+        <OutdatedBanner />
+        <div className="relative flex min-h-0 w-full flex-1 overflow-clip">
+          <motion.aside
+            ref={aside}
+            style={{ x: desktop || reduced ? 0 : listX }}
+            className="relative flex w-full shrink-0 flex-col border-border bg-surface md:w-80 md:border-r lg:w-96"
           >
-            <Avatar name={viewer.displayName} color={viewer.avatarColor} avatar={viewer.avatar} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-semibold">{viewer.displayName}</span>
-              <span className="block truncate text-xs text-muted-foreground">
-                @{viewer.username}
+            <header className="flex h-[calc(4rem+env(safe-area-inset-top))] shrink-0 items-center justify-between px-4 pt-[env(safe-area-inset-top)]">
+              <h1 className="flex items-center">
+                <Wordmark height={34} />
+                <span className="sr-only">Chats</span>
+              </h1>
+              <div className="-mr-1.5 flex items-center gap-1">
+                <NavLink
+                  to="/discover"
+                  aria-label="Discover"
+                  title="Discover people who share your interests"
+                  className={({ isActive }) =>
+                    cn(
+                      'inline-flex size-11 items-center justify-center rounded-xl transition-colors md:size-9',
+                      isActive
+                        ? 'bg-brand/10 text-brand-text'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                    )
+                  }
+                >
+                  <Compass className="size-5" />
+                </NavLink>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="New chat"
+                  title={`New chat (${modKey()} K)`}
+                  onClick={openNewChat}
+                >
+                  <SquarePen className="size-5" />
+                </Button>
+              </div>
+            </header>
+
+            <ConversationList onNewChat={openNewChat} />
+
+            <NavLink
+              to="/settings"
+              title="Settings"
+              className={({ isActive }) =>
+                cn(
+                  'mx-2 mb-[max(0.5rem,env(safe-area-inset-bottom))] mt-1 flex min-h-14 shrink-0 items-center gap-3 rounded-xl px-2.5 py-2 transition-colors',
+                  isActive ? 'bg-muted' : 'hover:bg-muted/70',
+                )
+              }
+            >
+              <Avatar name={viewer.displayName} color={viewer.avatarColor} avatar={viewer.avatar} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold">{viewer.displayName}</span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  @{viewer.username}
+                </span>
               </span>
-            </span>
-            <Settings className="size-[18px] text-muted-foreground" aria-label="Settings" />
-          </NavLink>
+              <Settings className="size-[18px] text-muted-foreground" aria-label="Settings" />
+            </NavLink>
 
-          {!desktop && !reduced ? (
-            <motion.div
-              aria-hidden
-              className="pointer-events-none absolute inset-0 bg-black/10 dark:bg-black/50"
-              style={{ opacity: listDim }}
-            />
-          ) : null}
-        </motion.aside>
-
-        {desktop ? (
-          <main className="relative flex min-w-0 flex-1 flex-col bg-background">
-            <PaneRoutes onNewChat={openNewChat} />
-          </main>
-        ) : (
-          <AnimatePresence
-            initial={false}
-            onExitComplete={() => {
-              paneX.set(width);
-              paneOpacity.set(1);
-            }}
-          >
-            {inPane ? (
-              <MobilePane
-                key="pane"
-                x={paneX}
-                opacity={paneOpacity}
-                reduced={reduced}
-                width={width}
-                location={location}
-                onBack={() => navigate('/')}
-                onNewChat={openNewChat}
+            {!desktop && !reduced ? (
+              <motion.div
+                aria-hidden
+                className="pointer-events-none absolute inset-0 bg-black/10 dark:bg-black/50"
+                style={{ opacity: listDim }}
               />
             ) : null}
-          </AnimatePresence>
-        )}
+          </motion.aside>
 
-        <ConnectionBanner />
-        <NewChatDialog open={newChatOpen} onOpenChange={setNewChatOpen} />
-        {welcome ? (
-          <Suspense fallback={null}>
-            <WelcomeDialog />
-          </Suspense>
-        ) : null}
+          {desktop ? (
+            <main className="relative flex min-w-0 flex-1 flex-col bg-background">
+              <PaneRoutes onNewChat={openNewChat} />
+            </main>
+          ) : (
+            <AnimatePresence
+              initial={false}
+              onExitComplete={() => {
+                paneX.set(width);
+                paneOpacity.set(1);
+              }}
+            >
+              {inPane ? (
+                <MobilePane
+                  key="pane"
+                  x={paneX}
+                  opacity={paneOpacity}
+                  reduced={reduced}
+                  width={width}
+                  location={location}
+                  onBack={() => navigate('/')}
+                  onNewChat={openNewChat}
+                />
+              ) : null}
+            </AnimatePresence>
+          )}
+
+          <ConnectionBanner />
+          <NewChatDialog open={newChatOpen} onOpenChange={setNewChatOpen} />
+          {welcome ? (
+            <Suspense fallback={null}>
+              <WelcomeDialog />
+            </Suspense>
+          ) : null}
+        </div>
       </div>
     </DeckProvider>
   );

@@ -1,4 +1,4 @@
-import { TransferError } from './fetch';
+import { resetSink, TransferError } from './fetch';
 import { PeerError } from './peer';
 
 const m = vi.hoisted(() => ({
@@ -184,6 +184,21 @@ describe('downloads', () => {
     downloads.ensure(a, 'FILE', 'c1');
     await until(() => status(a.digest) === 'ready');
     expect(m.openChannel.mock.calls.map((c) => c[0])).toEqual(['bad-tab', 'good-tab']);
+    expect(resetSink).toHaveBeenCalledWith(a.digest); // its bytes can't be trusted: start over
+  });
+
+  it('leaves a holder that stalls (SLOW) for another, keeping what arrived', async () => {
+    const a = att();
+    candidates(2);
+    m.waitForHave.mockImplementation(async (_req: string, exclude: Set<string>) =>
+      exclude.has('slow-tab') ? holder('good-tab') : holder('slow-tab'),
+    );
+    m.fetchOver.mockRejectedValueOnce(new TransferError('SLOW'));
+    downloads.ensure(a, 'FILE', 'c1');
+    await until(() => status(a.digest) === 'ready');
+    expect(m.openChannel.mock.calls.map((c) => c[0])).toEqual(['slow-tab', 'good-tab']);
+    // Slow isn't wrong: the bytes it did send are kept, and the next holder resumes after them.
+    expect(resetSink).not.toHaveBeenCalled();
   });
 
   it('gives up after three failed attempts', async () => {

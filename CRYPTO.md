@@ -39,6 +39,12 @@ covers the whole HELLO. Each side checks the other's signature with the key its 
 holds for that device, and sends nothing to, or answers nothing from, a device it doesn't trust.
 See "Device keys" below.
 
+**A tab on another version is told to reload.** A frame's first two bytes, tag ‖ version, keep their
+meaning in every version. A holder that gets another version's HELLO from a device it trusts answers
+with a 2-byte version notice, ACCEPT ‖ its version, and nothing else; both sides fail the handshake
+(VERSION), and the side with the lower version shows "Please reload". The notice is unsigned, so a
+relay can forge one, but it can only ask for a reload, never change what is accepted.
+
 **Keys are bound to their session.** A transfer's key comes from the shared secret and the SHA-384
 hash of the binding and the whole handshake (the HELLO and ACCEPT frames in full, signatures
 included), so a handshake altered in transit, or one meant for another request or device, ends in
@@ -54,17 +60,50 @@ verification vectors (the external, pure interface with context strings, which `
 **Attack tests** play an attacker against each job, and every attack must fail:
 `apps/web/src/lib/pqc.attacks.test.ts` (the primitives, including a quantum computer breaking either
 half of the key exchange, and forged ML-DSA signatures), `apps/web/src/features/media/attacks.test.ts`
-(eavesdroppers, an active pipe, handshake downgrades, a malicious holder, the man-in-the-middle by
-an active relay, forged and replayed signatures, unapproved devices, a key changing under a known
-device id) and `apps/server/test/attacks.test.ts` (session tokens and passwords, the pepper
-included). The man-in-the-middle used to succeed and was marked KNOWN GAP; since phase C1 it fails,
-and its control shows the same attack *with* both devices' private keys succeeds, so the signatures
-are what stop it. `scripts/crypto-canaries.py` breaks the crypto on purpose, one way at a time, and
-fails unless an attack test (or the server's device tests) catches each break. Run it after any
-change to the suite.
+(eavesdroppers, an active pipe, handshake downgrades, a malicious holder, a holder stalling a
+download, the man-in-the-middle by an active relay, forged and replayed signatures, unapproved
+devices, a key changing under a known device id),
+`apps/web/src/features/media/serve.attacks.test.ts` (a requester stalling a holder),
+`apps/server/test/attacks.test.ts` (session tokens and passwords, the pepper included, and timing
+sign-in to learn which accounts exist) and
+`apps/server/test/relay.attacks.test.ts` (the relay itself, through the real server: who may join,
+how much each side may send, idle and sign-out). The end-to-end tests run the encryption, device
+and media specs in both Chromium and Firefox. The man-in-the-middle used to succeed and was marked
+KNOWN GAP; since phase C1 it fails, and its control shows the same attack *with* both devices'
+private keys succeeds, so the signatures are what stop it. `scripts/crypto-canaries.py` breaks the
+crypto (and the relay's and sign-in's guards) on purpose, one way at a time, and fails unless an
+attack test (or the server's device tests) catches each break. Run it after any change to the
+suite. CI runs it on every master push and pull request, before the tests, so the suite is shown to
+have teeth before it is trusted.
 
 The ML-KEM code (`@noble/post-quantum`) hasn't had an independent audit yet. The P-384 half comes
 from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today's protection.
+ML-DSA-87 comes from the same library and has no classical half, so the device signatures rest on
+that library alone. The known-answer vectors (NIST ACVP for ML-KEM-1024 and ML-DSA-87, the CFRG's
+for MLKEM1024-P384) and the attack tests reduce that trust but don't remove it. **Decision
+(2026-12-06): keep `@noble/post-quantum` until browsers' WebCrypto supports ML-KEM and ML-DSA** (in
+Chromium and Firefox at least), then switch `kem` and `sign` in `apps/web/src/lib/pqc.ts` to it,
+which also lets the device key be non-extractable (§4 lists the readable seed as a known limit).
+The switch must keep every known-answer test, attack test and canary passing, and keep the wire
+format (or bump the handshake version). On every upgrade of the library, check whether an
+independent audit has been published.
+
+**Checking for WebCrypto support.** Whoever starts crypto work, and whoever upgrades the library,
+must check (the user asked for this). The proposal is the WICG "Modern Algorithms in the Web
+Cryptography API" (github.com/WICG/webcrypto-modern-algos): ML-KEM, ML-DSA, SLH-DSA,
+ChaCha20-Poly1305, SHA-3, Argon2 and more, with new methods (encapsulate, decapsulate,
+getPublicKey). Status on 2026-12-06: no browser has shipped it. Chromium has started implementing
+ML-KEM and ML-DSA (Chrome Platform Status); Mozilla reportedly started, with little recent activity;
+WebKit says it is looking at it (github.com/WebKit/standards-positions/issues/641); Cloudflare
+Workers shipped ML-KEM-768/1024 and ML-DSA-44/65/87 behind a flag (2026-09-28), but that is a server
+runtime, not a browser. jessDek needs **ML-KEM-1024 and ML-DSA-87** specifically (not just
+ML-KEM-768 or ML-DSA-65), in **Chromium and Firefox at least**, without a flag. The API must also
+cover what `pqc.ts` uses: ML-DSA with a FIPS 204 context string (`sign` uses `jessdek/v1/<context>`),
+and the hybrid key exchange MLKEM1024-P384. If WebCrypto only gives ML-KEM-1024 alone, the P-384
+half stays as it is and only the ML-KEM half moves, keeping the CFRG combiner and its known-answer
+vectors. Where to look: Chrome Platform Status (chromestatus.com, search "ML-DSA" and "Modern
+Algorithms"), MDN's browser-compatibility tables for SubtleCrypto, Firefox release notes, WebKit
+standards-positions #641, and the WICG repository above.
 
 ### Device keys
 
@@ -104,7 +143,7 @@ from the audited `@noble/curves`, so a bug on the ML-KEM side still leaves today
 | Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, bound to its handshake, every frame sealed, the handshake signed by both devices' ML-DSA-87 keys (`apps/web/src/features/media/secure.ts`) | Yes | Partly: ML-KEM-1024, ML-DSA-87, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the key exchange is CNSA 1.0, kept on purpose |
 | Device keys | **ML-DSA-87**, one per signed-in browser (`apps/web/src/features/devices`); public keys on the server (`Device`) | Yes | Yes |
 | File hashes (integrity of photos and videos) | **SHA-384** for every new file (`apps/web/src/lib/digest.ts`). Files sent before keep their SHA-256 hash: the server never had the bytes, so it can't re-hash them. A digest is lowercase hex, and its length says which algorithm made it: 96 characters is SHA-384, 64 is SHA-256 (`digestAlgorithm`). The server accepts only 96 on a new upload, and receivers check each file with its own algorithm | Yes (SHA-256 keeps 128-bit security even against quantum search) | Yes for new files. Files sent before still use SHA-256 |
-| Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters, naming a server-side session (a random UUID) that must still be live ([HARDENING.md](HARDENING.md) §1) | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
+| Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters, naming a server-side session (a random UUID) that must still be live ([HARDENING.md](HARDENING.md) §1). The Docker image generates the secret (256 random bits, kept in the `jessdek_secrets` volume). Only the length is checked, not the randomness, so a hand-made secret should come from `openssl rand -hex 32`; the placeholder in `.env.example` is refused | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
 | Passwords | Two layers (`apps/server/src/auth.ts`): **argon2id**, then the hash is encrypted with **AES-256-GCM** under a *pepper*, a key kept outside the database (`PASSWORD_PEPPER`, or a file; the Docker image keeps it in its own volume). The account id is bound in as associated data. A stolen database alone can't be cracked: every guess needs the pepper first. Older hashes are sealed at startup; a bare argon2id hash is never accepted, and the server won't start if hashes were sealed under another pepper. The pepper can be rotated (`PASSWORD_PEPPER_PREVIOUS`: hashes move to the new one at startup, and the old one never opens a hash at sign-in) | Yes: both layers are symmetric (Grover halves AES-256 to 128 bits) | argon2id isn't covered by CNSA 2.0 (its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays); AES-256 is |
 | Random ids and secrets | The browser's and Node's secure random generators | Yes | — |
 | HTTPS (your reverse proxy) | At best `X25519MLKEM768` | Yes, when the proxy offers it (README, "Behind a reverse proxy") | Not possible yet: browsers offer no ML-KEM-1024 key exchange and accept no ML-DSA certificates. Prefer the AES-256 cipher suite where the proxy allows it (nginx: `ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;`) |
@@ -127,6 +166,28 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   a message can't equal one derived for a transfer, even from the same secret. Each message is signed
   by the sending device with ML-DSA-87 (the device keys from phase C), so the server can't alter or
   forge one.
+- **Every encryption carries AAD, on top of the ciphertext.** Each AES-256-GCM call for a message
+  passes additional authenticated data (bytes GCM checks but doesn't encrypt) that names its
+  context, so a ciphertext moved anywhere else fails to decrypt, even though the server stores and
+  relays every message. At least: the label `jessdek/v1/message`, the conversation id, the message
+  id, the sending user and device, which field it is (body, caption, reply quote, attachment
+  details, reaction, edit…), and for groups the key's generation (it changes when someone leaves,
+  see the next bullet). Build it with `encodeFields` (length-prefixed), never by joining strings.
+  - The receiver builds the AAD itself from what it expects (the message's routing data it has
+    checked), never from bytes the sender or server supplies alongside; any mismatch refuses the
+    message.
+  - AAD is in addition to, not instead of, the `'message'` kdf context and the ML-DSA-87 signature
+    (the signature covers the ciphertext and the same context).
+  - **In the same change:** `aes256gcm` gains an AAD parameter on both backends (WebCrypto's
+    `additionalData`; `@noble/ciphers` `gcm(key, nonce, aad)`); message code always passes a
+    non-empty AAD (a test checks that a message sealed without one, or with another context,
+    doesn't open); the 18 skipped Wycheproof vectors with AAD are switched on in `pqc.kat.test.ts`
+    on both backends; attack tests move a message ciphertext to another conversation, message id,
+    sender, device and field, and each must fail; and `scripts/crypto-canaries.py` gets a break that
+    ignores the AAD.
+  - Media has none: each transfer's key is already bound to its whole context (§1) and the nonce to
+    direction and frame position (`apps/web/src/features/media/secure.ts`), so there is nothing for
+    AAD to add there.
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
   what comes after.
 - **Server features that read message text move into the browser** (chat-list previews, request
@@ -139,11 +200,19 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   moment could slip in a device of its own then. Comparing codes (card, Group info) is the check,
   and nothing makes anyone do it. Every device added later is held back until approved. A person
   with no device at that moment counts as looked at too, so their first device later shows up as a
-  banner rather than being trusted quietly. The trust store can mark a device *verified* once codes
-  matched, and has a strict mode in which first look trusts nothing (`verify`, `setStrict`); the
-  screens for both aren't built yet.
+  banner rather than being trusted quietly. A device whose codes were compared in Compare code is
+  marked *verified* (`verify`; a plain Approve doesn't), and Settings → Your devices has an "Approve
+  every device myself" switch (`setStrict`) under which first look trusts nothing. This is the
+  chosen default (CNSA_PLAN.md §1): without an in-person check, such as scanning a QR code on an
+  already trusted device, trusting on first use is the most that can be done without making
+  approval a chore.
 - **The device key's seed can be read by script on the page** (browsers have no ML-DSA in WebCrypto,
   so it can't be a non-extractable key). Script injected into the page could read the chats anyway.
+  **Decision (2026-12-06): accepted until WebCrypto has ML-DSA**, the same path as §1. Encrypting the
+  seed under a WebCrypto AES key now was rejected (any script on the page can use that key too), and
+  so was a PIN or passphrase on every visit (a chore). When WebCrypto ships ML-DSA-87 (§1, "Checking
+  for WebCrypto support"), the key becomes non-extractable in IndexedDB: that stops copying the key,
+  not its live use, since script on the open page could still ask it to sign.
 - **A browser whose session ended while no tab was open** keeps that account's device seed, photos
   and videos on disk: opening it again just shows the sign-in screen. The server already refuses
   that device, and the same account signing in there replaces the key. Only an open tab (or signing
@@ -154,6 +223,16 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   pepper", says how to change it.
 - **Plain HTTP is insecure.** The page's own code arrives unauthenticated there, so anyone on the
   path can swap in code that reads everything. Encryption on plain HTTP only stops passive
-  recording. Serve jessDek over HTTPS.
+  recording. Serve jessDek over HTTPS. The app says so on every plain-HTTP page, never silently:
+  a warning above the sign-in and sign-up forms, and a banner that stays across the top of the app
+  (neither can be dismissed). They show exactly when `window.isSecureContext` is false (plain HTTP
+  on any address but `localhost` and `127.0.0.1`); the rule is `isInsecureContext()` in
+  `apps/web/src/lib/insecure.ts`.
 - Plain-HTTP pages also have no WebCrypto, so they encrypt with the JavaScript AES, about 20×
   slower.
+- **Constant time is assumed, not tested.** Sign-in timing is tested (a missing account answers as
+  slowly as a wrong password). The primitives' own timing isn't: a JavaScript engine's JIT and
+  garbage collector add far more noise than any key-dependent difference, so a timing test run from
+  JavaScript would pass whatever the code did. WebCrypto's AES-GCM is the browser's native code; the
+  noble libraries aim for constant-time algorithms but say themselves that JavaScript can't promise
+  it.

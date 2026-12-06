@@ -1,9 +1,18 @@
 import { MockedProvider, type MockedResponse } from '@apollo/client/testing';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MY_DEVICES, REMOVE_DEVICE } from '@/lib/gql';
-import { approve, codeOf, entry, fake, refreshDevices } from './testkit';
+import {
+  approve,
+  codeOf,
+  entry,
+  fake,
+  isStrict,
+  refreshDevices,
+  setStrict,
+  verify,
+} from './testkit';
 import { YourDevices } from './YourDevices';
 
 vi.mock('@/features/devices', async () => await import('./testkit'));
@@ -101,6 +110,43 @@ describe('YourDevices', () => {
     expect(within(row('d2')).queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
+  describe('Verified mark', () => {
+    it('is beside another device whose code was compared', async () => {
+      fake.patch('me', 'd2', { state: 'trusted', verified: true });
+      show([list(mine, laptop)]);
+      await screen.findByRole('list', { name: 'Your devices' });
+      expect(row('d2')).toHaveTextContent('Approved');
+      expect(within(row('d2')).getByText('Verified')).toBeInTheDocument();
+    });
+
+    it('is not on a device that was only approved, or on this one', async () => {
+      fake.patch('me', 'd2', { state: 'trusted' });
+      show([list(mine, laptop)]);
+      await screen.findByRole('list', { name: 'Your devices' });
+      expect(row('d2')).toHaveTextContent('Approved');
+      expect(screen.queryByText('Verified')).toBeNull();
+      // Approving here is approving, not comparing.
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it('is not on this device even if its record says verified', async () => {
+      fake.patch('me', 'mine', { verified: true });
+      show([list(mine, laptop)]);
+      await screen.findByRole('list', { name: 'Your devices' });
+      expect(row('mine')).toHaveTextContent('You’re here');
+      expect(within(row('mine')).queryByText('Verified')).toBeNull();
+    });
+
+    it('appears while open when a waiting device is verified', async () => {
+      show([list(mine, laptop)]);
+      await screen.findByRole('list', { name: 'Your devices' });
+      expect(within(row('d2')).queryByText('Verified')).toBeNull();
+      await act(async () => void (await verify('me', 'd2')));
+      expect(await within(row('d2')).findByText('Verified')).toBeInTheDocument();
+      await waitFor(() => expect(row('d2')).toHaveTextContent('Approved'));
+    });
+  });
+
   it('offers no approval for a device whose key changed', async () => {
     fake.patch('me', 'd2', { keyChanged: true });
     show([list(mine, laptop)]);
@@ -130,6 +176,69 @@ describe('YourDevices', () => {
     fake.patch('me', 'd2', { removed: true });
     await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
     expect(row('d2')).toBeNull();
+  });
+
+  describe('Approve every device myself', () => {
+    const strictSwitch = () => screen.getByRole('switch', { name: 'Approve every device myself' });
+
+    it('sits under the list, off by default, with what it does said plainly', async () => {
+      show([list(mine, laptop)]);
+      await screen.findByRole('list', { name: 'Your devices' });
+      expect(strictSwitch()).toHaveAttribute('aria-checked', 'false');
+      const hint = document.getElementById(strictSwitch().getAttribute('aria-describedby') ?? '');
+      expect(hint).toHaveTextContent(
+        'People you open a chat with from now on will have all their devices wait for your approval',
+      );
+      const listEl = screen.getByRole('list', { name: 'Your devices' });
+      expect(
+        listEl.compareDocumentPosition(strictSwitch()) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it('is not a device: the list still counts only devices', async () => {
+      show([list(mine, laptop)]);
+      await screen.findByRole('list', { name: 'Your devices' });
+      expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    });
+
+    it('is there while the list is still loading, and when it can’t load', async () => {
+      show([{ request: { query: MY_DEVICES }, error: new Error('offline') }]);
+      expect(strictSwitch()).toBeInTheDocument();
+      expect(await screen.findByText(/Couldn’t load your devices/)).toBeInTheDocument();
+      expect(strictSwitch()).toBeInTheDocument();
+    });
+
+    it('turns strict mode on and off through the trust store', async () => {
+      show([list(mine, laptop)]);
+      await screen.findByRole('list', { name: 'Your devices' });
+      await userEvent.click(strictSwitch());
+      expect(setStrict).toHaveBeenLastCalledWith(true);
+      await waitFor(() => expect(isStrict()).toBe(true));
+      expect(strictSwitch()).toHaveAttribute('aria-checked', 'true');
+      await userEvent.click(strictSwitch());
+      expect(setStrict).toHaveBeenLastCalledWith(false);
+      await waitFor(() => expect(isStrict()).toBe(false));
+      expect(strictSwitch()).toHaveAttribute('aria-checked', 'false');
+    });
+
+    it('reads what is already on, and follows another tab', async () => {
+      await act(() => setStrict(true));
+      setStrict.mockClear();
+      show([list(mine, laptop)]);
+      await screen.findByRole('list', { name: 'Your devices' });
+      expect(strictSwitch()).toHaveAttribute('aria-checked', 'true');
+      await act(() => setStrict(false));
+      expect(strictSwitch()).toHaveAttribute('aria-checked', 'false');
+    });
+
+    it('changes nothing about the devices already listed', async () => {
+      show([list(mine, laptop)]);
+      await screen.findByRole('list', { name: 'Your devices' });
+      await userEvent.click(strictSwitch());
+      await waitFor(() => expect(isStrict()).toBe(true));
+      expect(row('d2')).toHaveTextContent('Not approved yet');
+      expect(fake.devices.map((d) => d.state)).toEqual(['trusted', 'pending']);
+    });
   });
 
   describe('Remove', () => {
