@@ -159,6 +159,12 @@ test('capture README screenshots', async ({ browser }) => {
     await page.getByRole('tab', { name: /Stickers/ }).click();
     await page.getByRole('button', { name: 'Add Heart' }).click();
     await page.getByRole('button', { name: 'Add Coffee' }).click();
+    // A new sticker is selected, with its handles showing. Escape lets go of it, so the
+    // picture shows the card as others will see it.
+    const picked = page.locator('[data-sticker][aria-pressed="true"]');
+    await picked.focus();
+    await picked.press('Escape');
+    await expect(page.locator('[data-sticker][aria-pressed="true"]')).toHaveCount(0);
     await settle(page);
     await shot(page, 'card-studio-phone-dark');
     await phone.context.close();

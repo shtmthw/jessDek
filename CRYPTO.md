@@ -146,7 +146,7 @@ standards-positions #641, and the WICG repository above.
 | Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters, naming a server-side session (a random UUID) that must still be live ([HARDENING.md](HARDENING.md) §1). The Docker image generates the secret (256 random bits, kept in the `jessdek_secrets` volume). Only the length is checked, not the randomness, so a hand-made secret should come from `openssl rand -hex 32`; the placeholder in `.env.example` is refused | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
 | Passwords | Two layers (`apps/server/src/auth.ts`): **argon2id**, then the hash is encrypted with **AES-256-GCM** under a *pepper*, a key kept outside the database (`PASSWORD_PEPPER`, or a file; the Docker image keeps it in its own volume). The account id is bound in as associated data. A stolen database alone can't be cracked: every guess needs the pepper first. Older hashes are sealed at startup; a bare argon2id hash is never accepted, and the server won't start if hashes were sealed under another pepper. The pepper can be rotated (`PASSWORD_PEPPER_PREVIOUS`: hashes move to the new one at startup, and the old one never opens a hash at sign-in) | Yes: both layers are symmetric (Grover halves AES-256 to 128 bits) | argon2id isn't covered by CNSA 2.0 (its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays); AES-256 is |
 | Random ids and secrets | The browser's and Node's secure random generators | Yes | — |
-| HTTPS (your reverse proxy) | At best `X25519MLKEM768` | Yes, when the proxy offers it (README, "Behind a reverse proxy") | Not possible yet: browsers offer no ML-KEM-1024 key exchange and accept no ML-DSA certificates. Prefer the AES-256 cipher suite where the proxy allows it (nginx: `ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;`) |
+| HTTPS (your reverse proxy) | At best `X25519MLKEM768` | Yes, when the proxy offers it (docs/self-hosting/README.md, "Behind a reverse proxy") | Not possible yet: browsers offer no ML-KEM-1024 key exchange and accept no ML-DSA certificates. Prefer the AES-256 cipher suite where the proxy allows it (nginx: `ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;`) |
 | WebRTC's own encryption (DTLS) | The browser's elliptic-curve key exchange | No | No. This is why transfers carry their own layer on top |
 
 ## 3. Chat messages: rules for when they're encrypted
@@ -219,8 +219,8 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   out) wipes them.
 - **The pepper only helps if it stays apart from the database.** If an attacker gets both, it is
   argon2id alone. Back the pepper up with the database: without it nobody can sign in. A different
-  pepper stops the server at startup rather than locking everyone out; README, "Rotating the
-  pepper", says how to change it.
+  pepper stops the server at startup rather than locking everyone out; docs/self-hosting/README.md,
+  "Rotating the pepper", says how to change it.
 - **Plain HTTP is insecure.** The page's own code arrives unauthenticated there, so anyone on the
   path can swap in code that reads everything. Encryption on plain HTTP only stops passive
   recording. Serve jessDek over HTTPS. The app says so on every plain-HTTP page, never silently:

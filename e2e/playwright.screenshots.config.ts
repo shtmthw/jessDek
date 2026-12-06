@@ -1,7 +1,7 @@
 import { execSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { defineConfig, devices } from '@playwright/test';
-import { resetDatabase, root, webServer } from './server';
+import { e2ePepper, resetDatabase, root, webServer } from './server';
 
 const PORT = 4312;
 const DATABASE_URL =
@@ -20,7 +20,7 @@ execSync('npx tsx apps/server/prisma/seed.ts', {
     ...process.env,
     DATABASE_URL,
     JWT_SECRET: 'screenshots-secret-screenshots-secret',
-    PASSWORD_PEPPER: '5407'.repeat(16),
+    PASSWORD_PEPPER: e2ePepper,
     SEED_CROWD: '80',
   },
   stdio: 'pipe',

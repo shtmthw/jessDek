@@ -48,7 +48,7 @@ out either; it just made a new key, and its contacts had to approve it again.
   doesn't say which accounts exist. The dummy hash is made at startup (`preparePasswordCheck`), not
   on the first such sign-in, which would otherwise take twice as long.
 - **Sign-up:** `SIGNUPS_PER_HOUR` per address (default 20). Each runs argon2id.
-- **Pepper rotation:** `PASSWORD_PEPPER_PREVIOUS` (README, "Rotating the pepper").
+- **Pepper rotation:** `PASSWORD_PEPPER_PREVIOUS` (docs/self-hosting/README.md, "Rotating the pepper").
   `resealPasswordHashes` re-seals at startup; an old pepper never opens a hash at sign-in, and a
   damaged value under it is left alone with a warning instead of stopping the server.
 

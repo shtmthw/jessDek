@@ -7,6 +7,9 @@ export const root = fileURLToPath(new URL('..', import.meta.url));
 export const e2eDatabaseUrl =
   process.env.DATABASE_URL_E2E ?? 'postgresql://postgres:postgres@localhost:55432/realtime_e2e';
 
+/** The pepper the test server seals passwords under. Anything seeded before it starts must use it too. */
+export const e2ePepper = 'e2e0'.repeat(16);
+
 /** Builds the playwright `webServer` entry that runs the real production-mode server. */
 export function webServer(port: number, databaseUrl: string) {
   return {
@@ -22,7 +25,7 @@ export function webServer(port: number, databaseUrl: string) {
       PORT: String(port),
       DATABASE_URL: databaseUrl,
       JWT_SECRET: 'e2e-secret-e2e-secret-e2e-secret',
-      PASSWORD_PEPPER: 'e2e0'.repeat(16),
+      PASSWORD_PEPPER: e2ePepper,
       // Every test signs up its own people from 127.0.0.1, far past the default 20 an hour.
       SIGNUPS_PER_HOUR: '100000',
       // No external STUN in CI: browsers on one machine connect over host candidates.
