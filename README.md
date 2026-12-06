@@ -5,7 +5,7 @@
   <img src="docs/brand/jessdek-logo/concepts/f-monogram/wordmark.svg" alt="jessDek" width="300">
 </picture>
 
-**A small, fast chat app. Direct messages and group chats, delivered instantly, with character avatars, shareable cards and a deck for meeting people who like what you like.**
+**A game-like highly secure and private chat app. Direct messages and group chats, delivered instantly, with character avatars, shareable cards and a deck for meeting people who like what you like.**
 
 [![CI](https://github.com/shtmthw/jessDek/actions/workflows/ci.yml/badge.svg)](https://github.com/shtmthw/jessDek/actions/workflows/ci.yml)
 [![Docker Hub](https://img.shields.io/docker/pulls/matthew552/jessdek?label=docker%20hub)](https://hub.docker.com/r/matthew552/jessdek)
