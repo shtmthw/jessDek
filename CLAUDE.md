@@ -3,7 +3,7 @@
 ## Cryptography: read CRYPTO.md first
 
 Before any work that encrypts, decrypts, hashes, signs or derives keys, or touches device keys,
-passwords, sessions or secrets, read [CRYPTO.md](CRYPTO.md) and follow it. **Chat-message
+passwords, sessions or secrets, read [CRYPTO.md](docs/planning/CRYPTO.md) and follow it. **Chat-message
 encryption above all:** its rules are CRYPTO.md §3, and they are binding.
 
 - **One shared suite.** Every cryptographic job goes through `apps/web/src/lib/pqc.ts` (ML-KEM-1024 +
@@ -24,7 +24,7 @@ encryption above all:** its rules are CRYPTO.md §3, and they are binding.
   bumped by any change to its frames or key derivation, and never reset or reused. A frame's first
   two bytes (tag ‖ version) keep their meaning in every version, and every version answers another
   version's HELLO with the version notice, so out-of-date tabs are asked to reload (secure.ts).
-- **Decisions already made** are in CNSA_PLAN.md §1 and HARDENING.md. Don't reverse one without
+- **Decisions already made** are in `docs/planning/CNSA_PLAN.md` §1 and `docs/planning/HARDENING.md`. Don't reverse one without
   asking.
 
 ## After a crypto or security change

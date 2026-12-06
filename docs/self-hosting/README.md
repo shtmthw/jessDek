@@ -91,4 +91,4 @@ jessDek used to be called Realtime, and its image was `matthew552/realtime`. Tha
 
 ### Upgrading from v1
 
-v2 is a full rewrite (TypeScript, PostgreSQL, GraphQL subscriptions). The data model changed, so v1 MySQL data is **not** migrated. See [REFRACTOR.md](../../REFRACTOR.md) for the plan and the reasoning behind it.
+v2 is a full rewrite (TypeScript, PostgreSQL, GraphQL subscriptions). The data model changed, so v1 MySQL data is **not** migrated. See [REFRACTOR.md](../planning/REFRACTOR.md) for the plan and the reasoning behind it.

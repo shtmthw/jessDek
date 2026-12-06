@@ -2,7 +2,7 @@
 
 # Security and privacy
 
-What jessDek protects, and how. The full detail is in [CRYPTO.md](../../CRYPTO.md) (every cryptographic job), [HARDENING.md](../../HARDENING.md) (sessions and abuse limits) and [CNSA_PLAN.md](../../CNSA_PLAN.md) (the post-quantum work and the decisions behind it).
+What jessDek protects, and how. The full detail is in [CRYPTO.md](../planning/CRYPTO.md) (every cryptographic job), [HARDENING.md](../planning/HARDENING.md) (sessions and abuse limits) and [CNSA_PLAN.md](../planning/CNSA_PLAN.md) (the post-quantum work and the decisions behind it).
 
 ## Accounts
 

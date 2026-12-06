@@ -4,7 +4,7 @@ Status (2026-11-21, later): **F · Monogram chosen (round 6, design 3) and shipp
 
 > **For the agent picking this up:** the steps below are done for `f-monogram`. Keep them as the record, or to swap concepts later.
 
-Quick look: [`docs/brand/jessdek-logo/boards/finals.png`](docs/brand/jessdek-logo/boards/finals.png) shows every final version, in light and dark and as an icon. Round-by-round boards are in the same folder (`round-1.png` … `round-6.png`).
+Quick look: [`docs/brand/jessdek-logo/boards/finals.png`](../brand/jessdek-logo/boards/finals.png) shows every final version, in light and dark and as an icon. Round-by-round boards are in the same folder (`round-1.png` … `round-6.png`).
 
 ## The brief
 

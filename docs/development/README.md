@@ -42,7 +42,7 @@ To fill the Discover decks, seed a crowd with `SEED_CROWD=80 npm run db:seed -w 
 
 Tests use their own databases and never touch your development data: `DATABASE_URL_TEST` for the server tests, `DATABASE_URL_E2E` for Playwright and `DATABASE_URL_SHOTS` for the screenshots. They default to `localhost:55432` (see `apps/server/vitest.config.ts`, `e2e/server.ts` and `e2e/playwright.screenshots.config.ts`). The e2e tests and the screenshots run against the built web app, so run `npm run build` first.
 
-After a crypto or security change, also run the attack tests (`*.attacks.test.ts`, `apps/server/test/attacks.test.ts`) and the canaries, `python3 scripts/crypto-canaries.py <out.json>`, which check that every deliberate break is caught. CI runs the canaries before the tests. Read [CRYPTO.md](../../CRYPTO.md) before touching anything cryptographic.
+After a crypto or security change, also run the attack tests (`*.attacks.test.ts`, `apps/server/test/attacks.test.ts`) and the canaries, `python3 scripts/crypto-canaries.py <out.json>`, which check that every deliberate break is caught. CI runs the canaries before the tests. Read [CRYPTO.md](../planning/CRYPTO.md) before touching anything cryptographic.
 
 To build the image locally instead of pulling it: `docker build -t jessdek .`
 
@@ -56,26 +56,27 @@ scripts           The crypto canaries
 Dockerfile        Builds the single runtime image
 docs/brand        The jessDek logo: final SVG and PNG exports, and the generator that draws them
 docs/screenshots  The pictures in the READMEs, made by npm run screenshots
+docs/planning     The planning documents below, and todo.txt
 docs/*            These pages: features, self-hosting, security, architecture, development
 ```
 
 ## Planning documents
 
-Each feature was planned in a document at the repo root, and those documents explain the reasoning behind the code:
+Each feature was planned in a document in [`docs/planning`](../planning), and those documents explain the reasoning behind the code. The folder also holds `todo.txt`, the list of ideas still to plan.
 
-| Document                                                                         | About                                                             |
-| -------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| [REFRACTOR.md](../../REFRACTOR.md)                                               | The v2 rewrite: TypeScript, PostgreSQL, GraphQL subscriptions     |
-| [MEDIA_PLAN.md](../../MEDIA_PLAN.md), [DIRCOM.md](../../DIRCOM.md)               | Photos and videos, device to device, and how the transfer works   |
-| [CRYPTO.md](../../CRYPTO.md)                                                     | Every cryptographic job, the shared post-quantum suite, and the rules for chat-message encryption |
-| [CNSA_PLAN.md](../../CNSA_PLAN.md)                                               | The move to CNSA 2.0: post-quantum media encryption and device keys |
-| [HARDENING.md](../../HARDENING.md)                                               | Server-side sessions, abuse limits and trust marks                |
-| [AVATAR_PLAN.md](../../AVATAR_PLAN.md)                                           | Character avatars                                                 |
-| [CARDS_PLAN.md](../../CARDS_PLAN.md)                                             | User cards                                                        |
-| [REPLIES_PLAN.md](../../REPLIES_PLAN.md)                                         | Replies and reactions                                             |
-| [THEMES_PLAN.md](../../THEMES_PLAN.md)                                           | Chat themes and member colours                                    |
-| [REQUESTS_PLAN.md](../../REQUESTS_PLAN.md)                                       | Message requests and group invites                                |
-| [CARD_DECK_PLAN.md](../../CARD_DECK_PLAN.md), [CARD_LOADING.md](../../CARD_LOADING.md) | Discover: the deck, and how its cards load                  |
-| [DECK_QUALITY_PLAN.md](../../DECK_QUALITY_PLAN.md)                               | The deck's Full and Light quality                                 |
-| [LOGO_PLAN.md](../../LOGO_PLAN.md)                                               | The jessDek logo                                                  |
-| [QA_REPORT.md](../../QA_REPORT.md)                                               | A UI and UX test pass over every screen (November 2026)           |
+| Document                                                                                           | About                                                                                             |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| [REFRACTOR.md](../planning/REFRACTOR.md)                                                           | The v2 rewrite: TypeScript, PostgreSQL, GraphQL subscriptions                                     |
+| [MEDIA_PLAN.md](../planning/MEDIA_PLAN.md), [DIRCOM.md](../planning/DIRCOM.md)                     | Photos and videos, device to device, and how the transfer works                                   |
+| [CRYPTO.md](../planning/CRYPTO.md)                                                                 | Every cryptographic job, the shared post-quantum suite, and the rules for chat-message encryption |
+| [CNSA_PLAN.md](../planning/CNSA_PLAN.md)                                                           | The move to CNSA 2.0: post-quantum media encryption and device keys                               |
+| [HARDENING.md](../planning/HARDENING.md)                                                           | Server-side sessions, abuse limits and trust marks                                                |
+| [AVATAR_PLAN.md](../planning/AVATAR_PLAN.md)                                                       | Character avatars                                                                                 |
+| [CARDS_PLAN.md](../planning/CARDS_PLAN.md)                                                         | User cards                                                                                        |
+| [REPLIES_PLAN.md](../planning/REPLIES_PLAN.md)                                                     | Replies and reactions                                                                             |
+| [THEMES_PLAN.md](../planning/THEMES_PLAN.md)                                                       | Chat themes and member colours                                                                    |
+| [REQUESTS_PLAN.md](../planning/REQUESTS_PLAN.md)                                                   | Message requests and group invites                                                                |
+| [CARD_DECK_PLAN.md](../planning/CARD_DECK_PLAN.md), [CARD_LOADING.md](../planning/CARD_LOADING.md) | Discover: the deck, and how its cards load                                                        |
+| [DECK_QUALITY_PLAN.md](../planning/DECK_QUALITY_PLAN.md)                                           | The deck's Full and Light quality                                                                 |
+| [LOGO_PLAN.md](../planning/LOGO_PLAN.md)                                                           | The jessDek logo                                                                                  |
+| [QA_REPORT.md](../planning/QA_REPORT.md)                                                           | A UI and UX test pass over every screen (November 2026)                                           |
