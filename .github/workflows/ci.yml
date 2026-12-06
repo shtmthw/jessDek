@@ -26,7 +26,9 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/realtime_test
       DATABASE_URL_TEST: postgresql://postgres:postgres@localhost:5432/realtime_test
-      DATABASE_URL_E2E: postgresql://postgres:postgres@localhost:5432/realtime_test
+      # Its own database: the server tests leave accounts sealed under their own test pepper, and
+      # the e2e server (another pepper) rightly refuses to start on those. Prisma creates it.
+      DATABASE_URL_E2E: postgresql://postgres:postgres@localhost:5432/realtime_e2e
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
