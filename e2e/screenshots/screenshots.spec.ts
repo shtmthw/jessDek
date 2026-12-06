@@ -171,16 +171,23 @@ test('capture README screenshots', async ({ browser }) => {
   }
 
   // 7. Phone, dark: photos and a video in the direct chat with Bob (Doodles theme). The seed
-  //    can't hold any (the server never stores media), so Alice sends them live, last.
+  //    can't hold any (the server never stores media), so Alice sends them live, last. The
+  //    media are CC0 photos (fixtures/screenshots/CREDITS.md), not the test fixtures.
   {
     const phone = await signIn(browser, 'alice', 'dark', PHONE, 3);
     const page = phone.page;
     await chat(page, /Bob Carter/).click();
     await expect(page.getByText('Absolutely, send me the link')).toBeVisible();
-    await attach(page, fixture('photo-gps.jpg'), fixture('clip.webm'), fixture('photo-gps.jpg'));
+    await attach(
+      page,
+      fixture('screenshots/ramen.jpg'),
+      fixture('screenshots/puppy.jpg'),
+      fixture('screenshots/car.jpg'),
+      fixture('screenshots/corgi.webm'),
+    );
     // The first time, a tip explains that media goes device to device.
     await page.getByRole('button', { name: 'Got it' }).click();
-    await page.getByLabel('Message', { exact: true }).fill('Photos from the trail');
+    await page.getByLabel('Message', { exact: true }).fill('My weekend so far 🍜🐶🚗');
     // On a touch screen, Enter makes a new line, so tap Send.
     await page.getByRole('button', { name: 'Send message' }).click();
     await expect(page.getByRole('log', { name: 'Messages' }).getByText('Sent')).toBeVisible();

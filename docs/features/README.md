@@ -17,7 +17,7 @@ Everything jessDek does. To run your own, see [Self-hosting](../self-hosting/REA
 
 <div align="center">
 
-<img src="../screenshots/chat-desktop-light.png" alt="A group chat on desktop with the Matcha theme, member colours, a reply, reactions and someone typing, and a message request waiting above the chat list" width="620">
+<img src="../screenshots/chat-desktop-light.png" alt="A group chat on desktop with the Matcha theme, member colours, a reply, reactions and someone typing, and a message request waiting above the chat list" width="800">
 
 </div>
 
@@ -36,8 +36,9 @@ The **compass** next to New chat opens **Discover**: a deck of cards from everyo
 
 <div align="center">
 
-<img src="../screenshots/discover-deck-dark.png" alt="The Discover deck on desktop in dark mode: a fan of five cards, each in a different style" width="620">
-<img src="../screenshots/discover-say-hi-phone-light.png" alt="One card opened from the deck on a phone, with suggested openers about a shared interest" width="180">
+<img src="../screenshots/discover-deck-dark.png" alt="The Discover deck on desktop in dark mode: a fan of five cards, each in a different style" width="800">
+
+<img src="../screenshots/discover-say-hi-phone-light.png" alt="One card opened from the deck on a phone, with suggested openers about a shared interest" width="300">
 
 </div>
 
@@ -52,7 +53,11 @@ Cards load lazily from both ends of the deck: five each side to start, then five
 
 Nobody lands in your chats uninvited. A chat with someone new starts as a **request**, and a group only gets people who say yes.
 
-<img src="../screenshots/request-phone-light.png" alt="A message request on a phone: the one message, with Block, Decline and Accept where the composer would be" width="240" align="right">
+<div align="center">
+
+<img src="../screenshots/request-phone-light.png" alt="A message request on a phone: the one message, with Block, Decline and Accept where the composer would be" width="300">
+
+</div>
 
 - **A new direct chat is a request.** Whoever starts it can send **one message, text only**: no photos, videos, replies or reactions. Then their composer is replaced by "Request sent · Erin can accept or decline". Chats you already had are unchanged, and once it is accepted a chat is an ordinary one.
 - **You see it under Requests.** A **Requests** row above your chats counts what is waiting (message requests and group invites together) and opens a list. Opening a request shows the message with **Accept**, **Decline** and **Block** where the composer would be. Looking at it tells the sender nothing.
@@ -60,19 +65,19 @@ Nobody lands in your chats uninvited. A chat with someone new starts as a **requ
 - **Groups invite instead of adding.** Creating a group, or inviting people later, sends invites. An invite shows the group's name, who invited you and who is in it, but none of its messages, with **Join group** and **Decline**. The inviter gets a toast with the answer, and **Group info** lists who is still invited and who declined. The person who sent an invite, or the group's owner, can take it back while it is pending. A declined invite is final for that group.
 - **Quiet and private.** Requests and invites make no sound and don't count in the tab title. Until a request is accepted, the two people see nothing of each other: no online status, typing or profile changes. Someone can reach out to at most 20 new people an hour, counting requests and invites together.
 
-<br clear="right">
-
 ## Photos and videos
 
-<img src="../screenshots/chat-phone-dark.png" alt="A direct chat on a phone in dark mode with the Doodles theme, and photos and a video just sent" width="240" align="right">
+<div align="center">
+
+<img src="../screenshots/chat-phone-dark.png" alt="A direct chat on a phone in dark mode with the Doodles theme, and a bowl of ramen, a puppy, a vintage car and a corgi video just sent" width="300">
+
+</div>
 
 - **Device to device.** Photos and videos go straight between browsers over WebRTC and are never stored on the server, up to 10 per message with a caption.
 - **Encrypted between the two browsers** with a post-quantum key exchange that both devices sign, so not even the server can read them. See [Security and privacy](../security/README.md).
 - **Available while someone has them.** A file can be downloaded while someone who has it is online. The app says so ("Waiting for Alice to come online") and fills in by itself when they return.
 - **Your choice of downloads.** In **Settings → Photos & videos** you choose what downloads by itself (everything, photos only, or nothing), see how much is kept on the device, and can turn on **Hide my IP address** to send media through the server instead.
 - **No location data.** Photos are re-encoded before sending, which removes it. Videos are sent as they are.
-
-<br clear="right">
 
 ## Devices you trust
 
@@ -88,7 +93,7 @@ Everyone has a cartoon character as their avatar, drawn head and shoulders on th
 
 <div align="center">
 
-<img src="../screenshots/avatar-studio-desktop-light.png" alt="The avatar studio on desktop: a live preview with a flower crown and a bunny, beside a grid of headwear" width="620">
+<img src="../screenshots/avatar-studio-desktop-light.png" alt="The avatar studio on desktop: a live preview with a flower crown and a bunny, beside a grid of headwear" width="800">
 
 </div>
 
@@ -102,17 +107,19 @@ The studio has undo (`Ctrl/⌘ + Z`) and a randomize button. Unsaved changes wai
 
 ## Cards
 
-<img src="../screenshots/card-studio-phone-dark.png" alt="The card studio on a phone in dark mode: a peach card with hearts and stickers" width="240" align="right">
-
 Everyone has a **card**: a portrait card with their `@username`, their avatar, up to six interests and a short "about me", plus a **Message** button. Tap someone in a chat header, a group's member list, a group message or New chat search to see theirs. Your interests are also what [Discover](#discover-the-card-deck) matches on. Design your own in **Settings → Your card**:
+
+<div align="center">
+
+<img src="../screenshots/card-studio-phone-dark.png" alt="The card studio on a phone in dark mode: a peach card with hearts and stickers" width="300">
+
+</div>
 
 - **Words:** an about of up to 150 characters, and interests picked from about 100 built-in ones, or your own with an emoji.
 - **Look:** solid and gradient backgrounds, patterns, borders and corners, finishes (gloss, holographic, glitter, paper), four layouts, seven fonts, dividers, interest and button styles, and a frame and ring for your avatar.
 - **Stickers:** up to eight, drawn in the avatar style or any emoji. Drag them anywhere, resize and turn them, or pinch on a phone.
 
 Every card is the same size, so long text shrinks to fit. Each card has a link, `/@username`. People on jessDek can always open it; turn on **Share my card** and anyone can, even without an account. Their Message button asks them to sign in or sign up, then opens the chat with you.
-
-<br clear="right">
 
 ## Chat themes
 

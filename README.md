@@ -10,8 +10,7 @@
 [![CI](https://github.com/shtmthw/jessDek/actions/workflows/ci.yml/badge.svg)](https://github.com/shtmthw/jessDek/actions/workflows/ci.yml)
 [![Docker Hub](https://img.shields.io/docker/pulls/matthew552/jessdek?label=docker%20hub)](https://hub.docker.com/r/matthew552/jessdek)
 
-<img src="docs/screenshots/chat-desktop-light.png" alt="A group chat on desktop with the Matcha theme, member colours, a reply, reactions and someone typing, and a message request waiting above the chat list" width="620">
-<img src="docs/screenshots/chat-phone-dark.png" alt="A direct chat on a phone in dark mode with the Doodles theme, and photos and a video just sent" width="180">
+<img src="docs/screenshots/chat-desktop-light.png" alt="A group chat on desktop with the Matcha theme, member colours, a reply, reactions and someone typing, and a message request waiting above the chat list" width="800">
 
 </div>
 
@@ -24,16 +23,43 @@
 - **Photos and videos, device to device.** Sent straight between browsers, encrypted with post-quantum cryptography, and never stored on the server.
 - **Yours to host.** One Docker image plus PostgreSQL.
 
+## A look around
+
 <div align="center">
 
-<img src="docs/screenshots/discover-say-hi-phone-light.png" alt="One card opened from the Discover deck on a phone, with suggested openers about a shared interest" width="200">
-<img src="docs/screenshots/request-phone-light.png" alt="A message request on a phone: the one message, with Block, Decline and Accept where the composer would be" width="200">
-<img src="docs/screenshots/card-studio-phone-dark.png" alt="The card studio on a phone in dark mode: a peach card with hearts and stickers" width="200">
+**Photos and videos on a phone**, sent device to device, in a chat with the Doodles theme
 
-<img src="docs/screenshots/discover-deck-dark.png" alt="The Discover deck on desktop in dark mode: a fan of five cards, each in a different style" width="400">
-<img src="docs/screenshots/avatar-studio-desktop-light.png" alt="The avatar studio on desktop: a live preview with a flower crown and a bunny, beside a grid of headwear" width="400">
+<img src="docs/screenshots/chat-phone-dark.png" alt="A direct chat on a phone in dark mode with the Doodles theme, and a bowl of ramen, a puppy, a vintage car and a corgi video just sent" width="300">
 
-<sub>Saying hi from Discover · a message request · the card studio · the Discover deck · the avatar studio</sub>
+<br><br>
+
+**Discover**, a deck of people who share an interest with you
+
+<img src="docs/screenshots/discover-deck-dark.png" alt="The Discover deck on desktop in dark mode: a fan of five cards, each in a different style" width="800">
+
+<br><br>
+
+**Saying hi**, with openers written from what you both like
+
+<img src="docs/screenshots/discover-say-hi-phone-light.png" alt="One card opened from the Discover deck on a phone, with suggested openers about a shared interest" width="300">
+
+<br><br>
+
+**A message request**, waiting for an answer
+
+<img src="docs/screenshots/request-phone-light.png" alt="A message request on a phone: the one message, with Block, Decline and Accept where the composer would be" width="300">
+
+<br><br>
+
+**The avatar studio**
+
+<img src="docs/screenshots/avatar-studio-desktop-light.png" alt="The avatar studio on desktop: a live preview with a flower crown and a bunny, beside a grid of headwear" width="800">
+
+<br><br>
+
+**The card studio**
+
+<img src="docs/screenshots/card-studio-phone-dark.png" alt="The card studio on a phone in dark mode: a peach card with hearts and stickers" width="300">
 
 </div>
 
