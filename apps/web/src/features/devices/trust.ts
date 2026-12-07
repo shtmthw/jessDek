@@ -1,5 +1,5 @@
 import { DEVICES, type Device } from '@/lib/gql';
-import { call, fromBase64 } from './api';
+import { call, fromBase64, toBase64 } from './api';
 import { readTrust, writeTrust, type KnownDevice, type StoredTrust, type TrustState } from './db';
 import { getDevice } from './identity';
 
@@ -16,6 +16,11 @@ import { getDevice } from './identity';
  * - A device that appears after that is pending until someone approves it here.
  * - A known device id that comes back with a different key is refused for good, whatever its state:
  *   ids are never reused, so that can't happen honestly. Its old key is kept, never the new one.
+ * - A device's KEM key (MLKEM1024-P384, to encrypt to it) is kept only if its signature checks out
+ *   against the ML-DSA-87 key already kept for that device (`checkKemKey`), and handed out
+ *   (`kemKeyFor`) only while that device is trusted. One with a bad signature is ignored. A device
+ *   signs one KEM key only, so a second, different one that it did sign refuses the device for
+ *   good, like a changed signing key.
  * - Your own other devices follow the same rules. This device is always trusted.
  *
  * C2 builds the screens on `devicesFor`, `pendingFor`, `approve`, `reject`, `fingerprintFor` and
@@ -46,6 +51,41 @@ const emit = () => listeners.forEach((l) => l());
 const sameKey = (a: Uint8Array, b: Uint8Array) =>
   a.length === b.length && a.every((v, i) => v === b[i]);
 
+/** `checkKemKey` from @/lib/pqc, passed in so this file loads the suite only when it needs it. */
+export type KemCheck = (
+  userId: string,
+  signingKey: Uint8Array,
+  kemKey: Uint8Array,
+  signature: Uint8Array,
+) => boolean;
+
+/**
+ * Applies a listed device's KEM key to its entry, whose signing key is the one already kept for it.
+ * Returns true when the device signed a different KEM key from the one kept (the first time only).
+ */
+function applyKem(entry: KnownDevice, d: Device, check: KemCheck | undefined): boolean {
+  if (!check || !d.kemPublicKey || !d.kemSignature) return false;
+  let kemKey: Uint8Array;
+  let signature: Uint8Array;
+  try {
+    kemKey = fromBase64(d.kemPublicKey);
+    signature = fromBase64(d.kemSignature);
+  } catch {
+    return false;
+  }
+  if (entry.kemPublicKey && sameKey(entry.kemPublicKey, kemKey)) return false;
+  // Checked against the signing key kept here, never the one listed beside it.
+  if (!check(d.userId, entry.publicKey, kemKey, signature)) return false;
+  if (!entry.kemPublicKey) {
+    entry.kemPublicKey = kemKey;
+    return false;
+  }
+  // It signed a second, different KEM key: refused for good, and the first one is kept.
+  const first = !entry.keyChanged;
+  entry.keyChanged = true;
+  return first;
+}
+
 function exclusive<T>(fn: () => Promise<T>): Promise<T> {
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
   return locks && owner ? (locks.request(`jessdek-trust:${owner}`, fn) as Promise<T>) : fn();
@@ -53,7 +93,7 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T> {
 
 /**
  * Applies one listed device to what's known of its owner. Returns true when a known id came back
- * with a different key.
+ * with a different key (signing key, or a KEM key it signed).
  */
 function applyDevice(
   trust: StoredTrust,
@@ -62,6 +102,7 @@ function applyDevice(
   trustNew: boolean,
   now: number,
   ownDeviceId: string | undefined,
+  checkKem: KemCheck | undefined,
 ): boolean {
   let key: Uint8Array;
   try {
@@ -72,7 +113,7 @@ function applyDevice(
   const entry = people[d.id];
   if (!entry) {
     const self = d.userId === trust.owner && d.id === ownDeviceId;
-    people[d.id] = {
+    const fresh: KnownDevice = {
       publicKey: key,
       state: trustNew || self ? 'trusted' : 'pending',
       firstSeen: now,
@@ -80,6 +121,8 @@ function applyDevice(
       removed: false,
       keyChanged: false,
     };
+    people[d.id] = fresh;
+    applyKem(fresh, d, checkKem);
     return false;
   }
   if (!sameKey(entry.publicKey, key)) {
@@ -88,12 +131,13 @@ function applyDevice(
     return first;
   }
   entry.removed = false;
-  return false;
+  return applyKem(entry, d, checkKem);
 }
 
 /**
  * Applies the server's list of `userId`'s active devices to `trust` (in place). Returns the ids of
- * known devices whose key the server changed. Exported for tests; the rules are at the top.
+ * known devices whose key the server changed. Without `checkKem`, KEM keys are left as they are
+ * (`kemCheckFor` says when one is needed). Exported for tests; the rules are at the top.
  */
 export function mergeDevices(
   trust: StoredTrust,
@@ -101,6 +145,7 @@ export function mergeDevices(
   devices: Device[],
   now = Date.now(),
   ownDeviceId?: string,
+  checkKem?: KemCheck,
 ): string[] {
   // Strict mode: nothing is trusted unseen, not even at first look.
   const firstSight = trust.people[userId] === undefined && !trust.strict;
@@ -110,7 +155,8 @@ export function mergeDevices(
   for (const d of devices) {
     if (d.userId !== userId) continue; // a list can't speak for someone else
     listed.add(d.id);
-    if (applyDevice(trust, people, d, firstSight, now, ownDeviceId)) keyChanges.push(d.id);
+    if (applyDevice(trust, people, d, firstSight, now, ownDeviceId, checkKem))
+      keyChanges.push(d.id);
   }
   for (const [id, entry] of Object.entries(people)) if (!listed.has(id)) entry.removed = true;
   trust.people[userId] = people;
@@ -123,10 +169,25 @@ export function addDevice(
   device: Device,
   now = Date.now(),
   ownDeviceId?: string,
+  checkKem?: KemCheck,
 ) {
   const people = trust.people[device.userId];
   if (!people) return false;
-  return applyDevice(trust, people, device, false, now, ownDeviceId);
+  return applyDevice(trust, people, device, false, now, ownDeviceId, checkKem);
+}
+
+/**
+ * The KEM-key check, if any of `devices` brings a KEM key this browser doesn't hold for it yet.
+ * The suite (and ML-DSA verification) loads only then, not on every refresh.
+ */
+async function kemCheckFor(devices: Device[]): Promise<KemCheck | undefined> {
+  const known = (await store().catch(() => null))?.people ?? {};
+  const unheld = devices.some((d) => {
+    if (!d.kemPublicKey) return false;
+    const held = known[d.userId]?.[d.id]?.kemPublicKey;
+    return !held || toBase64(held) !== d.kemPublicKey;
+  });
+  return unheld ? (await import('@/lib/pqc')).checkKemKey : undefined;
 }
 
 function warn(userId: string, ids: string[]) {
@@ -204,14 +265,35 @@ export function refresh(userId: string, { force = false } = {}): Promise<void> {
   const p = (async () => {
     const devices = await fetchDevices(userId);
     fetchedAt.set(userId, Date.now());
+    const checkKem = await kemCheckFor(devices);
     let changes: string[] = [];
     await update((t) => {
-      changes = mergeDevices(t, userId, devices, Date.now(), getDevice()?.deviceId);
+      changes = mergeDevices(t, userId, devices, Date.now(), getDevice()?.deviceId, checkKem);
     });
     warn(userId, changes);
   })().finally(() => inflight.delete(userId));
   inflight.set(userId, p);
   return p;
+}
+
+/** Whether a known device may be used: approved (or trusted at first look), listed, never changed. */
+const usable = (entry: KnownDevice | undefined): entry is KnownDevice =>
+  entry !== undefined && entry.state === 'trusted' && !entry.removed && !entry.keyChanged;
+
+/**
+ * What this browser knows of `userId`'s device `deviceId`. A device it has never heard of makes it
+ * fetch that person's list once.
+ */
+async function lookup(userId: string, deviceId: string): Promise<KnownDevice | undefined> {
+  const entry = (await store()).people[userId]?.[deviceId];
+  if (entry) return entry;
+  // The first miss for a device id always asks the server; later misses wait out the throttle,
+  // so made-up ids can't make this browser fetch on every request.
+  const id = `${userId}/${deviceId}`;
+  const force = !missed.has(id);
+  missed.add(id);
+  await refresh(userId, { force }).catch(() => undefined);
+  return (await store()).people[userId]?.[deviceId];
 }
 
 /**
@@ -222,36 +304,49 @@ export async function keyFor(userId: string, deviceId: string): Promise<Uint8Arr
   const own = getDevice();
   if (own && own.userId === userId && own.deviceId === deviceId) return own.publicKey;
   if (!owner) return null;
-  let entry = (await store()).people[userId]?.[deviceId];
-  if (!entry) {
-    // The first miss for a device id always asks the server; later misses wait out the throttle,
-    // so made-up ids can't make this browser fetch on every request.
-    const id = `${userId}/${deviceId}`;
-    const force = !missed.has(id);
-    missed.add(id);
-    await refresh(userId, { force }).catch(() => undefined);
+  const entry = await lookup(userId, deviceId);
+  return usable(entry) ? entry.publicKey : null;
+}
+
+/**
+ * The KEM key to encrypt to `userId`'s device `deviceId`: only one whose signature checked out
+ * against the signing key kept for that device, and only while that device is trusted (the same
+ * rule as `keyFor`). Null otherwise, or while the device hasn't published one: a trusted device
+ * without one makes this browser look at that person's list again (throttled).
+ */
+export async function kemKeyFor(userId: string, deviceId: string): Promise<Uint8Array | null> {
+  const own = getDevice();
+  if (own && own.userId === userId && own.deviceId === deviceId) return own.kemPublicKey ?? null;
+  if (!owner) return null;
+  let entry = await lookup(userId, deviceId);
+  if (usable(entry) && !entry.kemPublicKey) {
+    await refresh(userId).catch(() => undefined);
     entry = (await store()).people[userId]?.[deviceId];
   }
-  return entry && entry.state === 'trusted' && !entry.removed && !entry.keyChanged
-    ? entry.publicKey
-    : null;
+  return usable(entry) ? (entry.kemPublicKey ?? null) : null;
 }
 
 /** Whether a transfer with that device may go ahead (the same rule as `keyFor`). */
 export const isTrusted = async (userId: string, deviceId: string) =>
   (await keyFor(userId, deviceId)) !== null;
 
-/** Live: a device was registered by someone whose devices this browser already knows. */
+/**
+ * Live: a device was registered by someone whose devices this browser already knows (DeviceAdded),
+ * or one of theirs published its KEM key (DeviceUpdated: the same merge, which can only add a KEM
+ * key whose signature checks out).
+ */
 export async function onDeviceAdded(device: Device): Promise<void> {
   if (!owner) return;
   // Someone not seen yet stays unseen: their first look will trust whatever they have then.
   if (!(await store()).people[device.userId]) return;
+  const checkKem = await kemCheckFor([device]);
   let changed = false;
   await update((t) => {
-    changed = addDevice(t, device, Date.now(), getDevice()?.deviceId);
+    changed = addDevice(t, device, Date.now(), getDevice()?.deviceId, checkKem);
   });
   if (changed) warn(device.userId, [device.id]);
 }
+export const onDeviceUpdated = onDeviceAdded;
 
 export async function onDeviceRemoved(userId: string, deviceId: string): Promise<void> {
   if (!owner || !(await store()).people[userId]?.[deviceId]) return;

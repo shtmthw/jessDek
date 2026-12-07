@@ -31,6 +31,7 @@ export type ServerEvent =
   | { __typename: 'PresenceChanged'; userId: string; online: boolean; lastSeenAt: Date | null }
   /** To the device's owner and everyone who can see their devices (services/devices.ts). */
   | { __typename: 'DeviceAdded'; device: Device }
+  | { __typename: 'DeviceUpdated'; device: Device }
   | { __typename: 'DeviceRemoved'; userId: string; deviceId: string }
   // Peer-targeted: only the one browser tab named in `toPeerId` receives these.
   | {

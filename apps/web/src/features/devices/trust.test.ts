@@ -1,6 +1,7 @@
 // @vitest-environment node
 import 'fake-indexeddb/auto';
 import type { Device } from '@/lib/gql';
+import { checkKemKey, kem, sign, signKemKey } from '@/lib/pqc';
 import { resetDeviceDb, readTrust, type StoredTrust } from './db';
 import {
   addDevice,
@@ -8,13 +9,16 @@ import {
   devicesFor,
   fingerprintFor,
   isStrict,
+  kemKeyFor,
   keyFor,
   mergeDevices,
   onDeviceAdded,
   onDeviceRemoved,
+  onDeviceUpdated,
   onTrustChange,
   pendingFor,
   refresh,
+  REFRESH_MIN_MS,
   reject,
   setDeviceFetcher,
   setStrict,
@@ -38,6 +42,106 @@ const device = (
   lastSeenAt: createdAt,
 });
 const empty = (owner = 'alice'): StoredTrust => ({ owner, people: {} });
+
+// Real keys, for the KEM-key rules: a signing key and a KEM key per fill byte.
+const signers = new Map<number, ReturnType<typeof sign.keygen>>();
+const signer = (fill: number) => {
+  if (!signers.has(fill)) signers.set(fill, sign.keygen(new Uint8Array(32).fill(fill)));
+  return signers.get(fill)!;
+};
+const kemKey = (fill: number) => kem.keygen(new Uint8Array(32).fill(fill)).publicKey;
+/**
+ * A device listed with the signing key from `fill` and the KEM key from `kemFill`, signed by
+ * `signedBy`'s key (its own unless said otherwise) for `signedFor` (its owner unless said otherwise).
+ */
+function withKem(
+  userId: string,
+  id: string,
+  fill: number,
+  kemFill: number,
+  { signedBy = fill, signedFor = userId, createdAt = '2026-12-05T10:00:00Z' } = {},
+): Device {
+  const own = signer(fill);
+  const k = kemKey(kemFill);
+  return {
+    ...device(userId, id, fill, createdAt),
+    publicKey: b64(own.publicKey),
+    kemPublicKey: b64(k),
+    kemSignature: b64(signKemKey(signedFor, own.publicKey, k, signer(signedBy).secretKey)),
+  };
+}
+
+describe('mergeDevices: KEM keys', () => {
+  it('keeps a KEM key its own device signed, checked only when the check is given', () => {
+    const t = empty();
+    mergeDevices(t, 'bob', [withKem('bob', 'b1', 1, 101)]);
+    expect(t.people.bob!.b1!.kemPublicKey).toBeUndefined(); // nothing checked, nothing kept
+    mergeDevices(t, 'bob', [withKem('bob', 'b1', 1, 101)], 0, undefined, checkKemKey);
+    expect(t.people.bob!.b1!.kemPublicKey).toEqual(kemKey(101));
+    expect(t.people.bob!.b1!.keyChanged).toBe(false);
+  });
+
+  it('fails: a KEM key signed by another key (the server’s own)', () => {
+    const t = empty();
+    const forged = withKem('bob', 'b1', 1, 101, { signedBy: 66 });
+    mergeDevices(t, 'bob', [forged], 0, undefined, checkKemKey);
+    expect(t.people.bob!.b1!.kemPublicKey).toBeUndefined();
+    expect(t.people.bob!.b1!.state).toBe('trusted'); // its signing key is still believed
+  });
+
+  it('fails: a genuine KEM key and signature copied onto another person’s listing', () => {
+    const t = empty();
+    // Carol's device, signed for carol, listed as Bob's.
+    const copied = withKem('bob', 'b1', 3, 103, { signedFor: 'carol' });
+    mergeDevices(t, 'bob', [copied], 0, undefined, checkKemKey);
+    expect(t.people.bob!.b1!.kemPublicKey).toBeUndefined();
+  });
+
+  it('fails: a KEM key signed by a new signing key under a known device id', () => {
+    const t = empty();
+    mergeDevices(t, 'bob', [device('bob', 'b1', 1)], 0, undefined, checkKemKey);
+    // Validly signed, but by a key that isn't the one held for b1.
+    const swapped = withKem('bob', 'b1', 7, 107);
+    expect(mergeDevices(t, 'bob', [swapped], 0, undefined, checkKemKey)).toEqual(['b1']);
+    expect(t.people.bob!.b1!.keyChanged).toBe(true);
+    expect(t.people.bob!.b1!.kemPublicKey).toBeUndefined();
+  });
+
+  it('a device that signed a second KEM key is refused for good; the first is kept', () => {
+    const t = empty();
+    mergeDevices(t, 'bob', [withKem('bob', 'b1', 1, 101)], 0, undefined, checkKemKey);
+    const second = withKem('bob', 'b1', 1, 102);
+    expect(mergeDevices(t, 'bob', [second], 0, undefined, checkKemKey)).toEqual(['b1']);
+    expect(mergeDevices(t, 'bob', [second], 0, undefined, checkKemKey)).toEqual([]);
+    expect(t.people.bob!.b1!.keyChanged).toBe(true);
+    expect(t.people.bob!.b1!.kemPublicKey).toEqual(kemKey(101));
+  });
+
+  it('a different KEM key that its device didn’t sign changes nothing', () => {
+    const t = empty();
+    mergeDevices(t, 'bob', [withKem('bob', 'b1', 1, 101)], 0, undefined, checkKemKey);
+    const forged = withKem('bob', 'b1', 1, 102, { signedBy: 66 });
+    expect(mergeDevices(t, 'bob', [forged], 0, undefined, checkKemKey)).toEqual([]);
+    expect(t.people.bob!.b1!.keyChanged).toBe(false);
+    expect(t.people.bob!.b1!.kemPublicKey).toEqual(kemKey(101));
+  });
+
+  it('a listing that leaves the KEM key out doesn’t take it away', () => {
+    const t = empty();
+    mergeDevices(t, 'bob', [withKem('bob', 'b1', 1, 101)], 0, undefined, checkKemKey);
+    const bare = { ...withKem('bob', 'b1', 1, 101), kemPublicKey: null, kemSignature: null };
+    mergeDevices(t, 'bob', [bare], 0, undefined, checkKemKey);
+    expect(t.people.bob!.b1!.kemPublicKey).toEqual(kemKey(101));
+  });
+
+  it('addDevice: a known device’s KEM key published later is added once checked', () => {
+    const t = empty();
+    const bare = { ...withKem('bob', 'b1', 1, 101), kemPublicKey: null, kemSignature: null };
+    mergeDevices(t, 'bob', [bare]);
+    expect(addDevice(t, withKem('bob', 'b1', 1, 101), 0, undefined, checkKemKey)).toBe(false);
+    expect(t.people.bob!.b1!.kemPublicKey).toEqual(kemKey(101));
+  });
+});
 
 describe('mergeDevices: the trust rules', () => {
   it('trusts everything someone has the first time they are seen', () => {
@@ -198,6 +302,64 @@ describe('the trust store', () => {
     // Someone never seen: an event alone doesn't make them known.
     await onDeviceAdded(device('carol', 'c1', 3));
     expect((await readTrust('alice'))!.people.carol).toBeUndefined();
+  });
+
+  it('kemKeyFor: only a checked KEM key, and only while its device is trusted', async () => {
+    listed = [withKem('bob', 'b1', 1, 101)];
+    expect(await kemKeyFor('bob', 'b1')).toEqual(kemKey(101));
+    listed.push(withKem('bob', 'b2', 2, 102, { createdAt: '2026-12-05T11:00:00Z' }));
+    expect(await kemKeyFor('bob', 'b2')).toBeNull(); // pending
+    expect(await approve('bob', 'b2')).toBe(true);
+    expect(await kemKeyFor('bob', 'b2')).toEqual(kemKey(102));
+    await reject('bob', 'b2');
+    expect(await kemKeyFor('bob', 'b2')).toBeNull();
+    await onDeviceRemoved('bob', 'b1');
+    expect(await kemKeyFor('bob', 'b1')).toBeNull();
+    // Kept across restarts, without asking the server again.
+    const before = fetches.length;
+    await approve('bob', 'b2');
+    stopTrust();
+    startTrust('alice');
+    expect(await kemKeyFor('bob', 'b2')).toEqual(kemKey(102));
+    expect(fetches).toHaveLength(before);
+  });
+
+  it('fails: kemKeyFor hands out a KEM key the device didn’t sign', async () => {
+    listed = [withKem('bob', 'b1', 1, 101, { signedBy: 66 })];
+    expect(await keyFor('bob', 'b1')).toEqual(signer(1).publicKey); // the device itself is fine
+    expect(await kemKeyFor('bob', 'b1')).toBeNull();
+  });
+
+  it('fails: kemKeyFor after the device signed a second KEM key', async () => {
+    listed = [withKem('bob', 'b1', 1, 101)];
+    expect(await kemKeyFor('bob', 'b1')).toEqual(kemKey(101));
+    listed = [withKem('bob', 'b1', 1, 102)];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await refresh('bob', { force: true });
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    expect(await kemKeyFor('bob', 'b1')).toBeNull();
+    expect(await keyFor('bob', 'b1')).toBeNull();
+    expect(await approve('bob', 'b1')).toBe(false);
+  });
+
+  it('a trusted device without a KEM key yet: kemKeyFor looks again, and a live update adds it', async () => {
+    const bare = (fill: number, id: string) => ({
+      ...device('bob', id, fill),
+      publicKey: b64(signer(fill).publicKey),
+    });
+    listed = [bare(1, 'b1'), bare(2, 'b2')];
+    await keyFor('bob', 'b1');
+    // It published its KEM key since, and this browser missed the event: a lookup finds it.
+    listed = [withKem('bob', 'b1', 1, 101), bare(2, 'b2')];
+    vi.useFakeTimers({ now: Date.now() + REFRESH_MIN_MS, toFake: ['Date'] }); // past the throttle
+    expect(await kemKeyFor('bob', 'b1')).toEqual(kemKey(101));
+    vi.useRealTimers();
+    // The live event (DeviceUpdated) adds one without a fetch.
+    const before = fetches.length;
+    await onDeviceUpdated(withKem('bob', 'b2', 2, 102));
+    expect(await kemKeyFor('bob', 'b2')).toEqual(kemKey(102));
+    expect(fetches).toHaveLength(before);
   });
 
   it('gives each device a stable 30-digit fingerprint', async () => {

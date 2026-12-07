@@ -5,13 +5,15 @@ import { createClient, type Client as WsClient } from 'graphql-ws';
 import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/db.js';
-import { MAX_DEVICES } from '../src/services/devices.js';
+import { KEM_KEY_BYTES, KEM_SIGNATURE_BYTES, MAX_DEVICES } from '../src/services/devices.js';
 import { SESSION_ENDED_CLOSE } from '../src/services/sessions.js';
 import {
   Client,
   REGISTER_DEVICE,
   connect,
   fakeDeviceKey,
+  fakeKemKey,
+  fakeKemSignature,
   newApp,
   resetDb,
   settle,
@@ -381,5 +383,185 @@ describe('device events', () => {
     });
     await settle();
     expect(stranger.events).toEqual([]);
+  });
+});
+
+describe('KEM keys', () => {
+  const FIELDS = 'id userId publicKey kemPublicKey kemSignature';
+  const REGISTER_WITH_KEM = `mutation($k: String!, $kk: String, $ks: String) {
+    registerDevice(publicKey: $k, kemPublicKey: $kk, kemSignature: $ks) { ${FIELDS} }
+  }`;
+  const PUBLISH = `mutation($id: ID!, $kk: String!, $ks: String!) {
+    publishKemKey(id: $id, kemPublicKey: $kk, kemSignature: $ks) { ${FIELDS} }
+  }`;
+  const KEM_EVENTS = `subscription { events {
+    __typename
+    ... on DeviceAdded { device { ${FIELDS} } }
+    ... on DeviceUpdated { device { ${FIELDS} } }
+  } }`;
+  type Dev = {
+    id: string;
+    userId: string;
+    kemPublicKey: string | null;
+    kemSignature: string | null;
+  };
+
+  const registerKem = (c: Client, kk: unknown = fakeKemKey(), ks: unknown = fakeKemSignature()) =>
+    c.gql<{ registerDevice: Dev }>(REGISTER_WITH_KEM, { k: fakeDeviceKey(), kk, ks });
+  const publish = (c: Client, id: string, kk = fakeKemKey(), ks = fakeKemSignature()) =>
+    c.gql<{ publishKemKey: Dev }>(PUBLISH, { id, kk, ks });
+  /** Events with the KEM fields, for `cookie`. */
+  function watch(cookie: string) {
+    const events: any[] = [];
+    class CookieSocket extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols, { headers: { cookie } });
+      }
+    }
+    const client = createClient({
+      url: `ws://127.0.0.1:${port}/graphql`,
+      webSocketImpl: CookieSocket,
+      retryAttempts: 0,
+    });
+    sockets.push(client);
+    client.subscribe(
+      { query: KEM_EVENTS },
+      {
+        next: (r) => events.push(r.data!.events),
+        error: () => undefined,
+        complete: () => undefined,
+      },
+    );
+    return events;
+  }
+
+  it('registers with the device and is listed to everyone who can see it', async () => {
+    const { a, b, alice } = await people();
+    await connect(a, b);
+    const [kk, ks] = [fakeKemKey(), fakeKemSignature()];
+    const res = await registerKem(a, kk, ks);
+    expect(res.errors).toBeUndefined();
+    const dev = res.data!.registerDevice;
+    expect(dev).toMatchObject({ userId: alice.id, kemPublicKey: kk, kemSignature: ks });
+    const mine = await a.gql(`{ myDevices { ${FIELDS} } }`);
+    expect(mine.data!.myDevices).toEqual([dev]);
+    const theirs = await b.gql(`query($u: ID!) { devices(userId: $u) { ${FIELDS} } }`, {
+      u: alice.id,
+    });
+    expect(theirs.data!.devices).toEqual([dev]);
+  });
+
+  it('refuses a KEM key or signature of the wrong size or encoding, or one without the other', async () => {
+    const { a } = await people();
+    const kk = fakeKemKey();
+    const ks = fakeKemSignature();
+    for (const [badKey, badSig] of [
+      [Buffer.alloc(KEM_KEY_BYTES - 1).toString('base64'), ks],
+      [Buffer.alloc(KEM_KEY_BYTES + 1).toString('base64'), ks],
+      [kk, Buffer.alloc(KEM_SIGNATURE_BYTES - 1).toString('base64')],
+      [kk, Buffer.alloc(KEM_SIGNATURE_BYTES + 1).toString('base64')],
+      [Buffer.from(kk, 'base64').toString('base64url'), ks],
+      [` ${kk}x`, ks],
+      [kk, null],
+      [null, ks],
+      ['', ''],
+    ])
+      expect(codeOf(await registerKem(a, badKey, badSig))).toBe('BAD_USER_INPUT');
+    expect((await a.gql(MY_DEVICES)).data!.myDevices).toEqual([]);
+  });
+
+  it('a KEM key is registered only once, by anyone', async () => {
+    const { a, b } = await people();
+    const kk = fakeKemKey();
+    expect(codeOf(await registerKem(a, kk))).toBeUndefined();
+    expect(codeOf(await registerKem(b, kk))).toBe('CONFLICT');
+    const old = (await register(b)).data!.registerDevice;
+    expect(codeOf(await publish(b, old.id, kk))).toBe('CONFLICT');
+    expect((await prisma.device.findUnique({ where: { id: old.id } }))!.kemPublicKey).toBeNull();
+  });
+
+  it('a device from before KEM keys publishes one, once; the same key again changes nothing', async () => {
+    const { a, b } = await people();
+    await connect(a, b);
+    const partner = watch(b.cookie);
+    await settle();
+    const old = (await register(a)).data!.registerDevice;
+    expect((await a.gql(`{ myDevices { ${FIELDS} } }`)).data!.myDevices[0]).toMatchObject({
+      kemPublicKey: null,
+      kemSignature: null,
+    });
+    const [kk, ks] = [fakeKemKey(), fakeKemSignature()];
+    const first = await publish(a, old.id, kk, ks);
+    expect(first.errors).toBeUndefined();
+    expect(first.data!.publishKemKey).toMatchObject({
+      id: old.id,
+      kemPublicKey: kk,
+      kemSignature: ks,
+    });
+    // Retried (a publish cut short): the same key is a no-op, even with a fresh signature.
+    const again = await publish(a, old.id, kk);
+    expect(again.data!.publishKemKey).toEqual(first.data!.publishKemKey);
+    // Another key is refused, and the first stays.
+    expect(codeOf(await publish(a, old.id))).toBe('CONFLICT');
+    expect((await a.gql(`{ myDevices { ${FIELDS} } }`)).data!.myDevices).toEqual([
+      first.data!.publishKemKey,
+    ]);
+    await until(() => types({ events: partner }, 'DeviceUpdated').length > 0);
+    await settle();
+    expect(types({ events: partner }, 'DeviceUpdated')).toEqual([
+      { __typename: 'DeviceUpdated', device: first.data!.publishKemKey },
+    ]);
+  });
+
+  it('fails: replacing the KEM key a device registered with', async () => {
+    const { a } = await people();
+    const dev = (await registerKem(a)).data!.registerDevice;
+    expect(codeOf(await publish(a, dev.id))).toBe('CONFLICT');
+    expect((await a.gql(`{ myDevices { ${FIELDS} } }`)).data!.myDevices).toEqual([dev]);
+  });
+
+  it('fails: publishing for someone else’s device, another session’s, or a retired one', async () => {
+    const { a, b, eve } = await people();
+    await connect(a, b);
+    const old = (await register(a)).data!.registerDevice;
+    // Another account.
+    expect(codeOf(await publish(eve, old.id))).toBe('NOT_FOUND');
+    // The same account, signed in on another browser.
+    const other = new Client(app);
+    await signIn(other, 'alice');
+    expect(codeOf(await publish(other, old.id))).toBe('NOT_FOUND');
+    // No session at all.
+    expect(codeOf(await publish(new Client(app), old.id))).toBe('UNAUTHENTICATED');
+    // The device this session had before its current one.
+    await register(a);
+    expect(codeOf(await publish(a, old.id))).toBe('NOT_FOUND');
+    expect(codeOf(await publish(a, 'not-a-device'))).toBe('NOT_FOUND');
+    expect((await prisma.device.findUnique({ where: { id: old.id } }))!.kemPublicKey).toBeNull();
+  });
+
+  it('two publishes at once with different keys: exactly one is kept, the other refused', async () => {
+    const { a } = await people();
+    const old = (await register(a)).data!.registerDevice;
+    const results = await Promise.all(Array.from({ length: 6 }, () => publish(a, old.id)));
+    const kept = results.filter((r) => r.errors === undefined);
+    expect(kept).toHaveLength(1);
+    expect(results.filter((r) => codeOf(r) === 'CONFLICT')).toHaveLength(5);
+    const row = await prisma.device.findUnique({ where: { id: old.id } });
+    expect(Buffer.from(row!.kemPublicKey!).toString('base64')).toBe(
+      kept[0]!.data!.publishKemKey.kemPublicKey,
+    );
+  });
+
+  it('registering one tells the people who can see it, with the KEM key', async () => {
+    const { a, b } = await people();
+    await connect(a, b);
+    const partner = watch(b.cookie);
+    await settle();
+    const dev = (await registerKem(a)).data!.registerDevice;
+    await until(() => types({ events: partner }, 'DeviceAdded').length > 0);
+    expect(types({ events: partner }, 'DeviceAdded')[0]).toEqual({
+      __typename: 'DeviceAdded',
+      device: dev,
+    });
   });
 });

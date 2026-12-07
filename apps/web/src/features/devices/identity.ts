@@ -1,12 +1,14 @@
-import { REGISTER_DEVICE, REMOVE_DEVICE } from '@/lib/gql';
+import { PUBLISH_KEM_KEY, REGISTER_DEVICE, REMOVE_DEVICE } from '@/lib/gql';
 import { call, DeviceError, toBase64 } from './api';
 import { forgetUser, readIdentity, writeIdentity, type StoredIdentity } from './db';
 
 /**
- * This browser's device key (CNSA_PLAN.md phase C1): one ML-DSA-87 key pair per signed-in user per
- * browser profile. Only its 32-byte seed is stored (IndexedDB `jessdek-device`); the public half is
- * registered with the server, which tells the people this user chats with. The key signs this
- * device's side of every photo and video handshake (media/secure.ts).
+ * This browser's device keys (CNSA_PLAN.md phase C1): per signed-in user per browser profile, one
+ * ML-DSA-87 key pair, which signs this device's side of every photo and video handshake
+ * (media/secure.ts), and one MLKEM1024-P384 key pair for others to encrypt to, its public half
+ * signed by the ML-DSA-87 key. Only each pair's 32-byte seed is stored (IndexedDB `jessdek-device`);
+ * the public halves and the signature are registered with the server, which tells the people this
+ * user chats with.
  *
  * Browsers don't offer ML-DSA in WebCrypto yet, so the seed can't be a non-extractable key: a script
  * injected into the page could read it (and could read the chats anyway).
@@ -28,20 +30,79 @@ function exclusive<T>(name: string, fn: () => Promise<T>): Promise<T> {
   return locks ? (locks.request(name, fn) as Promise<T>) : fn();
 }
 
-/** Makes a key pair, registers its public half, and stores the seed. */
+type KemKey = Required<Pick<StoredIdentity, 'kemSeed' | 'kemPublicKey' | 'kemSignature'>>;
+
+/** A new KEM key pair from its own random seed, its public half signed by the device's key. */
+async function makeKem(
+  userId: string,
+  publicKey: Uint8Array,
+  signingSecretKey: Uint8Array,
+): Promise<KemKey> {
+  const { kem, signKemKey } = await import('@/lib/pqc');
+  const kemSeed = crypto.getRandomValues(new Uint8Array(kem.lengths.seed!));
+  const { publicKey: kemPublicKey } = kem.keygen(kemSeed);
+  const kemSignature = signKemKey(userId, publicKey, kemPublicKey, signingSecretKey);
+  return { kemSeed, kemPublicKey, kemSignature };
+}
+
+/** Makes both key pairs, registers their public halves, and stores the seeds. */
 async function create(userId: string): Promise<Identity> {
   const { sign } = await import('@/lib/pqc');
   const seed = crypto.getRandomValues(new Uint8Array(sign.lengths.seed));
-  const { publicKey } = sign.keygen(seed);
-  const { registerDevice } = await call(REGISTER_DEVICE, { publicKey: toBase64(publicKey) });
-  const identity = { userId, deviceId: registerDevice.id, seed, publicKey };
-  await writeIdentity(identity);
+  const { publicKey, secretKey } = sign.keygen(seed);
+  const kemKey = await makeKem(userId, publicKey, secretKey);
+  secretKey.fill(0);
+  const { registerDevice } = await call(REGISTER_DEVICE, {
+    publicKey: toBase64(publicKey),
+    kemPublicKey: toBase64(kemKey.kemPublicKey),
+    kemSignature: toBase64(kemKey.kemSignature),
+  });
+  const identity = { userId, deviceId: registerDevice.id, seed, publicKey, ...kemKey };
+  await writeIdentity({ ...identity, kemPublished: true });
+  return { ...identity, kemPublished: true };
+}
+
+/**
+ * A device from before KEM keys gets one: made and stored first, then published. The server keeps
+ * the first KEM key a device publishes and takes the same one again without complaint, so a
+ * publish cut short is simply tried again on the next load. Never fails: without a KEM key the
+ * device still signs, and nothing encrypts to it yet.
+ */
+async function withKem(stored: Identity): Promise<Identity> {
+  let identity = stored;
+  try {
+    if (!identity.kemSeed || !identity.kemPublicKey || !identity.kemSignature) {
+      const { sign } = await import('@/lib/pqc');
+      const { secretKey } = sign.keygen(identity.seed);
+      const kemKey = await makeKem(identity.userId, identity.publicKey, secretKey);
+      secretKey.fill(0);
+      identity = { ...identity, ...kemKey, kemPublished: false };
+      await writeIdentity(identity);
+    }
+    if (!identity.kemPublished) {
+      await call(PUBLISH_KEM_KEY, {
+        id: identity.deviceId,
+        kemPublicKey: toBase64(identity.kemPublicKey!),
+        kemSignature: toBase64(identity.kemSignature!),
+      });
+      identity = { ...identity, kemPublished: true };
+      await writeIdentity(identity);
+    }
+  } catch (err) {
+    console.warn('[jessDek] This device’s KEM key isn’t published yet:', err);
+  }
   return identity;
 }
 
-/** The stored key, or a new one (one tab at a time, so two first tabs don't make two). */
+/**
+ * The stored keys, or new ones (one tab at a time, so two first tabs don't make two, and a device
+ * from before KEM keys makes one KEM key, not one per tab).
+ */
 const loadOrCreate = (userId: string) =>
-  exclusive(`jessdek-device:${userId}`, async () => (await readIdentity(userId)) ?? create(userId));
+  exclusive(`jessdek-device:${userId}`, async () => {
+    const stored = await readIdentity(userId);
+    return stored ? withKem(stored) : create(userId);
+  });
 
 function settle(userId: string, ready: Promise<Identity | null>): Promise<Identity | null> {
   const guarded = ready.then(

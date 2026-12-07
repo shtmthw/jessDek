@@ -4,7 +4,17 @@ import { sha3_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
 import { handshakeBinding, sessionKey } from '@/features/media/secure';
-import { aes256gcm, encodeFields, fingerprint, kdf, kem, sign, transcriptHash } from './pqc';
+import {
+  aes256gcm,
+  checkKemKey,
+  encodeFields,
+  fingerprint,
+  kdf,
+  kem,
+  sign,
+  signKemKey,
+  transcriptHash,
+} from './pqc';
 import cfrgFile from './vectors/cfrg/mlkem1024_p384.json';
 
 /**
@@ -272,5 +282,67 @@ describe('attack: forge an ML-DSA-87 signature (device keys)', () => {
       fingerprint('bob', 'device-2', publicKey),
     ])
       expect(b).not.toBe(a);
+  });
+});
+
+describe('attack: swap a device’s KEM key (what others will encrypt to)', () => {
+  const alice = sign.keygen(new Uint8Array(32).fill(11));
+  const mallory = sign.keygen(new Uint8Array(32).fill(12));
+  const kemKey = kem.keygen(new Uint8Array(32).fill(13)).publicKey;
+  const evilKem = kem.keygen(new Uint8Array(32).fill(14)).publicKey;
+  const genuine = signKemKey('alice', alice.publicKey, kemKey, alice.secretKey);
+
+  it('control: the device’s own signature over its KEM key checks out', () => {
+    expect(checkKemKey('alice', alice.publicKey, kemKey, genuine)).toBe(true);
+  });
+
+  it('fails: the server puts its own KEM key beside the device’s signature', () => {
+    expect(checkKemKey('alice', alice.publicKey, evilKem, genuine)).toBe(false);
+  });
+
+  it('fails: its own KEM key, signed by a key that isn’t the device’s', () => {
+    const forged = signKemKey('alice', alice.publicKey, evilKem, mallory.secretKey);
+    expect(checkKemKey('alice', alice.publicKey, evilKem, forged)).toBe(false);
+    // Signed and checked with the attacker's own key, it holds: so the check must use the
+    // signing key this browser already trusts for the device, never one listed beside the KEM key.
+    const own = signKemKey('alice', mallory.publicKey, evilKem, mallory.secretKey);
+    expect(checkKemKey('alice', mallory.publicKey, evilKem, own)).toBe(true);
+    expect(checkKemKey('alice', alice.publicKey, evilKem, own)).toBe(false);
+  });
+
+  it('fails: a genuine KEM key and signature moved to another person or another device', () => {
+    expect(checkKemKey('mallory', alice.publicKey, kemKey, genuine)).toBe(false);
+    expect(checkKemKey('alice', mallory.publicKey, kemKey, genuine)).toBe(false);
+  });
+
+  it('fails: the device’s signature from another job (a media or message signature)', () => {
+    const binding = encodeFields('alice', alice.publicKey, kemKey);
+    for (const context of ['media', 'message'] as const)
+      expect(
+        checkKemKey('alice', alice.publicKey, kemKey, sign.sign(context, binding, alice.secretKey)),
+      ).toBe(false);
+    // And the other way round: a KEM-key signature never passes as a handshake's.
+    expect(sign.verify('media', genuine, binding, alice.publicKey)).toBe(false);
+    expect(sign.verify('kem-key', genuine, binding, alice.publicKey)).toBe(true); // control
+  });
+
+  it('fails: any single bit changed, or a KEM key or signature of the wrong length', () => {
+    for (const at of [0, 832, 1664]) {
+      const bent = kemKey.slice();
+      bent[at]! ^= 0x01;
+      expect(checkKemKey('alice', alice.publicKey, bent, genuine), `KEM key byte ${at}`).toBe(
+        false,
+      );
+    }
+    for (const at of [0, 4626]) {
+      const bent = genuine.slice();
+      bent[at]! ^= 0x01;
+      expect(checkKemKey('alice', alice.publicKey, kemKey, bent), `signature byte ${at}`).toBe(
+        false,
+      );
+    }
+    expect(checkKemKey('alice', alice.publicKey, kemKey.subarray(1), genuine)).toBe(false);
+    expect(checkKemKey('alice', alice.publicKey, new Uint8Array(0), genuine)).toBe(false);
+    expect(checkKemKey('alice', alice.publicKey, kemKey, genuine.subarray(1))).toBe(false);
   });
 });

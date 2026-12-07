@@ -214,15 +214,27 @@ export type ChatEvent =
   | MediaSignalEvent
   /** A device was registered by you or someone who can see your devices (and you theirs). */
   | { __typename: 'DeviceAdded'; device: Device }
+  /** A device from before KEM keys published its KEM key (nothing else about a device changes). */
+  | { __typename: 'DeviceUpdated'; device: Device }
   | { __typename: 'DeviceRemoved'; userId: string; deviceId: string };
 
-/** A signed-in browser's ML-DSA-87 public key (CNSA_PLAN.md phase C). */
+/**
+ * A signed-in browser's keys (CNSA_PLAN.md phase C): its ML-DSA-87 signing key, and the
+ * MLKEM1024-P384 key it signed with it.
+ */
 export interface Device {
   __typename?: 'Device';
   id: string;
   userId: string;
   /** Base64, 2592 bytes. */
   publicKey: string;
+  /**
+   * Base64, 1665 bytes: the device's MLKEM1024-P384 public key, to encrypt to it. Null for a device
+   * from before KEM keys that hasn't published one yet.
+   */
+  kemPublicKey?: string | null;
+  /** Base64, 4627 bytes: the device's ML-DSA-87 signature over its KEM key (`checkKemKey`). */
+  kemSignature?: string | null;
   createdAt: string;
   lastSeenAt: string;
 }
@@ -922,6 +934,8 @@ export const DEVICE_FIELDS = gql`
     id
     userId
     publicKey
+    kemPublicKey
+    kemSignature
     createdAt
     lastSeenAt
   }
@@ -942,9 +956,28 @@ export const DEVICES: Doc<{ devices: Device[] }, { userId: string }> = gql`
   }
   ${DEVICE_FIELDS}
 `;
-export const REGISTER_DEVICE: Doc<{ registerDevice: Device }, { publicKey: string }> = gql`
-  mutation RegisterDevice($publicKey: String!) {
-    registerDevice(publicKey: $publicKey) {
+export const REGISTER_DEVICE: Doc<
+  { registerDevice: Device },
+  { publicKey: string; kemPublicKey: string; kemSignature: string }
+> = gql`
+  mutation RegisterDevice($publicKey: String!, $kemPublicKey: String!, $kemSignature: String!) {
+    registerDevice(
+      publicKey: $publicKey
+      kemPublicKey: $kemPublicKey
+      kemSignature: $kemSignature
+    ) {
+      ...DeviceFields
+    }
+  }
+  ${DEVICE_FIELDS}
+`;
+/** For a device from before KEM keys: publishes the KEM key it made since. */
+export const PUBLISH_KEM_KEY: Doc<
+  { publishKemKey: Device },
+  { id: string; kemPublicKey: string; kemSignature: string }
+> = gql`
+  mutation PublishKemKey($id: ID!, $kemPublicKey: String!, $kemSignature: String!) {
+    publishKemKey(id: $id, kemPublicKey: $kemPublicKey, kemSignature: $kemSignature) {
       ...DeviceFields
     }
   }
@@ -1032,6 +1065,11 @@ export const EVENTS: Doc<{ events: ChatEvent }> = gql`
         fromDeviceId
       }
       ... on DeviceAdded {
+        device {
+          ...DeviceFields
+        }
+      }
+      ... on DeviceUpdated {
         device {
           ...DeviceFields
         }

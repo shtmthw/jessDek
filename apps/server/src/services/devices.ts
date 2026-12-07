@@ -9,16 +9,22 @@ import { peersOfUsers } from './peers.js';
 import { endSession } from './sessions.js';
 
 /**
- * Device keys (CNSA_PLAN.md phase C1). Every signed-in browser has an ML-DSA-87 key pair; the
- * server keeps only the public half and says which devices belong to whom. It never needs or checks
- * a signature: the browsers sign each transfer's handshake and check each other's signatures
- * against the keys listed here, and each person decides which of a contact's devices to trust. A
- * key registered under someone else's account gains nothing, because the user and device ids are
- * inside everything that's signed.
+ * Device keys (CNSA_PLAN.md phase C1). Every signed-in browser has an ML-DSA-87 key pair, and an
+ * MLKEM1024-P384 key pair whose public half it signs with the ML-DSA-87 key; the server keeps only
+ * the public halves (and that signature) and says which devices belong to whom. It never needs or
+ * checks a signature: the browsers sign each transfer's handshake and check each other's signatures
+ * against the keys listed here, check each KEM key's signature against the signing key they already
+ * hold, and each person decides which of a contact's devices to trust. A key registered under
+ * someone else's account gains nothing, because the user id is inside everything that's signed,
+ * and the device's id or signing key too.
  */
 
 /** ML-DSA-87 public keys are exactly this long. */
 export const DEVICE_KEY_BYTES = 2592;
+/** MLKEM1024-P384 public keys are exactly this long. */
+export const KEM_KEY_BYTES = 1665;
+/** ML-DSA-87 signatures are exactly this long. */
+export const KEM_SIGNATURE_BYTES = 4627;
 /** Active devices per account. Sign-out removes a device, so honest lists stay short. */
 export const MAX_DEVICES = 20;
 /** Closes the live sockets of a device removed without a session (from before sessions). */
@@ -29,14 +35,34 @@ export const registerLimiter = new RateLimiter(10, 60 * 60 * 1000);
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
-function decodeKey(raw: unknown): Uint8Array<ArrayBuffer> {
+function decodeBytes(raw: unknown, length: number, field: string): Uint8Array<ArrayBuffer> {
   const text = typeof raw === 'string' ? raw.trim() : '';
   const bytes = BASE64.test(text) ? Buffer.from(text, 'base64') : null;
   // Round-trips exactly, so there's one encoding per key and no ignored characters.
-  if (!bytes || bytes.length !== DEVICE_KEY_BYTES || bytes.toString('base64') !== text)
-    throw fail('BAD_USER_INPUT', 'That isn’t a device key', { field: 'publicKey' });
+  if (!bytes || bytes.length !== length || bytes.toString('base64') !== text)
+    throw fail('BAD_USER_INPUT', 'That isn’t a device key', { field });
   return new Uint8Array(bytes);
 }
+
+const decodeKey = (raw: unknown) => decodeBytes(raw, DEVICE_KEY_BYTES, 'publicKey');
+
+/** A KEM key and its signature, both or neither (a device from before KEM keys registers neither). */
+function decodeKem(
+  kemPublicKey: unknown,
+  kemSignature: unknown,
+): { kemPublicKey: Uint8Array<ArrayBuffer>; kemSignature: Uint8Array<ArrayBuffer> } | null {
+  if (kemPublicKey == null && kemSignature == null) return null;
+  return {
+    kemPublicKey: decodeBytes(kemPublicKey, KEM_KEY_BYTES, 'kemPublicKey'),
+    kemSignature: decodeBytes(kemSignature, KEM_SIGNATURE_BYTES, 'kemSignature'),
+  };
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
+const uniqueOn = (err: Prisma.PrismaClientKnownRequestError, field: string) =>
+  JSON.stringify(err.meta?.target ?? '').includes(field);
+const kemTaken = () =>
+  fail('CONFLICT', 'That KEM key is already registered', { field: 'kemPublicKey' });
 
 /**
  * Everyone who should hear about this user's devices: the user, and anyone they share a
@@ -100,16 +126,20 @@ const active = (userId: string) =>
   });
 
 /**
- * Registers this browser's key, bound to the session it signed in with: the device lives exactly
+ * Registers this browser's keys, bound to the session it signed in with: the device lives exactly
  * as long as that session. A session has one device at a time, so a browser that lost its key (its
- * storage was cleared) and makes a new one retires the old one.
+ * storage was cleared) and makes a new one retires the old one. The KEM key and its signature come
+ * together or not at all (a tab from before KEM keys sends neither, and publishes them later).
  */
 export async function registerDevice(
   userId: string,
   sessionId: string,
   publicKey: unknown,
+  kemPublicKey?: unknown,
+  kemSignature?: unknown,
 ): Promise<Device> {
   const key = decodeKey(publicKey);
+  const kem = decodeKem(kemPublicKey, kemSignature);
   if (!registerLimiter.allow(userId))
     throw fail('RATE_LIMITED', 'Too many new devices. Try again later');
   registerLimiter.hit(userId);
@@ -121,15 +151,61 @@ export async function registerDevice(
     throw fail('FORBIDDEN', 'You have too many devices. Remove one in Settings first');
   let device: Device;
   try {
-    device = await prisma.device.create({ data: { userId, sessionId, publicKey: key } });
+    device = await prisma.device.create({
+      data: { userId, sessionId, publicKey: key, ...kem },
+    });
   } catch (err) {
     // A key is only ever registered once, by anyone, even after it's removed.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')
-      throw fail('CONFLICT', 'That device key is already registered', { field: 'publicKey' });
+      throw uniqueOn(err, 'kemPublicKey')
+        ? kemTaken()
+        : fail('CONFLICT', 'That device key is already registered', { field: 'publicKey' });
     throw err;
   }
   publishToUsers(await deviceAudience(userId), { __typename: 'DeviceAdded', device });
   return device;
+}
+
+/**
+ * For a device registered before KEM keys: publishes the KEM key it made since, and its signature.
+ * Only this session's own device, like a live connection (another session of the same account
+ * can't speak for it). A device's KEM key is set once: the same key again is a no-op (a publish
+ * that was cut short, retried), a different one is refused. Tells everyone who can see the device.
+ */
+export async function publishKemKey(
+  userId: string,
+  sessionId: string,
+  deviceId: unknown,
+  kemPublicKey: unknown,
+  kemSignature: unknown,
+): Promise<Device> {
+  const kem = decodeKem(kemPublicKey, kemSignature);
+  if (!kem) throw fail('BAD_USER_INPUT', 'That isn’t a device key', { field: 'kemPublicKey' });
+  const id = typeof deviceId === 'string' ? deviceId : '';
+  const where = { id, userId, sessionId, removedAt: null, session: liveSession() };
+  const device = await prisma.device.findFirst({ where });
+  if (!device) throw fail('NOT_FOUND', 'That isn’t this browser’s device');
+  const settled = (d: Device) => {
+    if (d.kemPublicKey && sameBytes(d.kemPublicKey, kem.kemPublicKey)) return d;
+    throw fail('CONFLICT', 'This device already has a KEM key', { field: 'kemPublicKey' });
+  };
+  if (device.kemPublicKey) return settled(device);
+  let count: number;
+  try {
+    // Only while it has none, so two publishes at once can't both set one.
+    ({ count } = await prisma.device.updateMany({
+      where: { ...where, kemPublicKey: null },
+      data: kem,
+    }));
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')
+      throw kemTaken();
+    throw err;
+  }
+  const updated = await prisma.device.findUniqueOrThrow({ where: { id: device.id } });
+  if (count === 0) return settled(updated);
+  publishToUsers(await deviceAudience(userId), { __typename: 'DeviceUpdated', device: updated });
+  return updated;
 }
 
 /**

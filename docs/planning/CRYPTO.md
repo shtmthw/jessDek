@@ -14,7 +14,8 @@
 | Key derivation | **HKDF-SHA-384** (RFC 5869), separated by job: `kdf(context, secret, extra)` with the info `jessdek/v1/<context>` ‖ 0x00 ‖ `extra`, where the context is `'media'` or `'message'` | `kdf`, `transcriptHash` |
 | Encryption | **AES-256-GCM** (WebCrypto; the same cipher in JavaScript on plain-HTTP pages) | `aes256gcm` |
 | Hashing | **SHA-384** (file hashes; `digest.ts` below) | `fileHash`, re-exported from `lib/digest.ts` |
-| Signatures | **ML-DSA-87** (FIPS 204, CNSA 2.0): each device's key ([CNSA_PLAN.md](CNSA_PLAN.md) phase C1), separated by job like `kdf` (the FIPS 204 context string is `jessdek/v1/<context>`) | `sign` |
+| Signatures | **ML-DSA-87** (FIPS 204, CNSA 2.0): each device's key ([CNSA_PLAN.md](CNSA_PLAN.md) phase C1), separated by job like `kdf` (the FIPS 204 context string is `jessdek/v1/<context>`, where the context is `'media'`, `'message'` or `'kem-key'`) | `sign` |
+| Device KEM keys | Each device's **MLKEM1024-P384** public key, signed by its ML-DSA-87 key in the `'kem-key'` context over `encodeFields(userId, signing key, KEM key)`; receivers check it against the signing key they already hold | `signKemKey`, `checkKemKey` |
 | Fingerprints | SHA-384 of a label, the user id, the device id and the device's public key, shown as 30 digits in six groups of five | `fingerprint` |
 | Signed or hashed lists of values | Each field length-prefixed (4 bytes, big-endian), so no two lists encode the same | `encodeFields` |
 
@@ -59,7 +60,7 @@ verification vectors (the external, pure interface with context strings, which `
 
 **Attack tests** play an attacker against each job, and every attack must fail:
 `apps/web/src/lib/pqc.attacks.test.ts` (the primitives, including a quantum computer breaking either
-half of the key exchange, and forged ML-DSA signatures), `apps/web/src/features/media/attacks.test.ts`
+half of the key exchange, forged ML-DSA signatures, and a swapped or moved device KEM key), `apps/web/src/features/media/attacks.test.ts`
 (eavesdroppers, an active pipe, handshake downgrades, a malicious holder, a holder stalling a
 download, the man-in-the-middle by an active relay, forged and replayed signatures, unapproved
 devices, a key changing under a known device id),
@@ -112,6 +113,23 @@ standards-positions #641, and the WICG repository above.
   which tells everyone who shares a chat, a message request or a group invite with that user. The
   live connection names its device, and the server stamps that device on every media request and
   signal (`fromDeviceId`). The server never checks a signature; the browsers do.
+- **Each device also has a KEM key**, for others to encrypt to (chat messages, §3). It is an
+  MLKEM1024-P384 key pair from its own random 32-byte seed (not derived from the signing key's),
+  kept next to the signing seed. The device signs the KEM public key (1665 bytes) with its ML-DSA-87
+  key (`signKemKey`: context `'kem-key'`, over the user id, the signing public key and the KEM
+  public key, length-prefixed; the device id isn't in it because the server assigns it after both
+  keys exist, and the signing key stands for the device). A new device registers both keys and the
+  signature in one call (`registerDevice`). A device from before KEM keys makes one on its next
+  load, stores it, then publishes it (`publishKemKey`, for this session's own device only); the
+  server keeps the first KEM key a device publishes, takes the same one again as a no-op (a publish
+  cut short is retried) and refuses any other, and tells everyone who can see the device
+  (`DeviceUpdated`).
+- **Receivers only trust a KEM key whose signature checks out** against the ML-DSA-87 key their
+  trust store already holds for that device (`checkKemKey`), never the one listed beside it; one
+  that doesn't is ignored. `kemKeyFor` hands a KEM key out only while its device is trusted (the
+  same rule as `keyFor`). A device signs one KEM key only, so a second, different one that it did
+  sign refuses the device for good, like a changed signing key. The trust store, trust on first
+  look and approval are otherwise unchanged: a KEM key rides on its device's trust.
 - **A device lives exactly as long as its session** ([HARDENING.md](HARDENING.md) §1). Signing out,
   removing the device in Settings, signing in as someone else in that browser, or 30 days without
   use ends the session; its key is then refused everywhere and its open connections close. A
@@ -141,7 +159,7 @@ standards-positions #641, and the WICG repository above.
 | Job | What it uses | Post-quantum | CNSA 2.0 |
 | --- | --- | --- | --- |
 | Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, bound to its handshake, every frame sealed, the handshake signed by both devices' ML-DSA-87 keys (`apps/web/src/features/media/secure.ts`) | Yes | Partly: ML-KEM-1024, ML-DSA-87, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the key exchange is CNSA 1.0, kept on purpose |
-| Device keys | **ML-DSA-87**, one per signed-in browser (`apps/web/src/features/devices`); public keys on the server (`Device`) | Yes | Yes |
+| Device keys | **ML-DSA-87**, one per signed-in browser (`apps/web/src/features/devices`), and an **MLKEM1024-P384** KEM key signed by it; public keys and that signature on the server (`Device`) | Yes | Partly: ML-DSA-87 and ML-KEM-1024 are; the KEM key's P-384 half is CNSA 1.0, as in the media handshake |
 | File hashes (integrity of photos and videos) | **SHA-384** for every new file (`apps/web/src/lib/digest.ts`). Files sent before keep their SHA-256 hash: the server never had the bytes, so it can't re-hash them. A digest is lowercase hex, and its length says which algorithm made it: 96 characters is SHA-384, 64 is SHA-256 (`digestAlgorithm`). The server accepts only 96 on a new upload, and receivers check each file with its own algorithm | Yes (SHA-256 keeps 128-bit security even against quantum search) | Yes for new files. Files sent before still use SHA-256 |
 | Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters, naming a server-side session (a random UUID) that must still be live ([HARDENING.md](HARDENING.md) §1). The Docker image generates the secret (256 random bits, kept in the `jessdek_secrets` volume). Only the length is checked, not the randomness, so a hand-made secret should come from `openssl rand -hex 32`; the placeholder in `.env.example` is refused | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
 | Passwords | Two layers (`apps/server/src/auth.ts`): **argon2id**, then the hash is encrypted with **AES-256-GCM** under a *pepper*, a key kept outside the database (`PASSWORD_PEPPER`, or a file; the Docker image keeps it in its own volume). The account id is bound in as associated data. A stolen database alone can't be cracked: every guess needs the pepper first. Older hashes are sealed at startup; a bare argon2id hash is never accepted, and the server won't start if hashes were sealed under another pepper. The pepper can be rotated (`PASSWORD_PEPPER_PREVIOUS`: hashes move to the new one at startup, and the old one never opens a hash at sign-in) | Yes: both layers are symmetric (Grover halves AES-256 to 128 bits) | argon2id isn't covered by CNSA 2.0 (its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays); AES-256 is |
@@ -206,8 +224,9 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   chosen default (CNSA_PLAN.md §1): without an in-person check, such as scanning a QR code on an
   already trusted device, trusting on first use is the most that can be done without making
   approval a chore.
-- **The device key's seed can be read by script on the page** (browsers have no ML-DSA in WebCrypto,
-  so it can't be a non-extractable key). Script injected into the page could read the chats anyway.
+- **The device keys' seeds can be read by script on the page** (browsers have no ML-DSA or ML-KEM
+  in WebCrypto, so neither can be a non-extractable key). This covers the KEM seed too: whoever
+  copies it can decrypt what is encrypted to that device. Script injected into the page could read the chats anyway.
   **Decision (2026-12-06): accepted until WebCrypto has ML-DSA**, the same path as §1. Encrypting the
   seed under a WebCrypto AES key now was rejected (any script on the page can use that key too), and
   so was a PIN or passphrase on every visit (a chore). When WebCrypto ships ML-DSA-87 (§1, "Checking

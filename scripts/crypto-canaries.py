@@ -113,7 +113,31 @@ MUTATIONS = [
     ('A pending (unapproved) device is trusted', WEB, [
         (TRUST, "entry.state === 'trusted'", "entry.state !== 'rejected'")]),
     ('A changed key under a known device id replaces the old one', WEB, [
-        (TRUST, 'entry.keyChanged = true;', 'entry.publicKey = key;')]),
+        (TRUST, '    const first = !entry.keyChanged;\n    entry.keyChanged = true;',
+         '    const first = !entry.keyChanged;\n    entry.publicKey = key;')]),
+    # Device KEM keys (CRYPTO.md, "Device keys").
+    ('A device’s KEM key is kept without checking its signature', WEB, [
+        (TRUST, '  if (!check(d.userId, entry.publicKey, kemKey, signature)) return false;',
+         '  void signature;')]),
+    ('A device that signed a second KEM key gets it swapped in', WEB, [
+        (TRUST, 'refused for good, and the first one is kept.\n  const first = !entry.keyChanged;\n  entry.keyChanged = true;',
+         'refused for good, and the first one is kept.\n  const first = !entry.keyChanged;\n  entry.kemPublicKey = kemKey;')]),
+    ('An untrusted (pending, rejected, removed) device’s KEM key is handed out', WEB, [
+        (TRUST, "  return usable(entry) ? (entry.kemPublicKey ?? null) : null;",
+         "  return entry ? (entry.kemPublicKey ?? null) : null;")]),
+    ('The KEM-key signature leaves out the user id', WEB, [
+        (PQC, '  encodeFields(userId, signingKey, kemKey);', '  encodeFields((void userId, signingKey), kemKey);')]),
+    ('KEM-key signatures share the media context', WEB, [
+        (PQC, "sign.sign('kem-key', kemKeyBinding(", "sign.sign('media', kemKeyBinding("),
+        (PQC, "sign.verify('kem-key', signature, kemKeyBinding(", "sign.verify('media', signature, kemKeyBinding(")]),
+    ('A device’s KEM key can be replaced once set', SERVER, [
+        (DEVICES, '  if (device.kemPublicKey) return settled(device);\n', ''),
+        (DEVICES, '      where: { ...where, kemPublicKey: null },\n', '      where,\n')]),
+    ('Two KEM-key publishes at once can both win', SERVER, [
+        (DEVICES, '      where: { ...where, kemPublicKey: null },\n', '      where,\n')]),
+    ('Any account or session can publish a device’s KEM key', SERVER, [
+        (DEVICES, '  const where = { id, userId, sessionId, removedAt: null, session: liveSession() };',
+         '  const where = { id, removedAt: null, session: (void [userId, sessionId], liveSession()) };')]),
     ('Live connections can claim any user’s device', SERVER, [
         (DEVICES, 'where: { id: deviceId, userId, sessionId, removedAt: null, session: liveSession() },',
          'where: { id: deviceId },')]),

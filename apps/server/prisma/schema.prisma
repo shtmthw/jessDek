@@ -90,19 +90,25 @@ model Session {
   @@index([expiresAt])
 }
 
-/// A signed-in browser's ML-DSA-87 public key (CNSA_PLAN.md phase C). The private key never
-/// leaves the browser. A removed device stays as a row, so its id and key are never reused.
+/// A signed-in browser's ML-DSA-87 public key (CNSA_PLAN.md phase C), and the MLKEM1024-P384 key
+/// it signed with it. The private keys never leave the browser. A removed device stays as a row, so
+/// its id and keys are never reused.
 model Device {
-  id         String    @id @default(cuid())
-  userId     String
+  id           String    @id @default(cuid())
+  userId       String
   /// 2592 bytes.
-  publicKey  Bytes     @unique
-  createdAt  DateTime  @default(now())
-  lastSeenAt DateTime  @default(now())
+  publicKey    Bytes     @unique
+  /// 1665 bytes. Set once and never changed; null for a device from before KEM keys until it
+  /// publishes one. The server never checks the signature; the browsers do.
+  kemPublicKey Bytes?    @unique
+  /// 4627 bytes: the device's ML-DSA-87 signature over its KEM key.
+  kemSignature Bytes?
+  createdAt    DateTime  @default(now())
+  lastSeenAt   DateTime  @default(now())
   /// Set on sign-out or removal. The key is refused everywhere from then on.
-  removedAt  DateTime?
+  removedAt    DateTime?
   /// The session that registered it. A device lives exactly as long as its session.
-  sessionId  String?
+  sessionId    String?
 
   user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   session Session? @relation(fields: [sessionId], references: [id], onDelete: SetNull)

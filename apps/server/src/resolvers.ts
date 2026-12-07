@@ -178,9 +178,33 @@ export const resolvers = {
       media.sendSignal(ctx, input),
     openRelay: (_: unknown, args: { requestId: string; holderPeerId: string }, ctx: Context) =>
       media.openRelay(ctx, args.requestId, args.holderPeerId),
-    registerDevice: (_: unknown, { publicKey }: { publicKey: string }, ctx: Context) => {
+    registerDevice: (
+      _: unknown,
+      args: { publicKey: string; kemPublicKey?: string | null; kemSignature?: string | null },
+      ctx: Context,
+    ) => {
       const { userId, sessionId } = requireSession(ctx);
-      return devices.registerDevice(userId, sessionId, publicKey);
+      return devices.registerDevice(
+        userId,
+        sessionId,
+        args.publicKey,
+        args.kemPublicKey,
+        args.kemSignature,
+      );
+    },
+    publishKemKey: (
+      _: unknown,
+      args: { id: string; kemPublicKey: string; kemSignature: string },
+      ctx: Context,
+    ) => {
+      const { userId, sessionId } = requireSession(ctx);
+      return devices.publishKemKey(
+        userId,
+        sessionId,
+        args.id,
+        args.kemPublicKey,
+        args.kemSignature,
+      );
     },
     removeDevice: (_: unknown, { id }: { id: string }, ctx: Context) =>
       devices.removeDevice(requireUser(ctx), id),
@@ -237,6 +261,10 @@ export const resolvers = {
 
   Device: {
     publicKey: (d: { publicKey: Uint8Array }) => Buffer.from(d.publicKey).toString('base64'),
+    kemPublicKey: (d: { kemPublicKey: Uint8Array | null }) =>
+      d.kemPublicKey ? Buffer.from(d.kemPublicKey).toString('base64') : null,
+    kemSignature: (d: { kemSignature: Uint8Array | null }) =>
+      d.kemSignature ? Buffer.from(d.kemSignature).toString('base64') : null,
     createdAt: (d: { createdAt: Date }) => iso(d.createdAt),
     lastSeenAt: (d: { lastSeenAt: Date }) => iso(d.lastSeenAt),
   },

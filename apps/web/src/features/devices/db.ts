@@ -11,12 +11,29 @@ export interface StoredIdentity {
   /** The ML-DSA-87 seed: all that's needed to rebuild the key pair. Never leaves this browser. */
   seed: Uint8Array;
   publicKey: Uint8Array;
+  /**
+   * The MLKEM1024-P384 seed (32 bytes), its own, not derived from `seed`: it rebuilds the KEM key
+   * pair that other devices encrypt to. Never leaves this browser. The `kem*` fields are missing in
+   * records from before KEM keys; such a device makes its KEM key on its next load.
+   */
+  kemSeed?: Uint8Array;
+  kemPublicKey?: Uint8Array;
+  /** `signKemKey` (@/lib/pqc): this device's ML-DSA-87 signature over its KEM key. */
+  kemSignature?: Uint8Array;
+  /** The server has the KEM key. False only while a device from before KEM keys publishes it. */
+  kemPublished?: boolean;
 }
 
 export type TrustState = 'trusted' | 'pending' | 'rejected';
 
 export interface KnownDevice {
   publicKey: Uint8Array;
+  /**
+   * Its MLKEM1024-P384 public key, kept only once its signature checked out against `publicKey`
+   * (`checkKemKey`). Missing until the device publishes one with a valid signature. It never
+   * changes: a different validly signed one marks the device `keyChanged`.
+   */
+  kemPublicKey?: Uint8Array;
   state: TrustState;
   /** When this browser first saw it (ms). */
   firstSeen: number;
@@ -25,8 +42,9 @@ export interface KnownDevice {
   /** The server stopped listing it (removed, or signed out). */
   removed: boolean;
   /**
-   * The server once listed this device id with a different key. Ids are never reused, so that
-   * can't happen honestly: the device is refused for good, whatever its state.
+   * The server once listed this device id with a different signing key, or with a different KEM
+   * key that the device itself signed. Ids are never reused and a device signs one KEM key only,
+   * so neither can happen honestly: the device is refused for good, whatever its state.
    */
   keyChanged: boolean;
   /**

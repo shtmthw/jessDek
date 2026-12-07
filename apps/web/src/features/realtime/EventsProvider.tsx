@@ -8,7 +8,13 @@ import {
 import { useEffect, useRef, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
-import { getDevice, onDeviceAdded, onDeviceRemoved, startDevices } from '@/features/devices';
+import {
+  getDevice,
+  onDeviceAdded,
+  onDeviceRemoved,
+  onDeviceUpdated,
+  startDevices,
+} from '@/features/devices';
 import { ownDeviceNotice } from '@/features/devices/notice';
 import {
   handleMediaRequested,
@@ -273,6 +279,10 @@ export function EventsProvider({ children }: { children: ReactNode }) {
             });
           break;
         }
+        case 'DeviceUpdated':
+          // A device published its KEM key: no toast, it isn't a new device.
+          void onDeviceUpdated(event.device);
+          break;
         case 'DeviceRemoved':
           void onDeviceRemoved(event.userId, event.deviceId);
           break;

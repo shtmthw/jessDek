@@ -208,11 +208,13 @@ export async function groupWith(
   return { id };
 }
 
+const randomBase64 = (length: number) =>
+  Buffer.from(Array.from({ length }, () => Math.floor(Math.random() * 256))).toString('base64');
 /** A random stand-in for an ML-DSA-87 public key (the server only checks its length). */
-export const fakeDeviceKey = () =>
-  Buffer.from(Array.from({ length: 2592 }, () => Math.floor(Math.random() * 256))).toString(
-    'base64',
-  );
+export const fakeDeviceKey = () => randomBase64(2592);
+/** Random stand-ins for a KEM key (MLKEM1024-P384) and its ML-DSA-87 signature (lengths only). */
+export const fakeKemKey = () => randomBase64(1665);
+export const fakeKemSignature = () => randomBase64(4627);
 
 export const REGISTER_DEVICE = `mutation($k: String!) { registerDevice(publicKey: $k) { id userId publicKey } }`;
 

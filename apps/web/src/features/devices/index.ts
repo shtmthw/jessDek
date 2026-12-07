@@ -4,9 +4,10 @@ import { forgetDevice, getDevice, signMedia, startDevice } from './identity';
 import { keyFor, refresh, startTrust, stopTrust } from './trust';
 
 /**
- * Device keys (CNSA_PLAN.md phase C1): this browser's signing key (identity.ts) and which of other
- * people's devices it trusts (trust.ts). Photos and videos move only between trusted devices, over a
- * handshake both of them sign (media/secure.ts).
+ * Device keys (CNSA_PLAN.md phase C1): this browser's signing key and KEM key (identity.ts), and
+ * which of other people's devices it trusts (trust.ts). Photos and videos move only between trusted
+ * devices, over a handshake both of them sign (media/secure.ts). A device's KEM key is believed
+ * only with its signature from that device's signing key (`kemKeyFor`).
  */
 export {
   deviceIdForConnection,
@@ -21,9 +22,11 @@ export {
   fingerprintFor,
   isStrict,
   isTrusted,
+  kemKeyFor,
   keyFor,
   onDeviceAdded,
   onDeviceRemoved,
+  onDeviceUpdated,
   onTrustChange,
   pendingFor,
   refresh as refreshDevices,

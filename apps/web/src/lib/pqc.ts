@@ -35,7 +35,8 @@ export const kem = ml_kem1024_p384;
 
 /** What a derived key or a signature is for. Each job has its own, so one job's can never be another's. */
 export type KdfContext = 'media' | 'message';
-export type SignContext = KdfContext;
+/** Signatures have one more job: a device vouching for its own KEM key (`signKemKey`). */
+export type SignContext = KdfContext | 'kem-key';
 
 /** Ends the label in a key derivation's `info`. Labels are ASCII, so they never contain it. */
 const SEPARATOR = new Uint8Array([0]);
@@ -171,6 +172,41 @@ export const sign = {
     }
   },
 };
+
+/**
+ * What a device signs to vouch for its KEM key: the user id, its ML-DSA-87 public key and its
+ * MLKEM1024-P384 public key, length-prefixed. The signing key stands for the device (the server
+ * assigns the device id only after both keys exist, so the id can't be inside); the user id keeps
+ * the signature from being shown under another account.
+ */
+const kemKeyBinding = (userId: string, signingKey: Uint8Array, kemKey: Uint8Array) =>
+  encodeFields(userId, signingKey, kemKey);
+
+/**
+ * A device's KEM key, signed by the same device's ML-DSA-87 key in the `'kem-key'` context, so it
+ * can be published through the server without the server being able to swap it (CRYPTO.md, "Device
+ * keys"). Each device makes its KEM key once and signs it once.
+ */
+export const signKemKey = (
+  userId: string,
+  signingKey: Uint8Array,
+  kemKey: Uint8Array,
+  signingSecretKey: Uint8Array,
+): Uint8Array => sign.sign('kem-key', kemKeyBinding(userId, signingKey, kemKey), signingSecretKey);
+
+/**
+ * Whether `kemKey` is `userId`'s device's own, by its signature under `signingKey`: the device's
+ * ML-DSA-87 key as this browser already knows it, never one that arrived beside the KEM key. Never
+ * throws: a key or signature of the wrong length is simply not valid.
+ */
+export const checkKemKey = (
+  userId: string,
+  signingKey: Uint8Array,
+  kemKey: Uint8Array,
+  signature: Uint8Array,
+): boolean =>
+  kemKey.length === kem.lengths.publicKey &&
+  sign.verify('kem-key', signature, kemKeyBinding(userId, signingKey, kemKey), signingKey);
 
 /**
  * A device's fingerprint, for people to compare in person or on a call: SHA-384 of a label, the

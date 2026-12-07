@@ -29,12 +29,16 @@ export const typeDefs = /* GraphQL */ `
     devices(userId: ID!): [Device!]!
   }
 
-  "A signed-in browser's ML-DSA-87 public key. Browsers sign each photo and video handshake with the private half, which never leaves them."
+  "A signed-in browser's public keys: its ML-DSA-87 signing key, and the MLKEM1024-P384 key it signed with it. Browsers sign each photo and video handshake with the signing key's private half; no private key ever leaves them."
   type Device {
     id: ID!
     userId: ID!
     "Base64, 2592 bytes."
     publicKey: String!
+    "Base64, 1665 bytes: the key to encrypt to this device. Null for a device from before KEM keys that hasn't published one yet. Set once, never changed."
+    kemPublicKey: String
+    "Base64, 4627 bytes: the device's ML-DSA-87 signature over its KEM key. Browsers check it against the signing key they already hold for the device; the server doesn't."
+    kemSignature: String
     createdAt: String!
     lastSeenAt: String!
   }
@@ -155,8 +159,10 @@ export const typeDefs = /* GraphQL */ `
     sendSignal(input: SignalInput!): Boolean!
     "Live connection only. Opens an in-memory relay to a holder when a direct connection isn't possible. Returns the relay id. The two browsers encrypt everything they send through it, with a key the server never sees."
     openRelay(requestId: ID!, holderPeerId: ID!): String!
-    "Registers this browser's signing key (base64 ML-DSA-87 public key, 2592 bytes). Everyone who can see your devices is told."
-    registerDevice(publicKey: String!): Device!
+    "Registers this browser's keys: its signing key (base64 ML-DSA-87 public key, 2592 bytes), and its KEM key (base64 MLKEM1024-P384 public key, 1665 bytes) with the signing key's signature over it (4627 bytes), both or neither. Everyone who can see your devices is told."
+    registerDevice(publicKey: String!, kemPublicKey: String, kemSignature: String): Device!
+    "For a device registered without a KEM key: publishes it, with its signature. This session's own device only; set once (the same key again changes nothing). Everyone who can see your devices is told."
+    publishKemKey(id: ID!, kemPublicKey: String!, kemSignature: String!): Device!
     "Your own devices only. Its key is refused everywhere from then on. False when there was nothing to remove."
     removeDevice(id: ID!): Boolean!
     markRead(conversationId: ID!): Conversation!
@@ -420,6 +426,7 @@ export const typeDefs = /* GraphQL */ `
     | InviteChanged
     | RequestAnswered
     | DeviceAdded
+    | DeviceUpdated
     | DeviceRemoved
 
   type MessageAdded {
@@ -489,6 +496,11 @@ export const typeDefs = /* GraphQL */ `
 
   "A device was registered by you or by someone who shares a chat, request or invite with you."
   type DeviceAdded {
+    device: Device!
+  }
+
+  "A device registered without a KEM key published one. Nothing else about a device ever changes."
+  type DeviceUpdated {
     device: Device!
   }
 
