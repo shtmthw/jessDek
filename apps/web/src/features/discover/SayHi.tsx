@@ -1,6 +1,6 @@
 import { useApolloClient, useMutation, useQuery } from '@apollo/client';
 import { SendHorizontal, Sparkles } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { buttonClass } from '@/components/Button';
@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/Skeleton';
 import { upsertConversation } from '@/lib/cacheUpdates';
 import { CONVERSATIONS, SEND_MESSAGE, START_DIRECT, type Card } from '@/lib/gql';
 import { cn } from '@/lib/cn';
+import { newMessageId } from '@/lib/messageId';
 import { expectOwnConversation } from '@/lib/sounds';
 import { interestEmoji } from '../card/CardView';
 import { parseCard, type CardRecipe } from '../card/recipe';
@@ -102,6 +103,8 @@ export function SayHi({ them, recipe }: { them: Card; recipe: CardRecipe }) {
   const [startDirect] = useMutation(START_DIRECT);
   const [sendMessage] = useMutation(SEND_MESSAGE);
   const [busy, setBusy] = useState(false);
+  /** The last send's id and text. Trying the same text again keeps the id, so it arrives once. */
+  const attempt = useRef<{ id: string; body: string } | null>(null);
 
   const { data: list } = useQuery(CONVERSATIONS, { fetchPolicy: 'cache-first' });
   const chat = list?.conversations.find(
@@ -161,7 +164,10 @@ export function SayHi({ them, recipe }: { them: Card; recipe: CardRecipe }) {
       if (!data) return;
       const convo = data.startDirect;
       upsertConversation(client, convo);
-      const { data: sent } = await sendMessage({ variables: { conversationId: convo.id, body } });
+      if (attempt.current?.body !== body) attempt.current = { id: newMessageId(), body };
+      const { data: sent } = await sendMessage({
+        variables: { id: attempt.current.id, conversationId: convo.id, body },
+      });
       if (sent) applyMessage(client, viewer.id, sent.sendMessage);
       navigate(`/c/${convo.id}`);
     } catch (err) {

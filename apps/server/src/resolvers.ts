@@ -153,6 +153,7 @@ export const resolvers = {
     sendMessage: (
       _: unknown,
       args: {
+        id: string;
         conversationId: string;
         body: string;
         attachments?: unknown;
@@ -162,6 +163,7 @@ export const resolvers = {
     ) =>
       messages.sendMessage(
         requireUser(ctx),
+        args.id,
         args.conversationId,
         args.body,
         args.attachments,

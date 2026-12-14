@@ -66,9 +66,10 @@ download, the man-in-the-middle by an active relay, forged and replayed signatur
 devices, a key changing under a known device id),
 `apps/web/src/features/media/serve.attacks.test.ts` (a requester stalling a holder),
 `apps/server/test/attacks.test.ts` (session tokens and passwords, the pepper included, and timing
-sign-in to learn which accounts exist) and
+sign-in to learn which accounts exist),
 `apps/server/test/relay.attacks.test.ts` (the relay itself, through the real server: who may join,
-how much each side may send, idle and sign-out). The end-to-end tests run the encryption, device
+how much each side may send, idle and sign-out) and
+`apps/server/test/messageIds.attacks.test.ts` (a malformed message id, or one that's taken). The end-to-end tests run the encryption, device
 and media specs in both Chromium and Firefox. The man-in-the-middle used to succeed and was marked
 KNOWN GAP; since phase C1 it fails, and its control shows the same attack *with* both devices'
 private keys succeeds, so the signatures are what stop it. `scripts/crypto-canaries.py` breaks the
@@ -210,6 +211,12 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     `messageCipher` a required one, and `messageAad(place)` builds it as `encodeFields(label,
     conversation, message, sender, device, field, position, epoch)`. Position (which attachment) and
     epoch (the key's generation, for every chat, not only groups) are 4 bytes, big-endian.
+- **The browser makes the message's id**, so it can be in the AAD and the signature before the
+  server sees the message: `m_` and 16 random bytes in base64url (`apps/web/src/lib/messageId.ts`).
+  The server checks the format, returns the stored message when the same one is sent again under its
+  id, and refuses a taken id for anything else (`apps/server/src/services/messages.ts`,
+  `test/messageIds.attacks.test.ts`). Once messages are sealed, "the same" must compare the sealed
+  bytes.
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
   what comes after.
 - **Server features that read message text move into the browser** (chat-list previews, request

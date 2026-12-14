@@ -48,9 +48,9 @@ afterEach(async () => {
 // ---- helpers ----------------------------------------------------------------------------------
 
 const START = `mutation($u: String!) { startDirect(username: $u) { id title canMessage unreadCount request { state sentByMe sentAt respondedAt } } }`;
-const SEND = `mutation($c: ID!, $b: String!) { sendMessage(conversationId: $c, body: $b) { id body } }`;
-const SEND_REPLY = `mutation($c: ID!, $b: String!, $r: ID) { sendMessage(conversationId: $c, body: $b, replyToId: $r) { id } }`;
-const SEND_PHOTO = `mutation($c: ID!, $b: String!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: $b, attachments: $a) { id } }`;
+const SEND = `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id body } }`;
+const SEND_REPLY = `mutation($id: ID!, $c: ID!, $b: String!, $r: ID) { sendMessage(id: $id, conversationId: $c, body: $b, replyToId: $r) { id } }`;
+const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $b: String!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: $b, attachments: $a) { id } }`;
 const LIST = `{ conversations { id title canMessage unreadCount lastMessage { body } request { state sentByMe sentAt respondedAt } } }`;
 const ONE = `query($c: ID!) { conversation(id: $c) { id title canMessage request { state sentByMe sentAt respondedAt } } }`;
 const MESSAGES = `query($c: ID!) { messages(conversationId: $c) { messages { body } } }`;

@@ -47,7 +47,7 @@ else:
 WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts',
                     'src/features/media/serve.attacks.test.ts', 'src/features/devices/trust.test.ts'])
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
-                          'test/abuse.test.ts', 'test/relay.attacks.test.ts'])
+                          'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts'])
 
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
@@ -64,6 +64,7 @@ LIMITS = 'apps/server/src/limits.ts'
 USERS = 'apps/server/src/services/users.ts'
 RELAY = 'apps/server/src/relay.ts'
 MEDIA = 'apps/server/src/services/media.ts'
+MESSAGES = 'apps/server/src/services/messages.ts'
 
 MUTATIONS = [
     ('Encryption becomes a no-op (plaintext on the wire)', WEB, [
@@ -247,6 +248,20 @@ MUTATIONS = [
     ('Relay: no cap on relays at once', SERVER, [
         (MEDIA, 'relayCountFor(userId) >= MAX_CONCURRENT_RELAYS',
          '(void relayCountFor, void MAX_CONCURRENT_RELAYS, false)')]),
+    # Message ids made by the browser (test/messageIds.attacks.test.ts).
+    ('Message ids: any text is accepted', SERVER, [
+        (MESSAGES, "z.string().regex(/^m_[A-Za-z0-9_-]{21}[AQgw]$/, 'Invalid message id')", 'z.string()')]),
+    ('Message ids: a taken id answers with the stored message, whatever was sent', SERVER, [
+        (MESSAGES, "  if (!same) throw fail('CONFLICT', 'This message id is already in use', { field: 'id' });\n",
+         '  void same;\n')]),
+    ('Message ids: another person’s message is returned for its id and text', SERVER, [
+        (MESSAGES, '    stored.senderId === sent.senderId &&\n', '')]),
+    ('Message ids: an id from another chat can be reused', SERVER, [
+        (MESSAGES, '    stored.conversationId === sent.conversationId &&\n', '')]),
+    ('Message ids: the attachments may differ', SERVER, [
+        (MESSAGES, "stored.attachments[i]![k as keyof typeof row] === v", "(void [stored.attachments[i]![k as keyof typeof row], v], true)")]),
+    ('Message ids: of two sends at once, one gets an error', SERVER, [
+        (MESSAGES, '    if (winner) return winner;\n', '    void winner;\n')]),
     # Abuse (HARDENING.md §2–3).
     ('Any client may set its address with X-Forwarded-For', SERVER, [
         (CONFIG, "z.string().default('loopback,linklocal,uniquelocal')", "z.string().default('true')")]),

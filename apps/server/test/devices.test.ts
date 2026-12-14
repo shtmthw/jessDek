@@ -53,7 +53,7 @@ const EVENTS = `subscription { events {
 const MY_DEVICES = `{ myDevices { id userId publicKey } }`;
 const DEVICES = `query($u: ID!) { devices(userId: $u) { id userId publicKey } }`;
 const REMOVE = `mutation($id: ID!) { removeDevice(id: $id) }`;
-const SEND_PHOTO = `mutation($c: ID!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
+const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
 const REQUEST_MEDIA = `mutation($a: ID!) { requestMedia(attachmentId: $a, part: FILE) { requestId candidates } }`;
 const photo = {
   kind: 'IMAGE',

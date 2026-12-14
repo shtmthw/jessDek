@@ -8,6 +8,12 @@ import { messageInclude, type MessageWithSender } from '../types.js';
 import { blockedBetween, withoutBlocked } from './blocks.js';
 import { memberIds, notifyConversation, requireMember, requestLimiter } from './conversations.js';
 
+/**
+ * A message's id, made by the browser that sends it: `m_` and 16 random bytes in base64url. The last
+ * character carries only two bits, so it's one of four: each 16 bytes have exactly one spelling.
+ */
+const idSchema = z.string().regex(/^m_[A-Za-z0-9_-]{21}[AQgw]$/, 'Invalid message id');
+
 const captionSchema = z
   .string({ required_error: 'Write a message first' })
   .transform((s) => s.trim())
@@ -129,13 +135,45 @@ export async function listMessages(
   return { messages: rows.slice(0, take).reverse(), hasMore };
 }
 
+/** What the sender chose: if all of this matches, a second send is the same message again. */
+interface Sent {
+  conversationId: string;
+  senderId: string;
+  body: string;
+  replyToId: string | null;
+  attachments: ReturnType<typeof toRow>[];
+}
+
+/**
+ * The message already stored under `id`, when `sent` is that same message again: a retry after a lost
+ * answer, a double tap. Null when the id is free. Any other use of a taken id is refused, always in
+ * the same words: they don't tell whose message has it, or in which chat.
+ */
+async function alreadySent(id: string, sent: Sent): Promise<MessageWithSender | null> {
+  const stored = await prisma.message.findUnique({ where: { id }, include: messageInclude });
+  if (!stored) return null;
+  const same =
+    stored.conversationId === sent.conversationId &&
+    stored.senderId === sent.senderId &&
+    stored.body === sent.body &&
+    stored.replyToId === sent.replyToId &&
+    stored.attachments.length === sent.attachments.length &&
+    sent.attachments.every((row, i) =>
+      Object.entries(row).every(([k, v]) => stored.attachments[i]![k as keyof typeof row] === v),
+    );
+  if (!same) throw fail('CONFLICT', 'This message id is already in use', { field: 'id' });
+  return stored;
+}
+
 export async function sendMessage(
   userId: string,
+  messageId: unknown,
   conversationId: string,
   body: unknown,
   attachments?: unknown,
   replyToId?: string | null,
 ): Promise<MessageWithSender> {
+  const id = parseInput(idSchema, messageId, 'id');
   const text = parseInput(captionSchema, body);
   const list = parseInput(attachmentsSchema, attachments ?? [], 'attachments');
   if (!text && list.length === 0) throw fail('BAD_USER_INPUT', 'Write a message first');
@@ -154,6 +192,19 @@ export async function sendMessage(
       },
     },
   });
+  const sent: Sent = {
+    conversationId,
+    senderId: userId,
+    body: text,
+    replyToId: replyToId || null,
+    attachments: list.map(toRow),
+  };
+  // Before the rules below: the first send passed them, and may have changed what they'd say now (a
+  // message request is one message). Read after the conversation, so a send that finished in between
+  // is seen here. Nothing is stored, counted or announced a second time.
+  const stored = await alreadySent(id, sent);
+  if (stored) return stored;
+
   const other = conversation.members.find((m) => m.userId !== userId);
   if (conversation.type === 'DIRECT') {
     if (!other || (await blockedBetween(userId, other.userId)))
@@ -197,7 +248,7 @@ export async function sendMessage(
   sendLimiter.hit(userId);
 
   const now = new Date();
-  const message = await prisma.$transaction(async (tx) => {
+  const storing = prisma.$transaction(async (tx) => {
     if (request) {
       // The one-message rule, atomically: of two sends racing (two tabs, a double tap), only the
       // one that marks the request as sent gets through.
@@ -213,14 +264,7 @@ export async function sendMessage(
       if (claimed.count === 0) throw fail('FORBIDDEN', 'You’ve already sent your request');
     }
     const created = await tx.message.create({
-      data: {
-        conversationId,
-        senderId: userId,
-        body: text,
-        createdAt: now,
-        replyToId: replyToId || null,
-        attachments: { create: list.map(toRow) },
-      },
+      data: { ...sent, id, createdAt: now, attachments: { create: sent.attachments } },
       include: messageInclude,
     });
     await tx.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: now } });
@@ -235,6 +279,16 @@ export async function sendMessage(
     });
     return created;
   });
+  let message: MessageWithSender;
+  try {
+    message = await storing;
+  } catch (err) {
+    // Two sends of one id at once: the id is the primary key, so only one was stored. The other ends
+    // up here, and gets the stored message too (or the refusal, if it wasn't the same message).
+    const winner = await alreadySent(id, sent);
+    if (winner) return winner;
+    throw err;
+  }
   if (request) requestLimiter.hit(userId);
   const unhidden = conversation.members.filter((m) => m.hiddenAt).map((m) => m.userId);
   // The request just reached its recipient: their list learns about the chat before the message,

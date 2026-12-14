@@ -26,7 +26,7 @@ afterAll(async () => {
 beforeEach(resetDb);
 
 const START_DIRECT = `mutation($u: String!) { startDirect(username: $u) { id type title peer { username } unreadCount } }`;
-const SEND = `mutation($c: ID!, $b: String!) { sendMessage(conversationId: $c, body: $b) { id body sender { username } conversationId } }`;
+const SEND = `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id body sender { username } conversationId } }`;
 const MESSAGES = `query($c: ID!, $before: ID, $limit: Int) { messages(conversationId: $c, before: $before, limit: $limit) { hasMore messages { id body } } }`;
 
 async function twoUsers() {
@@ -615,7 +615,7 @@ const video = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const ATTACHMENT_FIELDS = `id kind mimeType name size width height durationMs digest thumbhash posterDigest posterSize posterMime`;
-const SEND_MEDIA = `mutation($c: ID!, $b: String!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: $b, attachments: $a) { id body attachments { ${ATTACHMENT_FIELDS} } } }`;
+const SEND_MEDIA = `mutation($id: ID!, $c: ID!, $b: String!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: $b, attachments: $a) { id body attachments { ${ATTACHMENT_FIELDS} } } }`;
 
 describe('media metadata', () => {
   async function dm() {
@@ -815,7 +815,7 @@ describe('blocking, muting and removing', () => {
   const VIEW = `{ conversations { id type title muted hidden blockedByMe canMessage peer { username online lastSeenAt } } }`;
   const code = (r: { errors?: Array<{ extensions?: { code?: string } }> }) =>
     r.errors?.[0]?.extensions?.code;
-  const SEND_TEXT = `mutation($c: ID!, $b: String!) { sendMessage(conversationId: $c, body: $b) { id } }`;
+  const SEND_TEXT = `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id } }`;
 
   async function three() {
     const { a, b } = await twoUsers();
@@ -943,8 +943,8 @@ describe('blocking, muting and removing', () => {
 });
 
 describe('replies and reactions', () => {
-  const SEND_REPLY = `mutation($c: ID!, $b: String!, $r: ID) {
-    sendMessage(conversationId: $c, body: $b, replyToId: $r) {
+  const SEND_REPLY = `mutation($id: ID!, $c: ID!, $b: String!, $r: ID) {
+    sendMessage(id: $id, conversationId: $c, body: $b, replyToId: $r) {
       id body replyTo { id body sender { username } }
     }
   }`;

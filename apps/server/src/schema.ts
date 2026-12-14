@@ -144,8 +144,9 @@ export const typeDefs = /* GraphQL */ `
     blockUser(userId: ID!): User!
     unblockUser(userId: ID!): Boolean!
 
-    "\`replyToId\`: a message in the same chat that this one replies to."
+    "\`id\`: made by the sender: m_ and 16 random bytes in base64url (24 characters). Sending the same message again under the same id returns the stored one; an id already used for anything else is refused. \`replyToId\`: a message in the same chat that this one replies to."
     sendMessage(
+      id: ID!
       conversationId: ID!
       body: String!
       attachments: [AttachmentInput!]

@@ -47,6 +47,7 @@ import {
   type ReplyTo,
 } from '@/lib/gql';
 import { useIsDesktop } from '@/lib/media';
+import { newMessageId } from '@/lib/messageId';
 import { easeOut, exit, spring } from '@/lib/motion';
 import { formatLastSeen } from '@/lib/time';
 import { getActiveConversation, setActiveConversation } from '../realtime/active';
@@ -92,17 +93,13 @@ const PAGE_SIZE = 30;
 const JUMP_PAGES = 20;
 const JUMP_PAGE_SIZE = 50;
 const TYPING_THROTTLE_MS = 2500;
-let pendingCounter = 0;
 
 interface PendingMessage {
-  tempId: string;
+  /** Made here (`newMessageId`) and kept by the stored message, so a retry never sends it twice. */
+  id: string;
   body: string;
   createdAt: string;
   status: 'sending' | 'failed' | 'sent';
-  /** The server's id once the send is confirmed. */
-  realId?: string;
-  /** The newest real message when this was sent; its echo can only arrive after that. */
-  after?: string;
   /** Photos and videos from the tray. They arrive with the message and belong to it from here on. */
   attachments?: TrayItem[];
   /** Same files, once resized and hashed. Known only after preparing, and before the send. */
@@ -110,9 +107,6 @@ interface PendingMessage {
   /** The message this one replies to, shown as a quote while the send is in flight. */
   replyTo?: ReplyTo;
 }
-
-const sameShas = (a: string[], b: string[]) =>
-  a.length === b.length && a.every((s, i) => s === b[i]);
 
 /** A real message as the timeline draws it (server attachments become tiles). */
 /*
@@ -128,16 +122,22 @@ const toDisplay = (m: Message): DisplayMessage => {
   }
   return d;
 };
-/** Your sent message, shown under the key it had while sending. Cached like `toDisplay`. */
+/** A message you sent from this view. Cached like `toDisplay`. */
 const sentAs = new WeakMap<DisplayMessage, DisplayMessage>();
-const asSent = (shown: DisplayMessage, key: string): DisplayMessage => {
+const asSent = (shown: DisplayMessage): DisplayMessage => {
   let d = sentAs.get(shown);
-  if (!d || d.id !== key) {
-    d = { ...shown, id: key, tempId: key, serverId: shown.id, status: 'sent' };
-    sentAs.set(shown, d);
-  }
+  if (!d) sentAs.set(shown, (d = { ...shown, status: 'sent' }));
   return d;
 };
+
+/** Once the server has a message, keeps its files on this device for others to fetch. */
+const keepFiles = (prepared: PreparedAttachment[], conversationId: string) =>
+  Promise.all(
+    prepared.flatMap((a) => [
+      mediaStore.persist(a.digest, conversationId, 'sent'),
+      a.kind === 'VIDEO' ? mediaStore.persist(a.poster.digest, conversationId, 'sent') : undefined,
+    ]),
+  ).catch(() => undefined); // out of space: it stays shareable from memory for this session
 
 const isWindowActive = () => document.visibilityState === 'visible' && document.hasFocus();
 const firstName = (name: string) => name.split(' ')[0] ?? name;
@@ -201,8 +201,8 @@ function ChatScreen({ id }: { id: string }) {
   const openCard = useOpenCard();
   const queue = useRef<Promise<void>>(Promise.resolve());
   const lastTypingPing = useRef(0);
-  /** Confirmed message id → the temporary key it was shown under, so a send never re-animates. */
-  const aliases = useRef(new Map<string, string>());
+  /** The ids of everything sent from this view. */
+  const sentHere = useRef(new Set<string>());
   const replyTo = useReply(id);
   const react = useReact();
   const [jump, setJump] = useState<{ id: string; nonce: number } | null>(null);
@@ -324,44 +324,16 @@ function ChatScreen({ id }: { id: string }) {
       count > 0 ? fromOthers[Math.max(0, fromOthers.length - count)]?.id : undefined;
   }
 
-  // Real history plus your sends in flight. A send keeps its key from "sending" to "sent".
+  // Real history plus your sends in flight. A send has the same id before and after it's stored, so
+  // it never shows twice, whichever arrives first: the send's answer or the live echo of it.
   const { display, onScreen } = useMemo(() => {
-    const aliased = aliases.current;
-    const claimed = new Set(aliased.values());
-    const ids = messages.map((m) => m.id);
-    // The server also echoes your own message over the live connection, sometimes before the
-    // send itself returns: pair such echoes with the pending bubble they belong to.
-    for (const p of pending) {
-      if (p.status !== 'sending' || claimed.has(p.tempId)) continue;
-      const start = p.after ? ids.indexOf(p.after) + 1 : 0;
-      // Matching on the text alone would swap two captionless photos, so the files must match too.
-      // A send with media can only be paired once its files have been hashed.
-      if (p.attachments && !p.prepared) continue;
-      const digests = p.prepared?.map((a) => a.digest) ?? [];
-      const echo = messages.slice(start).find(
-        (m) =>
-          m.sender.id === viewer.id &&
-          m.body === p.body &&
-          (m.replyTo?.id ?? null) === (p.replyTo?.id ?? null) &&
-          sameShas(
-            m.attachments.map((a) => a.digest),
-            digests,
-          ) &&
-          !aliased.has(m.id),
-      );
-      if (echo) {
-        aliased.set(echo.id, p.tempId);
-        claimed.add(p.tempId);
-      }
-    }
-    // Temp keys whose confirmed message is already in the list.
+    /** Your sends from this view that are in the list. */
     const onScreen = new Set<string>();
     const out: DisplayMessage[] = messages.map((m) => {
       const shown = toDisplay(m);
-      const key = aliased.get(m.id);
-      if (!key) return shown;
-      onScreen.add(key);
-      return asSent(shown, key);
+      if (!sentHere.current.has(m.id)) return shown;
+      onScreen.add(m.id);
+      return asSent(shown);
     });
     const sender = {
       id: viewer.id,
@@ -370,10 +342,9 @@ function ChatScreen({ id }: { id: string }) {
       avatar: viewer.avatar ?? null,
     };
     for (const p of pending) {
-      if (onScreen.has(p.tempId)) continue;
+      if (onScreen.has(p.id)) continue;
       out.push({
-        id: p.tempId,
-        tempId: p.tempId,
+        id: p.id,
         body: p.body,
         createdAt: p.createdAt,
         sender,
@@ -387,11 +358,14 @@ function ChatScreen({ id }: { id: string }) {
     return { display: out, onScreen };
   }, [messages, pending, viewer]);
 
-  // Forget pending entries once their real message is on screen.
+  // Forget pending entries once their real message is on screen. That can be the only sign that a
+  // send worked (its answer was lost), so its files are kept from here too.
   useEffect(() => {
-    if (pending.some((p) => onScreen.has(p.tempId)))
-      setPending((list) => list.filter((p) => !onScreen.has(p.tempId)));
-  }, [onScreen, pending]);
+    const stored = pending.filter((p) => onScreen.has(p.id));
+    if (!stored.length) return;
+    for (const p of stored) if (p.prepared) void keepFiles(p.prepared, id);
+    setPending((list) => list.filter((p) => !onScreen.has(p.id)));
+  }, [onScreen, pending, id]);
 
   const loadMore = useCallback(() => {
     const oldest = messages[0];
@@ -413,16 +387,17 @@ function ChatScreen({ id }: { id: string }) {
     }
   }
 
-  async function dispatch(tempId: string, body: string, items?: TrayItem[], replyTo?: ReplyTo) {
+  async function dispatch(messageId: string, body: string, items?: TrayItem[], replyTo?: ReplyTo) {
     try {
       let prepared: PreparedAttachment[] | undefined;
       if (items?.length) {
         prepared = await Promise.all(items.map((i) => i.done));
         holdForSharing(prepared);
-        setPending((p) => p.map((x) => (x.tempId === tempId ? { ...x, prepared } : x)));
+        setPending((p) => p.map((x) => (x.id === messageId ? { ...x, prepared } : x)));
       }
       const { data: sent } = await sendMessage({
         variables: {
+          id: messageId,
           conversationId: id,
           body,
           attachments: prepared?.map(toInput),
@@ -430,56 +405,44 @@ function ChatScreen({ id }: { id: string }) {
         },
       });
       if (!sent) return;
-      const realId = sent.sendMessage.id;
-      const alreadyPaired = [...aliases.current.values()].includes(tempId);
-      if (!alreadyPaired && !aliases.current.has(realId)) aliases.current.set(realId, tempId);
-      setPending((p) => p.map((x) => (x.tempId === tempId ? { ...x, status: 'sent', realId } : x)));
+      setPending((p) => p.map((x) => (x.id === messageId ? { ...x, status: 'sent' } : x)));
       applyMessage(client, viewer.id, sent.sendMessage);
-      // Now that the server has the message, keep the files on this device for others to fetch.
-      if (prepared) {
-        await Promise.all(
-          prepared.flatMap((a) => [
-            mediaStore.persist(a.digest, id, 'sent'),
-            a.kind === 'VIDEO' ? mediaStore.persist(a.poster.digest, id, 'sent') : undefined,
-          ]),
-        ).catch(() => undefined); // out of space: it stays shareable from memory for this session
-      }
+      if (prepared) await keepFiles(prepared, id);
     } catch (err) {
       const message =
         err instanceof PrepareError
           ? err.message
           : (err as { graphQLErrors?: Array<{ message: string }> }).graphQLErrors?.[0]?.message;
       if (message) toast.error(message);
-      setPending((p) => p.map((x) => (x.tempId === tempId ? { ...x, status: 'failed' } : x)));
+      setPending((p) => p.map((x) => (x.id === messageId ? { ...x, status: 'failed' } : x)));
     } finally {
       if (items?.length) trackUnsent(-1);
     }
   }
 
   // Sends are queued so messages reach the server in the order they were typed.
-  const enqueue = (tempId: string, body: string, items?: TrayItem[], replyTo?: ReplyTo) => {
+  const enqueue = (messageId: string, body: string, items?: TrayItem[], replyTo?: ReplyTo) => {
     if (items?.length) trackUnsent(1);
-    queue.current = queue.current.then(() => dispatch(tempId, body, items, replyTo));
+    queue.current = queue.current.then(() => dispatch(messageId, body, items, replyTo));
   };
 
   /** `replyTo`: the message this one quotes (a reply). */
   function send(body: string, items?: TrayItem[], replyTo?: ReplyTo) {
     lastTypingPing.current = 0; // the next keystroke should announce typing again
-    const tempId = `pending-${Date.now()}-${pendingCounter++}`;
-    const after = messages[messages.length - 1]?.id;
+    const messageId = newMessageId();
+    sentHere.current.add(messageId);
     setPending((p) => [
       ...p,
       {
-        tempId,
+        id: messageId,
         body,
         status: 'sending',
         createdAt: new Date().toISOString(),
-        after,
         attachments: items?.length ? items : undefined,
         replyTo,
       },
     ]);
-    enqueue(tempId, body, items, replyTo);
+    enqueue(messageId, body, items, replyTo);
   }
 
   /** The composer's send: a reply if one is being written, which it then lets go of. */
@@ -526,22 +489,22 @@ function ChatScreen({ id }: { id: string }) {
     }
   }
 
-  function retry(tempId: string) {
-    const item = pending.find((p) => p.tempId === tempId);
+  /** Sends it again under the same id: if the first try did reach the server, it's still one message. */
+  function retry(messageId: string) {
+    const item = pending.find((p) => p.id === messageId);
     if (!item) return;
-    const after = messages[messages.length - 1]?.id;
-    setPending((p) => p.map((x) => (x.tempId === tempId ? { ...x, status: 'sending', after } : x)));
-    enqueue(tempId, item.body, item.attachments, item.replyTo);
+    setPending((p) => p.map((x) => (x.id === messageId ? { ...x, status: 'sending' } : x)));
+    enqueue(messageId, item.body, item.attachments, item.replyTo);
   }
 
-  function discard(tempId: string) {
-    const item = pending.find((p) => p.tempId === tempId);
+  function discard(messageId: string) {
+    const item = pending.find((p) => p.id === messageId);
     for (const a of item?.prepared ?? []) {
       mediaStore.releaseMemory(a.digest);
       if (a.kind === 'VIDEO') mediaStore.releaseMemory(a.poster.digest);
     }
     for (const i of item?.attachments ?? []) if (i.previewUrl) URL.revokeObjectURL(i.previewUrl);
-    setPending((p) => p.filter((x) => x.tempId !== tempId));
+    setPending((p) => p.filter((x) => x.id !== messageId));
   }
 
   function typingPing() {
