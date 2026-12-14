@@ -80,9 +80,10 @@ export const transcriptHash = (...parts: Uint8Array[]): Uint8Array => sha384(con
 export { fileHash } from './digest';
 
 export interface Aead {
-  seal(nonce: Uint8Array, plain: Uint8Array): Promise<Uint8Array>;
-  /** Rejects when the data was altered, or sealed under another key or nonce. */
-  open(nonce: Uint8Array, sealed: Uint8Array): Promise<Uint8Array>;
+  /** `aad` is checked by `open` but isn't in the output, so the receiver has to know it. */
+  seal(nonce: Uint8Array, plain: Uint8Array, aad?: Uint8Array): Promise<Uint8Array>;
+  /** Rejects when the data was altered, or sealed under another key, nonce or `aad`. */
+  open(nonce: Uint8Array, sealed: Uint8Array, aad?: Uint8Array): Promise<Uint8Array>;
 }
 
 /**
@@ -91,9 +92,9 @@ export interface Aead {
  * Plain-HTTP pages have no `crypto.subtle`, so they use the same cipher in JavaScript: identical
  * output, about 20× slower, and only downloaded there.
  *
- * There is no AAD (additional authenticated data) parameter because media doesn't need one: each
- * transfer's key and nonces already bind its context. Message encryption must add an AAD parameter
- * here (both backends) and always use it, and switch on the 18 Wycheproof AAD vectors (CRYPTO.md §3).
+ * `aad` (additional authenticated data) is optional here because media passes none: each transfer's
+ * key and nonces already bind its context. Messages always need it, so message code never calls this
+ * directly. It uses `messageCipher`, which refuses to work without one (CRYPTO.md §3).
  */
 export async function aes256gcm(
   key: Uint8Array,
@@ -104,19 +105,23 @@ export async function aes256gcm(
       'encrypt',
       'decrypt',
     ]);
-    const params = (iv: Uint8Array) => ({ name: 'AES-GCM', iv: iv as BufferSource });
+    const params = (iv: Uint8Array, aad?: Uint8Array) => ({
+      name: 'AES-GCM',
+      iv: iv as BufferSource,
+      ...(aad && { additionalData: aad as BufferSource }),
+    });
     return {
-      seal: async (iv, plain) =>
-        new Uint8Array(await crypto.subtle.encrypt(params(iv), k, plain as BufferSource)),
-      open: async (iv, sealed) =>
-        new Uint8Array(await crypto.subtle.decrypt(params(iv), k, sealed as BufferSource)),
+      seal: async (iv, plain, aad) =>
+        new Uint8Array(await crypto.subtle.encrypt(params(iv, aad), k, plain as BufferSource)),
+      open: async (iv, sealed, aad) =>
+        new Uint8Array(await crypto.subtle.decrypt(params(iv, aad), k, sealed as BufferSource)),
     };
   }
   const { gcm } = await import('@noble/ciphers/aes.js');
   const k = key.slice();
   return {
-    seal: async (iv, plain) => gcm(k, iv).encrypt(plain),
-    open: async (iv, sealed) => gcm(k, iv).decrypt(sealed),
+    seal: async (iv, plain, aad) => gcm(k, iv, aad).encrypt(plain),
+    open: async (iv, sealed, aad) => gcm(k, iv, aad).decrypt(sealed),
   };
 }
 
@@ -135,6 +140,80 @@ export function encodeFields(...fields: (string | Uint8Array)[]): Uint8Array {
     at += 4 + p.length;
   }
   return out;
+}
+
+/** What a message ciphertext holds. Each has its own AAD, so one can't be passed off as another. */
+export type MessageField = 'body' | 'attachment' | 'envelope' | 'reaction' | 'edit';
+
+/** Where a message ciphertext belongs. Every part is in its AAD (`messageAad`). */
+export interface MessagePlace {
+  conversationId: string;
+  messageId: string;
+  /** The sending user, and which of their devices sealed it. */
+  senderId: string;
+  deviceId: string;
+  field: MessageField;
+  /** Which attachment, from 0. Always 0 for the body. */
+  position: number;
+  /** The generation of the key it's sealed under. */
+  epoch: number;
+}
+
+/** 4 bytes, big-endian. Refuses what wouldn't fit: wrapping round would give two places one AAD. */
+function uint32(n: number, what: string): Uint8Array {
+  if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new RangeError(`Invalid ${what}`);
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, n);
+  return out;
+}
+
+/**
+ * The AAD of one message ciphertext: the label `jessdek/v1/message` and the whole of its place,
+ * length-prefixed. The receiver builds it itself, from routing data it has already checked (the chat
+ * it asked for, the row's id, sender and device, the epoch it holds a key for), never from bytes
+ * that came with the message. A ciphertext moved to any other place then doesn't open. Throws when a
+ * part is missing, so a place that isn't fully known is never sealed or opened for.
+ */
+export function messageAad(place: MessagePlace): Uint8Array {
+  const { conversationId, messageId, senderId, deviceId, field, position, epoch } = place;
+  if (![conversationId, messageId, senderId, deviceId, field].every(Boolean))
+    throw new TypeError('A message’s AAD needs its whole place');
+  return encodeFields(
+    'jessdek/v1/message',
+    conversationId,
+    messageId,
+    senderId,
+    deviceId,
+    field,
+    uint32(position, 'position'),
+    uint32(epoch, 'epoch'),
+  );
+}
+
+/** Like `Aead`, but the AAD is required. */
+export interface MessageAead {
+  seal(nonce: Uint8Array, plain: Uint8Array, aad: Uint8Array): Promise<Uint8Array>;
+  open(nonce: Uint8Array, sealed: Uint8Array, aad: Uint8Array): Promise<Uint8Array>;
+}
+
+/**
+ * Encryption for messages: `aes256gcm` that can't be used without AAD. An empty or missing one is
+ * refused, both ways, before anything is encrypted or decrypted. Pass what `messageAad` returns. All
+ * message code encrypts with this, never with `aes256gcm` directly, under a key from
+ * `kdf('message', …)`.
+ *
+ * The caller still owns the nonce: the same key must never see the same one twice.
+ */
+export async function messageCipher(key: Uint8Array, native?: boolean): Promise<MessageAead> {
+  const aead = await aes256gcm(key, native);
+  const required = (aad: Uint8Array): Uint8Array => {
+    if (!aad?.length) throw new TypeError('Message encryption needs AAD');
+    return aad;
+  };
+  return {
+    seal: async (nonce, plain, aad) => aead.seal(nonce, plain, required(aad)),
+    open: async (nonce, sealed, aad) => aead.open(nonce, sealed, required(aad)),
+  };
 }
 
 const signLabel = (context: SignContext) => new TextEncoder().encode(`jessdek/v1/${context}`);

@@ -67,15 +67,29 @@ MEDIA = 'apps/server/src/services/media.ts'
 
 MUTATIONS = [
     ('Encryption becomes a no-op (plaintext on the wire)', WEB, [
-        (PQC, 'new Uint8Array(await crypto.subtle.encrypt(params(iv), k, plain as BufferSource)),',
-         '(void params(iv), void k, plain.slice()),'),
-        (PQC, 'new Uint8Array(await crypto.subtle.decrypt(params(iv), k, sealed as BufferSource)),',
-         '(void params(iv), void k, sealed.slice()),')]),
+        (PQC, 'new Uint8Array(await crypto.subtle.encrypt(params(iv, aad), k, plain as BufferSource)),',
+         '(void params(iv, aad), void k, plain.slice()),'),
+        (PQC, 'new Uint8Array(await crypto.subtle.decrypt(params(iv, aad), k, sealed as BufferSource)),',
+         '(void params(iv, aad), void k, sealed.slice()),')]),
     ('Encryption becomes a no-op on plain HTTP (the JavaScript cipher)', WEB, [
-        (PQC, 'seal: async (iv, plain) => gcm(k, iv).encrypt(plain),',
-         'seal: async (iv, plain) => (void gcm(k, iv), plain.slice()),'),
-        (PQC, 'open: async (iv, sealed) => gcm(k, iv).decrypt(sealed),',
-         'open: async (iv, sealed) => (void gcm(k, iv), sealed.slice()),')]),
+        (PQC, 'seal: async (iv, plain, aad) => gcm(k, iv, aad).encrypt(plain),',
+         'seal: async (iv, plain, aad) => (void gcm(k, iv, aad), plain.slice()),'),
+        (PQC, 'open: async (iv, sealed, aad) => gcm(k, iv, aad).decrypt(sealed),',
+         'open: async (iv, sealed, aad) => (void gcm(k, iv, aad), sealed.slice()),')]),
+    # Message encryption (CRYPTO.md §3): where a ciphertext belongs.
+    ('The AAD is ignored (WebCrypto)', WEB, [
+        (PQC, '...(aad && { additionalData: aad as BufferSource }),', '...(void aad, {}),')]),
+    ('The AAD is ignored on plain HTTP (the JavaScript cipher)', WEB, [
+        (PQC, 'gcm(k, iv, aad).encrypt(plain)', '(void aad, gcm(k, iv)).encrypt(plain)'),
+        (PQC, 'gcm(k, iv, aad).decrypt(sealed)', '(void aad, gcm(k, iv)).decrypt(sealed)')]),
+    ('Message encryption accepts an empty AAD', WEB, [
+        (PQC, "if (!aad?.length) throw new TypeError('Message encryption needs AAD');", '')]),
+    ('A message’s AAD leaves out the message id', WEB, [
+        (PQC, '    conversationId,\n    messageId,\n    senderId,\n    deviceId,\n    field,\n    uint32(',
+         '    conversationId,\n    senderId,\n    deviceId,\n    field,\n    uint32(')]),
+    ('A message’s AAD lets a key generation wrap round to another', WEB, [
+        (PQC, "if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new RangeError(`Invalid ${what}`);",
+         'void what;')]),
     ('Both directions share one nonce space', WEB, [
         (SECURE, "const out = role === 'requester' ? FROM_REQUESTER : FROM_HOLDER;", 'const out = FROM_REQUESTER;'),
         (SECURE, "const into = role === 'requester' ? FROM_HOLDER : FROM_REQUESTER;", 'const into = FROM_REQUESTER;')]),

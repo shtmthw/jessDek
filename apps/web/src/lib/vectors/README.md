@@ -17,11 +17,9 @@ commit and filter it the same way.
 Only whole groups and whole tests were dropped; nothing inside a test was changed.
 
 - **Wycheproof**: only the groups with a 256-bit key and a 96-bit (12-byte) IV, the shape
-  `aes256gcm` uses. `numberOfTests` was set to the remaining count (66). The 18 tests in that
-  group that carry additional authenticated data are kept, but not run: `aes256gcm` has no AAD
-  parameter, because the transfer protocol uses none. The other 48 run. The 18 must be switched on
-  (all 66 run, on both backends) in the same change that adds AAD to message encryption
-  (CRYPTO.md §3).
+  `aes256gcm` uses. `numberOfTests` was set to the remaining count (66). All 66 run, on both
+  backends: 18 of them carry additional authenticated data, as message encryption does
+  (CRYPTO.md §3), and the other 48 don't, as media doesn't.
 - **ACVP**: only the ML-KEM-1024 groups, `tgId` 3 (encapsulation, the first 10 of 25 tests) and
   `tgId` 6 (decapsulation, all 10, which include implicit-rejection cases). The ACVP files are
   split into `prompt.json` (inputs) and `expectedResults.json` (outputs); tests pair up by

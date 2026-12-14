@@ -40,19 +40,20 @@ interface AeadGroup {
 const groups = (wycheproofFile as unknown as { testGroups: AeadGroup[] }).testGroups;
 // The vendored groups are 256-bit keys with 12-byte IVs and 16-byte tags, which is what we use.
 const shape = groups.map((g) => [g.keySize, g.ivSize, g.tagSize]);
-// `aes256gcm` takes no additional authenticated data (the transfer protocol uses none), so only
-// the vectors without any can run. When `aes256gcm` gains AAD for message encryption (CRYPTO.md §3),
-// run all 66 here, on both backends.
-const vectors = groups.flatMap((g) => g.tests).filter((t) => t.aad === '');
+const vectors = groups.flatMap((g) => g.tests);
 const valid = vectors.filter((t) => t.result === 'valid');
 const invalid = vectors.filter((t) => t.result === 'invalid');
 const sealedOf = (t: AeadVector) => hexToBytes(t.ct + t.tag);
+/** Vectors without AAD call `aes256gcm` the way media does: with no third argument at all. */
+const aadOf = (t: AeadVector) => (t.aad === '' ? undefined : hexToBytes(t.aad));
 
 describe('Wycheproof AES-256-GCM vectors', () => {
   it('are the shape the suite uses, and none was lost', () => {
     expect(shape).toEqual([[256, 96, 128]]);
-    // 48 of the group's 66 vectors have no AAD; if this number moves, the vendored file changed.
-    expect({ valid: valid.length, invalid: invalid.length }).toEqual({ valid: 21, invalid: 27 });
+    // All 66 of the group's vectors run; if a number moves, the vendored file changed.
+    expect({ valid: valid.length, invalid: invalid.length }).toEqual({ valid: 39, invalid: 27 });
+    // 18 of them carry AAD: the ones message encryption depends on.
+    expect(vectors.filter((t) => t.aad !== '')).toHaveLength(18);
     expect(vectors.filter((t) => t.result === 'acceptable')).toEqual([]);
   });
 
@@ -63,7 +64,7 @@ describe('Wycheproof AES-256-GCM vectors', () => {
     it('seals every valid vector to the expected ciphertext and tag', async () => {
       for (const t of valid) {
         const aead = await aes256gcm(hexToBytes(t.key), native);
-        const sealed = await aead.seal(hexToBytes(t.iv), hexToBytes(t.msg));
+        const sealed = await aead.seal(hexToBytes(t.iv), hexToBytes(t.msg), aadOf(t));
         expect(bytesToHex(sealed), `tcId ${t.tcId}: ${t.comment}`).toBe(t.ct + t.tag);
       }
     });
@@ -71,7 +72,7 @@ describe('Wycheproof AES-256-GCM vectors', () => {
     it('opens every valid vector to the expected message', async () => {
       for (const t of valid) {
         const aead = await aes256gcm(hexToBytes(t.key), native);
-        const plain = await aead.open(hexToBytes(t.iv), sealedOf(t));
+        const plain = await aead.open(hexToBytes(t.iv), sealedOf(t), aadOf(t));
         expect(bytesToHex(plain), `tcId ${t.tcId}: ${t.comment}`).toBe(t.msg);
       }
     });
@@ -80,7 +81,7 @@ describe('Wycheproof AES-256-GCM vectors', () => {
       for (const t of invalid) {
         const aead = await aes256gcm(hexToBytes(t.key), native);
         await expect(
-          aead.open(hexToBytes(t.iv), sealedOf(t)),
+          aead.open(hexToBytes(t.iv), sealedOf(t), aadOf(t)),
           `tcId ${t.tcId}: ${t.comment}`,
         ).rejects.toThrow();
       }
