@@ -142,8 +142,33 @@ export function encodeFields(...fields: (string | Uint8Array)[]): Uint8Array {
   return out;
 }
 
-/** What a message ciphertext holds. Each has its own AAD, so one can't be passed off as another. */
-export type MessageField = 'body' | 'attachment' | 'envelope' | 'reaction' | 'edit';
+/**
+ * The reverse of `encodeFields`, strictly: every byte must belong to a field, and with `count`, there
+ * must be exactly that many. Throws on anything else, so bytes that decode have one encoding only.
+ * The fields are copies.
+ */
+export function decodeFields(bytes: Uint8Array, count?: number): Uint8Array[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const fields: Uint8Array[] = [];
+  let at = 0;
+  while (at < bytes.length) {
+    if (bytes.length - at < 4) throw new RangeError('Malformed fields');
+    const length = view.getUint32(at);
+    at += 4;
+    if (length > bytes.length - at) throw new RangeError('Malformed fields');
+    fields.push(bytes.slice(at, at + length));
+    at += length;
+  }
+  if (count !== undefined && fields.length !== count) throw new RangeError('Malformed fields');
+  return fields;
+}
+
+/**
+ * What a message ciphertext holds. Each has its own AAD, so one can't be passed off as another. An
+ * epoch key's envelope isn't one of these: it has no message id, and its AAD is its own binding
+ * (features/messages/epochKeys.ts), which starts with a different label.
+ */
+export type MessageField = 'body' | 'attachment' | 'reaction' | 'edit';
 
 /** Where a message ciphertext belongs. Every part is in its AAD (`messageAad`). */
 export interface MessagePlace {
@@ -166,7 +191,7 @@ export interface MessagePlace {
 }
 
 /** 4 bytes, big-endian. Refuses what wouldn't fit: wrapping round would give two places one AAD. */
-function uint32(n: number, what: string): Uint8Array {
+export function uint32(n: number, what: string): Uint8Array {
   if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new RangeError(`Invalid ${what}`);
   const out = new Uint8Array(4);
   new DataView(out.buffer).setUint32(0, n);

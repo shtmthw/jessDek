@@ -117,7 +117,7 @@ async function canSee(viewerId: string, userId: string): Promise<boolean> {
 }
 
 /** A device counts only while it isn't removed and its session is live (HARDENING.md §1). */
-const liveSession = () => ({ is: { revokedAt: null, expiresAt: { gt: new Date() } } });
+export const liveSession = () => ({ is: { revokedAt: null, expiresAt: { gt: new Date() } } });
 
 const active = (userId: string) =>
   prisma.device.findMany({
@@ -286,6 +286,18 @@ export async function deviceForConnection(
     data: { lastSeenAt: new Date() },
   });
   return count === 1 ? deviceId : null;
+}
+
+/**
+ * The session's own device (a session has one at a time), if it's active: what the server stamps as
+ * the device behind a request, never a device id the request names.
+ */
+export async function sessionDevice(userId: string, sessionId: string): Promise<string | null> {
+  const device = await prisma.device.findFirst({
+    where: { userId, sessionId, removedAt: null, session: liveSession() },
+    select: { id: true },
+  });
+  return device?.id ?? null;
 }
 
 /** Tests only. */

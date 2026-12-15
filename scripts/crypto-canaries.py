@@ -7,7 +7,8 @@ Usage, from the repo root (server tests need Postgres, as for `npm test -w apps/
 Each break must turn at least one test red: the attack tests (*.attacks.test.ts,
 apps/server/test/attacks.test.ts, abuse.test.ts), the trust store's and the server's session and
 device tests. The crypto (CRYPTO.md) and the hardening (HARDENING.md) both have breaks here.
-Each mutation must match exactly once. Backups live inside the repo (.canary-backup/), every file is
+Each mutation must match exactly once. CANARY_ONLY=<text> runs only the breaks whose name contains it
+(for checking a new defence's breaks; CI and the final check run them all). Backups live inside the repo (.canary-backup/), every file is
 restored and compared byte for byte after its run, and every test run is capped in time, and in
 memory too where systemd can do it (a systemd user session; CI runners usually have none, so there
 the runs are only time-capped; CANARY_CAP=none forces that). See CRYPTO.md. CI runs this before
@@ -45,9 +46,12 @@ else:
     print('no systemd scopes (or CANARY_CAP=none): test runs are only time-capped, not memory-capped',
           flush=True)
 WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts',
-                    'src/features/media/serve.attacks.test.ts', 'src/features/devices/trust.test.ts'])
+                    'src/features/media/serve.attacks.test.ts', 'src/features/devices/trust.test.ts',
+                    'src/features/messages/epochKeys.attacks.test.ts',
+                    'src/features/messages/epochs.attacks.test.ts'])
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
-                          'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts'])
+                          'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts',
+                          'test/epochs.attacks.test.ts'])
 
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
@@ -65,6 +69,9 @@ USERS = 'apps/server/src/services/users.ts'
 RELAY = 'apps/server/src/relay.ts'
 MEDIA = 'apps/server/src/services/media.ts'
 MESSAGES = 'apps/server/src/services/messages.ts'
+EPOCH_KEYS = 'apps/web/src/features/messages/epochKeys.ts'
+EPOCHS = 'apps/web/src/features/messages/epochs.ts'
+SERVER_EPOCHS = 'apps/server/src/services/epochs.ts'
 
 MUTATIONS = [
     ('Encryption becomes a no-op (plaintext on the wire)', WEB, [
@@ -262,6 +269,50 @@ MUTATIONS = [
         (MESSAGES, "stored.attachments[i]![k as keyof typeof row] === v", "(void [stored.attachments[i]![k as keyof typeof row], v], true)")]),
     ('Message ids: of two sends at once, one gets an error', SERVER, [
         (MESSAGES, '    if (winner) return winner;\n', '    void winner;\n')]),
+    # Epoch keys (CRYPTO.md §3, message encryption step 3): the browser's checks.
+    ('Epoch keys: the commitment isn’t checked', WEB, [
+        (EPOCH_KEYS, "  if (!same(epochCommitment(key, expected), announcement.commitment))\n    throw new EpochError('COMMITMENT');",
+         '  void announcement.commitment;')]),
+    ('Epoch keys: the announcement’s signature isn’t checked', WEB, [
+        (EPOCH_KEYS, "  if (!sign.verify('message', stored.signature, stored.announcement, makerKey))\n    throw new EpochError('SIGNATURE');",
+         '  void sign;')]),
+    ('Epoch keys: an envelope isn’t compared with its announced hash', WEB, [
+        (EPOCH_KEYS, "  if (!same(mine.envelopeHash, transcriptHash(stored.envelope))) throw new EpochError('ENVELOPE');\n",
+         '')]),
+    ('Epoch keys: an announcement for another place is accepted', WEB, [
+        (EPOCH_KEYS, "  if (!samePlace(announcement, expected)) throw new EpochError('PLACE');", '  void samePlace;')]),
+    ('Epoch keys: an envelope’s binding leaves out the epoch', WEB, [
+        (EPOCH_KEYS, "    place.ownerId,\n    uint32(place.epoch, 'epoch'),\n    place.creatorDeviceId,\n    userId,",
+         '    place.ownerId,\n    place.creatorDeviceId,\n    userId,')]),
+    ('Epoch keys: an envelope’s binding leaves out the recipient device', WEB, [
+        (EPOCH_KEYS, '    userId,\n    deviceId,\n  );', "    userId,\n    (void deviceId, ''),\n  );")]),
+    ('Epochs: the maker is looked up under the owner the server claims', WEB, [
+        (EPOCHS, '    await keyFor(ownerId, row.creatorDeviceId),', '    await keyFor(row.userId, row.creatorDeviceId),')]),
+    ('Epochs: an epoch is sent under whatever devices it was sealed to', WEB, [
+        (EPOCHS, 'if (current && sameRecipients(current.recipients, recipients)) return current;',
+         'if (current) return (void sameRecipients, current);')]),
+    # Epoch keys: the server's checks (test/epochs.attacks.test.ts).
+    ('Epochs: any number is accepted', SERVER, [
+        (SERVER_EPOCHS, '  if (n !== next) throw notNext(next);', '  void notNext;')]),
+    ('Epochs: a recipient needn’t be in the chat', SERVER, [
+        (SERVER_EPOCHS, '      userId: { in: members },\n', '')]),
+    ('Epochs: a removed device can be a recipient', SERVER, [
+        (SERVER_EPOCHS, '      removedAt: null,\n      kemPublicKey: { not: null },\n      session: liveSession(),\n',
+         '      kemPublicKey: { not: null },\n')]),
+    ('Epochs: an envelope for a device that isn’t listed is stored', SERVER, [
+        (SERVER_EPOCHS, '  if (!list.every((e) => listed.has(e.deviceId)))', '  if (false as boolean)')]),
+    ('Epochs: a device’s envelope can be swapped for another', SERVER, [
+        (SERVER_EPOCHS, '  if (!list.every((e) => Buffer.from(byDevice.get(e.deviceId) ?? []).equals(e.envelope)))',
+         '  if ((void byDevice, false as boolean))')]),
+    ('Epochs: another device of the same account adds envelopes', SERVER, [
+        (SERVER_EPOCHS, '    where: { id: String(epochId), userId, creatorDeviceId },',
+         '    where: { id: String(epochId), userId, ...(void creatorDeviceId, {}) },')]),
+    ('Epochs: anyone can read an epoch', SERVER, [
+        (SERVER_EPOCHS, '): Promise<EpochView | null> {\n  await requireMember(userId, String(conversationId));\n',
+         '): Promise<EpochView | null> {\n')]),
+    ('Epochs: a device is handed another device’s envelope', SERVER, [
+        (SERVER_EPOCHS, '    include: { envelopes: { where: { deviceId: device } } },',
+         "    include: { envelopes: { where: { deviceId: { not: (void device, '') } } } },")]),
     # Abuse (HARDENING.md §2–3).
     ('Any client may set its address with X-Forwarded-For', SERVER, [
         (CONFIG, "z.string().default('loopback,linklocal,uniquelocal')", "z.string().default('true')")]),
@@ -304,6 +355,11 @@ def run(target):
     total = sum(len(t['assertionResults']) for t in data['testResults'])
     return failed, total, data.get('success', False)
 
+
+ONLY = os.environ.get('CANARY_ONLY')
+if ONLY:
+    MUTATIONS = [m for m in MUTATIONS if ONLY in m[0]]
+    print(f'CANARY_ONLY={ONLY!r}: {len(MUTATIONS)} breaks', flush=True)
 
 os.makedirs(BACKUP, exist_ok=True)
 results = []

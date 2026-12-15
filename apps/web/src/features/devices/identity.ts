@@ -188,6 +188,36 @@ export async function signMedia(message: Uint8Array): Promise<Uint8Array> {
 }
 
 /**
+ * Signs with this device's key, in the 'message' context: chat messages and the epoch keys they're
+ * sealed under (CRYPTO.md §3). Every such signed payload starts with its own label field, so a
+ * signature over one kind can't pass for another.
+ */
+export async function signMessage(message: Uint8Array): Promise<Uint8Array> {
+  const identity = current ?? (await active?.ready) ?? null;
+  if (!identity) throw new DeviceError('This device has no key', 'NO_DEVICE');
+  const { sign } = await import('@/lib/pqc');
+  if (current !== identity || !secretKey) secretKey = sign.keygen(identity.seed).secretKey;
+  return sign.sign('message', message, secretKey);
+}
+
+/**
+ * Opens a KEM ciphertext sent to this device's KEM key: the shared secret. The KEM seed stays in
+ * this module.
+ */
+export async function kemDecapsulate(cipherText: Uint8Array): Promise<Uint8Array> {
+  const identity = current ?? (await active?.ready) ?? null;
+  if (!identity?.kemSeed) throw new DeviceError('This device has no KEM key', 'NO_DEVICE');
+  const { kem } = await import('@/lib/pqc');
+  // From a copy, so wiping the secret below can never wipe the seed, whatever the library shares.
+  const { secretKey: kemSecret } = kem.keygen(identity.kemSeed.slice());
+  try {
+    return kem.decapsulate(cipherText, kemSecret);
+  } finally {
+    kemSecret.fill(0);
+  }
+}
+
+/**
  * Sign-out, while the session is still valid: removes this device on the server (its key is then
  * refused everywhere), then forgets it here. Best effort on the server side; the local copy always
  * goes.

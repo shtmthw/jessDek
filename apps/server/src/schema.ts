@@ -27,6 +27,41 @@ export const typeDefs = /* GraphQL */ `
     myDevices: [Device!]!
     "Someone's active devices, if you share a chat, a message request or a group invite with them. Empty otherwise."
     devices(userId: ID!): [Device!]!
+    "One member's key for a chat, in one generation (CRYPTO.md §3): its signed announcement, and this browser's device's envelope if it has one. Members of the chat only; null when there's no such epoch."
+    keyEpoch(conversationId: ID!, userId: ID!, number: Int!): KeyEpoch
+    "Your own key for a chat: the latest generation that every recipient has an envelope for, and the number the next one must have."
+    myKeyEpoch(conversationId: ID!): MyKeyEpoch!
+  }
+
+  "One member's key for one chat, in one generation (an epoch). The server stores it and can read none of it: browsers check the announcement's signature against the device keys they trust, and only a recipient device can open its envelope."
+  type KeyEpoch {
+    id: ID!
+    conversationId: ID!
+    "The member whose key it is."
+    userId: ID!
+    number: Int!
+    "The device that made it and signed the announcement."
+    creatorDeviceId: ID!
+    "Base64: the signed announcement (the epoch's place, a commitment to the key, each recipient device and its envelope's hash)."
+    announcement: String!
+    "Base64, 4627 bytes: the creator device's ML-DSA-87 signature over the announcement."
+    signature: String!
+    "Base64, 1725 bytes: the key sealed to this browser's device. Null when it has none (it isn't a recipient, or it has no device)."
+    envelope: String
+    "Every recipient has its envelope."
+    ready: Boolean!
+    createdAt: String!
+  }
+
+  type MyKeyEpoch {
+    latest: KeyEpoch
+    next: Int!
+  }
+
+  input KeyEnvelopeInput {
+    deviceId: ID!
+    "Base64, 1725 bytes."
+    envelope: String!
   }
 
   "A signed-in browser's public keys: its ML-DSA-87 signing key, and the MLKEM1024-P384 key it signed with it. Browsers sign each photo and video handshake with the signing key's private half; no private key ever leaves them."
@@ -166,6 +201,16 @@ export const typeDefs = /* GraphQL */ `
     publishKemKey(id: ID!, kemPublicKey: String!, kemSignature: String!): Device!
     "Your own devices only. Its key is refused everywhere from then on. False when there was nothing to remove."
     removeDevice(id: ID!): Boolean!
+    "A new generation of your key for a chat, made by this browser's device: the announcement it signed (base64, at most 40 KiB), the signature (base64, 4627 bytes), and the devices it's sealed to (active devices of members, with KEM keys, at most 256). The number must be the next one. Its envelopes follow with addKeyEnvelopes."
+    createKeyEpoch(
+      conversationId: ID!
+      number: Int!
+      announcement: String!
+      signature: String!
+      recipientDeviceIds: [ID!]!
+    ): KeyEpoch!
+    "Up to 16 envelopes for an epoch this browser's device made, each for a device it listed. The epoch is ready once every listed device has one."
+    addKeyEnvelopes(epochId: ID!, envelopes: [KeyEnvelopeInput!]!): KeyEpoch!
     markRead(conversationId: ID!): Conversation!
     setTyping(conversationId: ID!): Boolean!
   }

@@ -20,6 +20,7 @@ import { reactLimiter } from '../src/services/reactions.js';
 import { themeLimiter } from '../src/services/themes.js';
 import { clearPeers } from '../src/services/peers.js';
 import { resetDeviceState } from '../src/services/devices.js';
+import { resetEpochState } from '../src/services/epochs.js';
 import { clearSessionSockets } from '../src/services/sessions.js';
 
 export async function resetDb() {
@@ -48,6 +49,7 @@ export async function resetDb() {
   themeLimiter.clear();
   requestLimiter.clear();
   resetDeviceState();
+  resetEpochState();
 }
 
 export interface GqlResult<T = Record<string, any>> {

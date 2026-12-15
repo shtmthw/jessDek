@@ -993,6 +993,97 @@ export const REMOVE_DEVICE: Doc<{ removeDevice: boolean }, { id: string }> = gql
   }
 `;
 
+// ---- Epoch keys (CRYPTO.md §3, features/messages/epochs.ts) ----
+export interface KeyEpochData {
+  id: string;
+  conversationId: string;
+  userId: string;
+  number: number;
+  creatorDeviceId: string;
+  announcement: string;
+  signature: string;
+  envelope: string | null;
+  ready: boolean;
+}
+const KEY_EPOCH_FIELDS = gql`
+  fragment KeyEpochFields on KeyEpoch {
+    id
+    conversationId
+    userId
+    number
+    creatorDeviceId
+    announcement
+    signature
+    envelope
+    ready
+  }
+`;
+export const KEY_EPOCH: Doc<
+  { keyEpoch: KeyEpochData | null },
+  { conversationId: string; userId: string; number: number }
+> = gql`
+  query KeyEpoch($conversationId: ID!, $userId: ID!, $number: Int!) {
+    keyEpoch(conversationId: $conversationId, userId: $userId, number: $number) {
+      ...KeyEpochFields
+    }
+  }
+  ${KEY_EPOCH_FIELDS}
+`;
+export const MY_KEY_EPOCH: Doc<
+  { myKeyEpoch: { latest: KeyEpochData | null; next: number } },
+  { conversationId: string }
+> = gql`
+  query MyKeyEpoch($conversationId: ID!) {
+    myKeyEpoch(conversationId: $conversationId) {
+      next
+      latest {
+        ...KeyEpochFields
+      }
+    }
+  }
+  ${KEY_EPOCH_FIELDS}
+`;
+export const CREATE_KEY_EPOCH: Doc<
+  { createKeyEpoch: KeyEpochData },
+  {
+    conversationId: string;
+    number: number;
+    announcement: string;
+    signature: string;
+    recipientDeviceIds: string[];
+  }
+> = gql`
+  mutation CreateKeyEpoch(
+    $conversationId: ID!
+    $number: Int!
+    $announcement: String!
+    $signature: String!
+    $recipientDeviceIds: [ID!]!
+  ) {
+    createKeyEpoch(
+      conversationId: $conversationId
+      number: $number
+      announcement: $announcement
+      signature: $signature
+      recipientDeviceIds: $recipientDeviceIds
+    ) {
+      ...KeyEpochFields
+    }
+  }
+  ${KEY_EPOCH_FIELDS}
+`;
+export const ADD_KEY_ENVELOPES: Doc<
+  { addKeyEnvelopes: KeyEpochData },
+  { epochId: string; envelopes: { deviceId: string; envelope: string }[] }
+> = gql`
+  mutation AddKeyEnvelopes($epochId: ID!, $envelopes: [KeyEnvelopeInput!]!) {
+    addKeyEnvelopes(epochId: $epochId, envelopes: $envelopes) {
+      ...KeyEpochFields
+    }
+  }
+  ${KEY_EPOCH_FIELDS}
+`;
+
 // ---- Subscription ----
 export const EVENTS: Doc<{ events: ChatEvent }> = gql`
   subscription Events {

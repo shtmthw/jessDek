@@ -15,9 +15,10 @@
 | Encryption | **AES-256-GCM** (WebCrypto; the same cipher in JavaScript on plain-HTTP pages). Messages go through `messageCipher`, which refuses to work without the AAD that `messageAad` builds (§3) | `aes256gcm`, `messageCipher`, `messageAad` |
 | Hashing | **SHA-384** (file hashes; `digest.ts` below) | `fileHash`, re-exported from `lib/digest.ts` |
 | Signatures | **ML-DSA-87** (FIPS 204, CNSA 2.0): each device's key ([CNSA_PLAN.md](CNSA_PLAN.md) phase C1), separated by job like `kdf` (the FIPS 204 context string is `jessdek/v1/<context>`, where the context is `'media'`, `'message'` or `'kem-key'`) | `sign` |
+| Message epoch keys | One key per member per chat per epoch, sealed to each recipient device by the KEM, its announcement signed by the device that made it, with a commitment to the key (§3) | `features/messages/epochKeys.ts`, on `kem`, `kdf`, `messageCipher`, `sign` |
 | Device KEM keys | Each device's **MLKEM1024-P384** public key, signed by its ML-DSA-87 key in the `'kem-key'` context over `encodeFields(userId, signing key, KEM key)`; receivers check it against the signing key they already hold | `signKemKey`, `checkKemKey` |
 | Fingerprints | SHA-384 of a label, the user id, the device id and the device's public key, shown as 30 digits in six groups of five | `fingerprint` |
-| Signed or hashed lists of values | Each field length-prefixed (4 bytes, big-endian), so no two lists encode the same | `encodeFields` |
+| Signed or hashed lists of values | Each field length-prefixed (4 bytes, big-endian), so no two lists encode the same; `decodeFields` reads them back strictly | `encodeFields`, `decodeFields` |
 
 Why these: quantum computers break today's public-key cryptography (RSA, elliptic curves) outright,
 so key exchange and signatures need the new lattice algorithms. They only halve the strength of
@@ -69,7 +70,10 @@ devices, a key changing under a known device id),
 sign-in to learn which accounts exist),
 `apps/server/test/relay.attacks.test.ts` (the relay itself, through the real server: who may join,
 how much each side may send, idle and sign-out) and
-`apps/server/test/messageIds.attacks.test.ts` (a malformed message id, or one that's taken). The end-to-end tests run the encryption, device
+`apps/server/test/messageIds.attacks.test.ts` (a malformed message id, or one that's taken),
+`apps/web/src/features/messages/epochKeys.attacks.test.ts` and `epochs.attacks.test.ts` (epoch keys:
+swapped and moved envelopes, untrusted or impersonated makers, two keys for one epoch, a lying
+server) and `apps/server/test/epochs.attacks.test.ts` (who may make, fill and read an epoch). The end-to-end tests run the encryption, device
 and media specs in both Chromium and Firefox. The man-in-the-middle used to succeed and was marked
 KNOWN GAP; since phase C1 it fails, and its control shows the same attack *with* both devices'
 private keys succeeds, so the signatures are what stop it. `scripts/crypto-canaries.py` breaks the
@@ -105,7 +109,10 @@ and the hybrid key exchange MLKEM1024-P384. If WebCrypto only gives ML-KEM-1024 
 half stays as it is and only the ML-KEM half moves, keeping the CFRG combiner and its known-answer
 vectors. Where to look: Chrome Platform Status (chromestatus.com, search "ML-DSA" and "Modern
 Algorithms"), MDN's browser-compatibility tables for SubtleCrypto, Firefox release notes, WebKit
-standards-positions #641, and the WICG repository above.
+standards-positions #641, and the WICG repository above. **Checked 2026-12-16:** Chromium ships
+ML-KEM-768/1024 and ML-DSA-44/65/87 in WebCrypto (stable since Chrome 155); Firefox 157 has ML-KEM
+only, behind `dom.webcrypto.encapsulation.enabled` (off by default), and no ML-DSA in Firefox 162 or
+163. The condition (Chromium and Firefox) is still unmet.
 
 ### Device keys
 
@@ -230,6 +237,42 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   id, and refuses a taken id for anything else (`apps/server/src/services/messages.ts`,
   `test/messageIds.attacks.test.ts`). Once messages are sealed, "the same" must compare the sealed
   bytes.
+- **Epoch keys, as built (step 3; nothing is sent under them yet):**
+  - **The key** is 32 random bytes, per member, chat and epoch. One of the member's devices makes it
+    (`makeEpoch` in `apps/web/src/features/messages/epochKeys.ts`) and seals it to every recipient
+    device: each member's devices that this browser trusts and that have a KEM key, its own included
+    (`kemKeysOf`). An **envelope** (1725 bytes) is the KEM ciphertext to that device's key, 12
+    random nonce bytes, and the key under AES-256-GCM (`messageCipher`) with the wrapping key
+    `kdf('message', shared secret, SHA-384(binding ‖ KEM ciphertext))`. The binding,
+    `encodeFields('jessdek/v1/message-envelope', chat, owner, epoch, maker device, recipient user,
+    recipient device)`, is also the AAD.
+  - **The announcement** is signed once by the device that made the key (ML-DSA-87, `'message'`
+    context): `encodeFields('jessdek/v1/message-epoch', chat, owner, epoch, maker device, issued at,
+    commitment, [user, device, SHA-384(envelope)]…)`. The **commitment** is `kdf('message', key,
+    encodeFields('jessdek/v1/message-epoch-commit', chat, owner, epoch))`, so every member gets the
+    same key for an epoch (AES-GCM isn't key-committing). Every payload signed, or derived from, in
+    the `'message'` context starts with its own label, so none can pass for another.
+  - **A receiver** (`openEpoch`; `epochKey` in `epochs.ts`) checks, in this order: the maker is a
+    device this browser trusts as the owner's own (`keyFor(owner, maker)`, never a key the server
+    sends), the signature, that the announcement names exactly the chat, owner, epoch and maker it
+    asked for, that it lists this device with the hash of the envelope it got, that the envelope
+    opens, and that the key matches the commitment. Opened keys stay in memory for the page and are
+    wiped at sign-out; a refusal is kept until trust changes here, so an epoch from a pending
+    device opens once it's approved.
+  - **Sending** (`sendingEpoch`) uses the latest ready epoch while it was sealed to exactly the
+    devices this browser would seal to now, and otherwise makes the next one. That runs under a
+    Web Lock per user and chat (two tabs are one device), and the server's unique (chat, member,
+    number) makes a device that loses a race take the winner's epoch. Step 7 adds the remaining
+    rotation rules.
+  - **The server** (`apps/server/src/services/epochs.ts`; tables `KeyEpoch`, `KeyEnvelope`) stamps
+    the maker as the session's own device, and checks membership, the next number, exact sizes
+    (4627-byte signature, 1725-byte envelopes, an announcement of at most 40 KiB), and that every
+    recipient is an active device, with a KEM key, of a member (at most 256). Envelopes arrive in
+    batches of 16 (a request body is at most 64 KiB), only from the device that made the epoch,
+    only for devices it listed, and once each; the epoch is *ready* when all are in. Only members
+    read an epoch, and each device gets only its own envelope.
+  - Tests: `features/messages/epochKeys.attacks.test.ts` and `epochs.attacks.test.ts` (web),
+    `test/epochs.attacks.test.ts` (server), and 16 canaries.
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
   what comes after: every remaining member's key changes, since the one who left held them all.
 - **Server features that read message text move into the browser** (chat-list previews, request

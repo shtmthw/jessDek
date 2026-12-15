@@ -1,0 +1,224 @@
+import { call, DeviceError, fromBase64, toBase64 } from '@/features/devices/api';
+import {
+  getDevice,
+  kemDecapsulate,
+  kemKeysOf,
+  keyFor,
+  onDeviceChange,
+  onTrustChange,
+  signMessage,
+} from '@/features/devices';
+import {
+  ADD_KEY_ENVELOPES,
+  CREATE_KEY_EPOCH,
+  KEY_EPOCH,
+  MY_KEY_EPOCH,
+  type KeyEpochData,
+} from '@/lib/gql';
+import { onSignOut } from '@/lib/sessionHooks';
+import type { AnnouncedRecipient, EpochPlace, Recipient } from './epochKeys';
+import { EpochError } from './epochErrors';
+
+/**
+ * Epoch keys in this browser (CRYPTO.md §3): fetching, checking, opening and making them. The
+ * cryptography is in epochKeys.ts, loaded (with the suite) only when a key is needed.
+ *
+ * - **Receiving:** `epochKey(chat, owner, epoch)` fetches that epoch and opens it, checked against
+ *   this browser's own trust store. Opened keys are kept in memory for the page's life; a refusal is
+ *   kept until trust changes here (an approval, say), so a pending device's messages open as soon
+ *   as it's approved.
+ * - **Sending:** `sendingEpoch(chat, members)` gives this user's current key for a chat. The latest
+ *   one is used while it was sealed to exactly the devices this browser would seal to now (every
+ *   member's trusted devices with KEM keys, this one included); otherwise a new epoch is made.
+ *   Making one runs alone across this browser's tabs (Web Locks), and the server's unique number
+ *   settles a race with the user's other devices: the loser takes the winner's epoch.
+ *
+ * Step 7 (rotation) refines when a new epoch is needed; this is the rule it builds on.
+ */
+
+export interface OpenedEpoch extends EpochPlace {
+  key: Uint8Array;
+  issuedAt: number;
+  recipients: AnnouncedRecipient[];
+}
+
+const PER_CALL = 16; // envelopes per request (the server's limit: a body is at most 64 KiB)
+const ATTEMPTS = 3;
+
+const opened = new Map<string, OpenedEpoch>();
+const opening = new Map<string, Promise<OpenedEpoch>>();
+const refused = new Map<string, EpochError>();
+const id = (conversationId: string, ownerId: string, epoch: number) =>
+  `${conversationId}\u0000${ownerId}\u0000${epoch}`;
+
+// What was refused may open after a change here (a device approved, this device's key ready).
+onTrustChange(() => refused.clear());
+onDeviceChange(() => refused.clear());
+onSignOut(() => {
+  for (const e of opened.values()) e.key.fill(0);
+  opened.clear();
+  opening.clear();
+  refused.clear();
+});
+
+function exclusive<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  return locks ? (locks.request(name, fn) as Promise<T>) : fn();
+}
+
+function me() {
+  const device = getDevice();
+  if (!device) throw new DeviceError('This device has no key', 'NO_DEVICE');
+  return device;
+}
+
+/**
+ * Opens a fetched epoch as `expected` (the place this browser asked for, never the row's own
+ * claims, except which device made it: the announcement must say the same). The maker's key comes
+ * from the trust store.
+ */
+async function open(
+  conversationId: string,
+  ownerId: string,
+  epoch: number,
+  row: KeyEpochData,
+): Promise<OpenedEpoch> {
+  const device = me();
+  const { openEpoch } = await import('./epochKeys');
+  const expected = { conversationId, ownerId, epoch, creatorDeviceId: row.creatorDeviceId };
+  const { key, announcement } = await openEpoch(
+    expected,
+    {
+      announcement: fromBase64(row.announcement),
+      signature: fromBase64(row.signature),
+      envelope: row.envelope ? fromBase64(row.envelope) : null,
+    },
+    await keyFor(ownerId, row.creatorDeviceId),
+    { userId: device.userId, deviceId: device.deviceId },
+    kemDecapsulate,
+  );
+  const result: OpenedEpoch = {
+    ...expected,
+    key,
+    issuedAt: announcement.issuedAt,
+    recipients: announcement.recipients,
+  };
+  opened.set(id(conversationId, ownerId, epoch), result);
+  return result;
+}
+
+/**
+ * The key of `ownerId`'s epoch `epoch` in a chat, to open what they sent under it. Rejects with an
+ * `EpochError` when it can't be believed or opened here (its code says why).
+ */
+export function epochKey(
+  conversationId: string,
+  ownerId: string,
+  epoch: number,
+): Promise<OpenedEpoch> {
+  const key = id(conversationId, ownerId, epoch);
+  const done = opened.get(key);
+  if (done) return Promise.resolve(done);
+  const no = refused.get(key);
+  if (no) return Promise.reject(no);
+  const running = opening.get(key);
+  if (running) return running;
+  const p = (async () => {
+    const { keyEpoch } = await call(KEY_EPOCH, { conversationId, userId: ownerId, number: epoch });
+    if (!keyEpoch) throw new EpochError('MISSING');
+    return open(conversationId, ownerId, epoch, keyEpoch);
+  })()
+    .catch((err: unknown) => {
+      if (err instanceof EpochError) refused.set(key, err);
+      throw err;
+    })
+    .finally(() => opening.delete(key));
+  opening.set(key, p);
+  return p;
+}
+
+/** Every device this browser would seal to in a chat: members' trusted devices with KEM keys. */
+async function recipientsFor(memberIds: string[]): Promise<Recipient[]> {
+  const device = me();
+  const people = [...new Set([device.userId, ...memberIds])];
+  const lists = await Promise.all(
+    people.map(async (userId) =>
+      (await kemKeysOf(userId)).map((d) => ({ userId, ...d }) satisfies Recipient),
+    ),
+  );
+  const recipients = lists.flat();
+  if (!recipients.some((r) => r.deviceId === device.deviceId))
+    throw new DeviceError('This device’s KEM key isn’t published yet', 'NO_DEVICE');
+  return recipients;
+}
+
+const sameRecipients = (a: AnnouncedRecipient[], b: Recipient[]) => {
+  const names = (list: { userId: string; deviceId: string }[]) =>
+    new Set(list.map((r) => `${r.userId}/${r.deviceId}`));
+  const x = names(a);
+  const y = names(b);
+  return x.size === y.size && [...x].every((n) => y.has(n));
+};
+
+/** Makes epoch `number` of this user's key for a chat, and uploads it: announcement, then envelopes. */
+async function create(
+  conversationId: string,
+  number: number,
+  recipients: Recipient[],
+): Promise<OpenedEpoch> {
+  const device = me();
+  const { makeEpoch } = await import('./epochKeys');
+  const place: EpochPlace = {
+    conversationId,
+    ownerId: device.userId,
+    epoch: number,
+    creatorDeviceId: device.deviceId,
+  };
+  const issuedAt = Date.now();
+  const made = await makeEpoch(place, recipients, signMessage, issuedAt);
+  const { createKeyEpoch } = await call(CREATE_KEY_EPOCH, {
+    conversationId,
+    number,
+    announcement: toBase64(made.announcement),
+    signature: toBase64(made.signature),
+    recipientDeviceIds: made.envelopes.map((e) => e.deviceId),
+  });
+  for (let i = 0; i < made.envelopes.length; i += PER_CALL)
+    await call(ADD_KEY_ENVELOPES, {
+      epochId: createKeyEpoch.id,
+      envelopes: made.envelopes
+        .slice(i, i + PER_CALL)
+        .map((e) => ({ deviceId: e.deviceId, envelope: toBase64(e.envelope) })),
+    });
+  const result: OpenedEpoch = { ...place, key: made.key, issuedAt, recipients: made.recipients };
+  opened.set(id(conversationId, device.userId, number), result);
+  return result;
+}
+
+/**
+ * This user's key for a chat, to send under: the latest epoch while its recipients are exactly
+ * the devices this browser would seal to now, otherwise a new one. `memberIds` are the chat's
+ * members (this user among them or not).
+ */
+export function sendingEpoch(conversationId: string, memberIds: string[]): Promise<OpenedEpoch> {
+  const device = me();
+  return exclusive(`jessdek-epoch:${device.userId}:${conversationId}`, async () => {
+    for (let attempt = 0; ; attempt++) {
+      const recipients = await recipientsFor(memberIds);
+      const { latest, next } = (await call(MY_KEY_EPOCH, { conversationId })).myKeyEpoch;
+      if (latest) {
+        const current = await (opened.get(id(conversationId, device.userId, latest.number)) ??
+          open(conversationId, device.userId, latest.number, latest).catch(() => null));
+        if (current && sameRecipients(current.recipients, recipients)) return current;
+      }
+      try {
+        return await create(conversationId, next, recipients);
+      } catch (err) {
+        // Another of this user's devices took the number: look again (and maybe use theirs).
+        if (err instanceof DeviceError && err.code === 'CONFLICT' && attempt + 1 < ATTEMPTS)
+          continue;
+        throw err;
+      }
+    }
+  });
+}

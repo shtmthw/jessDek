@@ -326,6 +326,26 @@ export async function kemKeyFor(userId: string, deviceId: string): Promise<Uint8
   return usable(entry) ? (entry.kemPublicKey ?? null) : null;
 }
 
+/**
+ * Every device of `userId` this browser would encrypt to (chat messages' epoch keys, CRYPTO.md §3):
+ * trusted, listed, never changed, and with a KEM key whose signature checked out. This device
+ * counts when it's `userId`'s. Looks at their list first (throttled), so the answer is current.
+ */
+export async function kemKeysOf(
+  userId: string,
+): Promise<{ deviceId: string; kemPublicKey: Uint8Array }[]> {
+  if (!owner) return [];
+  await refresh(userId).catch(() => undefined);
+  const own = getDevice();
+  const out = new Map<string, Uint8Array>();
+  for (const [deviceId, entry] of Object.entries((await store()).people[userId] ?? {}))
+    if (usable(entry) && entry.kemPublicKey) out.set(deviceId, entry.kemPublicKey);
+  // Not until the server has it: it refuses a recipient without one.
+  if (own?.userId === userId && own.kemPublicKey && own.kemPublished)
+    out.set(own.deviceId, own.kemPublicKey);
+  return [...out].map(([deviceId, kemPublicKey]) => ({ deviceId, kemPublicKey }));
+}
+
 /** Whether a transfer with that device may go ahead (the same rule as `keyFor`). */
 export const isTrusted = async (userId: string, deviceId: string) =>
   (await keyFor(userId, deviceId)) !== null;

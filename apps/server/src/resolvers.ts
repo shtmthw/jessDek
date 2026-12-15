@@ -8,6 +8,7 @@ import * as cards from './services/cards.js';
 import * as conversations from './services/conversations.js';
 import * as deck from './services/deck.js';
 import * as devices from './services/devices.js';
+import * as epochs from './services/epochs.js';
 import * as media from './services/media.js';
 import * as messages from './services/messages.js';
 import * as reactions from './services/reactions.js';
@@ -65,6 +66,18 @@ export const resolvers = {
     myDevices: (_: unknown, __: unknown, ctx: Context) => devices.myDevices(requireUser(ctx)),
     devices: (_: unknown, { userId }: { userId: string }, ctx: Context) =>
       devices.devicesOf(requireUser(ctx), userId),
+    keyEpoch: (
+      _: unknown,
+      args: { conversationId: string; userId: string; number: number },
+      ctx: Context,
+    ) => {
+      const { userId, sessionId } = requireSession(ctx);
+      return epochs.keyEpoch(userId, sessionId, args.conversationId, args.userId, args.number);
+    },
+    myKeyEpoch: (_: unknown, { conversationId }: { conversationId: string }, ctx: Context) => {
+      const { userId, sessionId } = requireSession(ctx);
+      return epochs.myKeyEpoch(userId, sessionId, conversationId);
+    },
   },
 
   Mutation: {
@@ -208,6 +221,32 @@ export const resolvers = {
         args.kemSignature,
       );
     },
+    createKeyEpoch: (
+      _: unknown,
+      args: {
+        conversationId: string;
+        number: number;
+        announcement: string;
+        signature: string;
+        recipientDeviceIds: string[];
+      },
+      ctx: Context,
+    ) => {
+      const { userId, sessionId } = requireSession(ctx);
+      return epochs.createKeyEpoch(
+        userId,
+        sessionId,
+        args.conversationId,
+        args.number,
+        args.announcement,
+        args.signature,
+        args.recipientDeviceIds,
+      );
+    },
+    addKeyEnvelopes: (_: unknown, args: { epochId: string; envelopes: unknown }, ctx: Context) => {
+      const { userId, sessionId } = requireSession(ctx);
+      return epochs.addKeyEnvelopes(userId, sessionId, args.epochId, args.envelopes);
+    },
     removeDevice: (_: unknown, { id }: { id: string }, ctx: Context) =>
       devices.removeDevice(requireUser(ctx), id),
     markRead: (_: unknown, { conversationId }: { conversationId: string }, ctx: Context) =>
@@ -259,6 +298,15 @@ export const resolvers = {
   MemberInvite: {
     createdAt: (i: { createdAt: Date }) => iso(i.createdAt),
     respondedAt: (i: { respondedAt: Date | null }) => (i.respondedAt ? iso(i.respondedAt) : null),
+  },
+
+  KeyEpoch: {
+    announcement: (e: { announcement: Uint8Array }) =>
+      Buffer.from(e.announcement).toString('base64'),
+    signature: (e: { signature: Uint8Array }) => Buffer.from(e.signature).toString('base64'),
+    envelope: (e: { envelope: Uint8Array | null }) =>
+      e.envelope ? Buffer.from(e.envelope).toString('base64') : null,
+    createdAt: (e: { createdAt: Date }) => iso(e.createdAt),
   },
 
   Device: {

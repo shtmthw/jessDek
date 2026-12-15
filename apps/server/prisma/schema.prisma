@@ -65,6 +65,7 @@ model User {
   invitesSent  GroupInvite[]        @relation("Inviter")
   devices      Device[]
   sessions     Session[]
+  keyEpochs    KeyEpoch[]
 
   @@index([interestKeys], type: Gin)
 }
@@ -110,8 +111,10 @@ model Device {
   /// The session that registered it. A device lives exactly as long as its session.
   sessionId    String?
 
-  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  session Session? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session   Session?      @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  keyEpochs KeyEpoch[]
+  envelopes KeyEnvelope[]
 
   @@index([userId])
   @@index([sessionId])
@@ -160,6 +163,7 @@ model Conversation {
   members     ConversationMember[]
   messages    Message[]
   invites     GroupInvite[]
+  keyEpochs   KeyEpoch[]
 
   @@index([lastMessageAt])
 }
@@ -261,4 +265,51 @@ model Attachment {
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
   @@unique([messageId, position])
+}
+
+/// One member's key for one chat, in one generation (CRYPTO.md §3): every message they send in that
+/// epoch is sealed under it. All of the member's trusted devices share it. One of them made it,
+/// sealed it to each recipient device (an envelope each, below) and signed the announcement. The
+/// server stores both and can open neither: browsers check the signature against the keys they
+/// trust, and only a recipient device can open its envelope.
+model KeyEpoch {
+  id                 String    @id @default(cuid())
+  conversationId     String
+  /// The member whose key it is.
+  userId             String
+  /// 1, 2, 3… per chat and member, with no gaps.
+  number             Int
+  /// The device that made it: the session's own, stamped by the server.
+  creatorDeviceId    String
+  /// Signed by the creator device (ML-DSA-87): the epoch's place, a commitment to the key, and each
+  /// recipient device with its envelope's hash.
+  announcement       Bytes
+  /// 4627 bytes.
+  signature          Bytes
+  /// The devices it was sealed to, as the creator listed them. Each must get exactly one envelope.
+  recipientDeviceIds String[]
+  createdAt          DateTime  @default(now())
+  /// When the last envelope arrived. Until then nobody sends under it.
+  readyAt            DateTime?
+
+  conversation  Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  creatorDevice Device        @relation(fields: [creatorDeviceId], references: [id], onDelete: Cascade)
+  envelopes     KeyEnvelope[]
+
+  @@unique([conversationId, userId, number])
+  @@index([creatorDeviceId])
+}
+
+/// An epoch's key sealed to one device's KEM key: 1725 bytes only that device can open.
+model KeyEnvelope {
+  epochId  String
+  deviceId String
+  envelope Bytes
+
+  epoch  KeyEpoch @relation(fields: [epochId], references: [id], onDelete: Cascade)
+  device Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@id([epochId, deviceId])
+  @@index([deviceId])
 }

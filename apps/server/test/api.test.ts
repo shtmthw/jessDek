@@ -754,11 +754,19 @@ describe('media metadata', () => {
   it('never stores media bytes', () => {
     const models = Prisma.dmmf.datamodel.models;
     // The only bytes the server keeps are each device's public keys (2592-byte signing key,
-    // 1665-byte KEM key) and the 4627-byte signature over its KEM key, never media.
+    // 1665-byte KEM key) and the 4627-byte signature over its KEM key, and the epoch keys' signed
+    // announcements and envelopes (CRYPTO.md §3, which it can't open), never media.
     const bytes = models.flatMap((m) =>
       m.fields.filter((f) => f.type === 'Bytes').map((f) => `${m.name}.${f.name}`),
     );
-    expect(bytes).toEqual(['Device.publicKey', 'Device.kemPublicKey', 'Device.kemSignature']);
+    expect(bytes).toEqual([
+      'Device.publicKey',
+      'Device.kemPublicKey',
+      'Device.kemSignature',
+      'KeyEpoch.announcement',
+      'KeyEpoch.signature',
+      'KeyEnvelope.envelope',
+    ]);
     const attachment = models.find((m) => m.name === 'Attachment')!;
     expect(attachment.fields.map((f) => f.name).sort()).toEqual(
       [

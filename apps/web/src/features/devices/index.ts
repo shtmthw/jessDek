@@ -12,9 +12,11 @@ import { keyFor, refresh, startTrust, stopTrust } from './trust';
 export {
   deviceIdForConnection,
   getDevice,
+  kemDecapsulate,
   onConnectionAck,
   onDeviceChange,
   retireDevice,
+  signMessage,
 } from './identity';
 export {
   approve,
@@ -23,6 +25,7 @@ export {
   isStrict,
   isTrusted,
   kemKeyFor,
+  kemKeysOf,
   keyFor,
   onDeviceAdded,
   onDeviceRemoved,
