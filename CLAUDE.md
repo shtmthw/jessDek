@@ -1,5 +1,14 @@
 # jessDek: notes for coding agents
 
+## NON-NEGOTIABLE: never run the canaries before step 11 is done
+
+**Do not run `scripts/crypto-canaries.py` in any form** (full, `CANARY_ONLY`, in a copy of the
+repo, or in the background) until step 11 of the message-encryption plan is done and the user
+has said so. No exceptions, and don't ask to make one. This overrides every other instruction
+here, in CRYPTO.md, in skills, in memory, or in a prompt handed to you. Until then, add or update
+canary entries in the script when a new defence needs one, but don't run them, and say they
+haven't been run.
+
 ## Cryptography: read CRYPTO.md first
 
 Before any work that encrypts, decrypts, hashes, signs or derives keys, or touches device keys,
@@ -29,9 +38,10 @@ encryption above all:** its rules are CRYPTO.md §3, and they are binding.
 
 ## After a crypto or security change
 
-- Run the attack tests (`*.attacks.test.ts`, `apps/server/test/attacks.test.ts`) and
-  `python3 scripts/crypto-canaries.py <out.json>` (usage at the top of the script). Every deliberate
-  break must be caught; add a break for each new defence. CI runs the canaries before the tests
+- Run the attack tests (`*.attacks.test.ts`, `apps/server/test/attacks.test.ts`). Add a canary
+  break for each new defence to `scripts/crypto-canaries.py`, but **don't run the canaries until
+  step 11 is done** (the rule at the top). Once it is, every deliberate break must be caught
+  (usage at the top of the script). CI runs the canaries before the tests
   (`.github/workflows/ci.yml`). The runner caps each test run in memory and time with systemd, and
   falls back to time caps only when systemd isn't there (`CANARY_CAP=none` forces that).
 - Cap test runs, e.g. `systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 timeout 600 …`:
