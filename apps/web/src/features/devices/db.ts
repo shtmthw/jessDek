@@ -69,30 +69,73 @@ export interface StoredTrust {
 interface DeviceDB extends DBSchema {
   identity: { key: string; value: StoredIdentity };
   trust: { key: string; value: StoredTrust };
+}
+
+interface SeqDB extends DBSchema {
   /** How many messages this device has sent in a chat: `key` is `${userId}/${conversationId}`. */
   seq: { key: string; value: { key: string; n: number } };
 }
 
 export const DB_NAME = 'jessdek-device';
-let dbPromise: Promise<IDBPDatabase<DeviceDB> | null> | null = null;
+/** Message counts live apart, so adding them didn't need a version bump of `jessdek-device`. */
+export const SEQ_DB_NAME = 'jessdek-device-seq';
 const memory = {
   identity: new Map<string, StoredIdentity>(),
   trust: new Map<string, StoredTrust>(),
   seq: new Map<string, number>(),
 };
 
-function db(): Promise<IDBPDatabase<DeviceDB> | null> {
-  dbPromise ??= openDB<DeviceDB>(DB_NAME, 2, {
-    upgrade(d, oldVersion) {
-      if (oldVersion < 1) {
-        d.createObjectStore('identity', { keyPath: 'userId' });
-        d.createObjectStore('trust', { keyPath: 'owner' });
-      }
-      if (oldVersion < 2) d.createObjectStore('seq', { keyPath: 'key' });
+/**
+ * Opens one database, or gives null (memory then) when IndexedDB can't be used. While it's open,
+ * another tab's version bump or delete closes it here (`blocking`), and the next call opens it
+ * again: without that, a tab left open on old code keeps a newer tab's upgrade waiting for good.
+ */
+function opener<S extends DBSchema>(
+  name: string,
+  version: number | undefined,
+  upgrade: (d: IDBPDatabase<S>, oldVersion: number) => void,
+) {
+  let p: Promise<IDBPDatabase<S> | null> | null = null;
+  return {
+    get(): Promise<IDBPDatabase<S> | null> {
+      p ??= openDB<S>(name, version, {
+        upgrade,
+        blocking(_current, _next, event) {
+          (event.target as IDBDatabase).close();
+          p = null;
+        },
+        terminated() {
+          p = null;
+        },
+      }).catch(() => null);
+      return p;
     },
-  }).catch(() => null);
-  return dbPromise;
+    async close(): Promise<void> {
+      const d = await p;
+      d?.close();
+      p = null;
+    },
+  };
 }
+
+/**
+ * Both are opened at the version they have (created at 1), never bumped: the code deployed before
+ * this has no `blocking` handler, so its tabs would never let an upgrade through, and a new tab
+ * would wait without its device key until every old one was closed. `jessdek-device` is at 1, or
+ * at 2 in browsers that ran unreleased code with a `seq` store there (now unused). A tab on older
+ * code keeps working after a newer one bumps a version, as long as its stores are still there. A
+ * future bump can rely on `blocking`.
+ */
+const device = opener<DeviceDB>(DB_NAME, undefined, (d, oldVersion) => {
+  if (oldVersion < 1) {
+    d.createObjectStore('identity', { keyPath: 'userId' });
+    d.createObjectStore('trust', { keyPath: 'owner' });
+  }
+});
+const seqs = opener<SeqDB>(SEQ_DB_NAME, undefined, (d, oldVersion) => {
+  if (oldVersion < 1) d.createObjectStore('seq', { keyPath: 'key' });
+});
+const db = device.get;
 
 export async function readIdentity(userId: string): Promise<StoredIdentity | undefined> {
   const d = await db();
@@ -122,7 +165,7 @@ export async function writeTrust(value: StoredTrust): Promise<void> {
  */
 export async function bumpSeq(userId: string, conversationId: string): Promise<number> {
   const key = `${userId}/${conversationId}`;
-  const d = await db();
+  const d = await seqs.get();
   if (!d) {
     const n = (memory.seq.get(key) ?? 0) + 1;
     memory.seq.set(key, n);
@@ -141,15 +184,16 @@ export async function forgetUser(userId: string): Promise<void> {
   memory.trust.delete(userId);
   for (const key of [...memory.seq.keys()])
     if (key.startsWith(`${userId}/`)) memory.seq.delete(key);
-  const d = await db();
-  if (!d) return;
-  const tx = d.transaction(['identity', 'trust', 'seq'], 'readwrite');
-  await Promise.all([
-    tx.objectStore('identity').delete(userId),
-    tx.objectStore('trust').delete(userId),
-    tx.objectStore('seq').delete(IDBKeyRange.bound(`${userId}/`, `${userId}/\uffff`)),
-    tx.done,
-  ]);
+  const [d, s] = await Promise.all([db(), seqs.get()]);
+  if (d) {
+    const tx = d.transaction(['identity', 'trust'], 'readwrite');
+    await Promise.all([
+      tx.objectStore('identity').delete(userId),
+      tx.objectStore('trust').delete(userId),
+      tx.done,
+    ]);
+  }
+  if (s) await s.delete('seq', IDBKeyRange.bound(`${userId}/`, `${userId}/\uffff`));
 }
 
 /** Tests only. */
@@ -157,8 +201,9 @@ export async function resetDeviceDb(): Promise<void> {
   memory.identity.clear();
   memory.trust.clear();
   memory.seq.clear();
-  const d = await db();
-  d?.close();
-  dbPromise = null;
-  await deleteDB(DB_NAME).catch(() => undefined);
+  await Promise.all([device.close(), seqs.close()]);
+  await Promise.all([
+    deleteDB(DB_NAME).catch(() => undefined),
+    deleteDB(SEQ_DB_NAME).catch(() => undefined),
+  ]);
 }
