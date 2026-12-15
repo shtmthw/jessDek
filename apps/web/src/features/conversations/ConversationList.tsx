@@ -16,6 +16,7 @@ import { Kbd } from '@/components/Kbd';
 import { Skeleton } from '@/components/Skeleton';
 import { cn } from '@/lib/cn';
 import { useTray } from '@/features/media/trayStore';
+import { textOf } from '@/features/messages/unopened';
 import { useDraft } from '@/lib/drafts';
 import { CONVERSATIONS, type Conversation } from '@/lib/gql';
 import { SEARCH_ID } from '@/lib/keys';
@@ -78,9 +79,9 @@ function preview(c: Conversation, viewerId: string): React.ReactNode {
     <>
       {who}
       {m.attachments?.length ? (
-        <MediaPreview attachments={m.attachments} caption={m.body} />
+        <MediaPreview attachments={m.attachments} caption={textOf(m)} />
       ) : (
-        m.body.replace(/\s+/g, ' ')
+        textOf(m).replace(/\s+/g, ' ')
       )}
     </>
   );

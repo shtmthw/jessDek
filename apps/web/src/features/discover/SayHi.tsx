@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { buttonClass } from '@/components/Button';
 import { Skeleton } from '@/components/Skeleton';
 import { upsertConversation } from '@/lib/cacheUpdates';
+import { notSealedYet } from '@/features/messages/unopened';
 import { CONVERSATIONS, SEND_MESSAGE, START_DIRECT, type Card } from '@/lib/gql';
 import { cn } from '@/lib/cn';
 import { newMessageId } from '@/lib/messageId';
@@ -166,7 +167,8 @@ export function SayHi({ them, recipe }: { them: Card; recipe: CardRecipe }) {
       upsertConversation(client, convo);
       if (attempt.current?.body !== body) attempt.current = { id: newMessageId(), body };
       const { data: sent } = await sendMessage({
-        variables: { id: attempt.current.id, conversationId: convo.id, body },
+        // Step 6 seals `body` here (features/messages/unopened.ts); until then this throws.
+        variables: { id: attempt.current.id, conversationId: convo.id, ...notSealedYet() },
       });
       if (sent) applyMessage(client, viewer.id, sent.sendMessage);
       navigate(`/c/${convo.id}`);

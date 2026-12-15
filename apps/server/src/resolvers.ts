@@ -168,20 +168,27 @@ export const resolvers = {
       args: {
         id: string;
         conversationId: string;
-        body: string;
+        epoch: number;
+        sealedBody: string;
+        signature: string;
         attachments?: unknown;
         replyToId?: string | null;
       },
       ctx: Context,
-    ) =>
-      messages.sendMessage(
-        requireUser(ctx),
+    ) => {
+      const { userId, sessionId } = requireSession(ctx);
+      return messages.sendMessage(
+        userId,
+        sessionId,
         args.id,
         args.conversationId,
-        args.body,
+        args.epoch,
+        args.sealedBody,
+        args.signature,
         args.attachments,
         args.replyToId,
-      ),
+      );
+    },
     react: (_: unknown, args: { messageId: string; emoji?: string | null }, ctx: Context) =>
       reactions.react(requireUser(ctx), args.messageId, args.emoji),
     requestMedia: (
@@ -344,10 +351,17 @@ export const resolvers = {
 
   Message: {
     createdAt: (m: MessageWithSender) => iso(m.createdAt),
+    epoch: (m: MessageWithSender) => m.epoch.number,
+    sealedBody: (m: MessageWithSender) => Buffer.from(m.sealedBody).toString('base64'),
+    signature: (m: MessageWithSender) => Buffer.from(m.signature).toString('base64'),
     attachments: (m: MessageWithSender) => m.attachments ?? [],
     // A quoted message is loaded one level deep: its own quote and reactions aren't.
     replyTo: (m: Partial<MessageWithSender>) => m.replyTo ?? null,
     reactions: (m: Partial<MessageWithSender>) => m.reactions ?? [],
+  },
+
+  Attachment: {
+    sealed: (a: { sealed: Uint8Array }) => Buffer.from(a.sealed).toString('base64'),
   },
 
   Reaction: {

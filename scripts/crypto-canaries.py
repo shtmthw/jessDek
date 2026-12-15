@@ -52,7 +52,7 @@ WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.t
                     'src/features/messages/seal.attacks.test.ts'])
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
                           'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts',
-                          'test/epochs.attacks.test.ts'])
+                          'test/epochs.attacks.test.ts', 'test/messages.attacks.test.ts'])
 
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
@@ -70,6 +70,7 @@ USERS = 'apps/server/src/services/users.ts'
 RELAY = 'apps/server/src/relay.ts'
 MEDIA = 'apps/server/src/services/media.ts'
 MESSAGES = 'apps/server/src/services/messages.ts'
+BYTES = 'apps/server/src/bytes.ts'
 EPOCH_KEYS = 'apps/web/src/features/messages/epochKeys.ts'
 EPOCHS = 'apps/web/src/features/messages/epochs.ts'
 SERVER_EPOCHS = 'apps/server/src/services/epochs.ts'
@@ -264,14 +265,60 @@ MUTATIONS = [
     ('Message ids: a taken id answers with the stored message, whatever was sent', SERVER, [
         (MESSAGES, "  if (!same) throw fail('CONFLICT', 'This message id is already in use', { field: 'id' });\n",
          '  void same;\n')]),
-    ('Message ids: another person’s message is returned for its id and text', SERVER, [
-        (MESSAGES, '    stored.senderId === sent.senderId &&\n', '')]),
     ('Message ids: an id from another chat can be reused', SERVER, [
         (MESSAGES, '    stored.conversationId === sent.conversationId &&\n', '')]),
-    ('Message ids: the attachments may differ', SERVER, [
-        (MESSAGES, "stored.attachments[i]![k as keyof typeof row] === v", "(void [stored.attachments[i]![k as keyof typeof row], v], true)")]),
+    ('Message ids: a file’s kind and size may differ', SERVER, [
+        (MESSAGES, '        file.kind === row.kind &&\n        file.size === row.size &&\n', '')]),
+    ('Message ids: a video’s poster size may differ', SERVER, [
+        (MESSAGES, '        file.posterSize === row.posterSize &&\n', '')]),
+    ('Message ids: a file’s sealed details may differ', SERVER, [
+        (MESSAGES, '        sameBytes(file.sealed, row.sealed)\n', '        (void sameBytes, true)\n')]),
+    ('Message ids: the number of files may differ', SERVER, [
+        (MESSAGES, '    stored.attachments.length === sent.attachments.length &&\n', '')]),
+    ('Message ids: the sealed body may differ', SERVER, [
+        (MESSAGES, '    sameBytes(stored.sealedBody, sent.sealedBody) &&\n', '')]),
+    ('Message ids: the signature may differ', SERVER, [
+        (MESSAGES, '    sameBytes(stored.signature, sent.signature) &&\n', '')]),
+    ('Message ids: the epoch may differ', SERVER, [
+        (MESSAGES, '    stored.epoch.number === sent.epoch &&\n', '')]),
+    ('Message ids: the sending device may differ', SERVER, [
+        (MESSAGES, '    stored.senderDeviceId === sent.senderDeviceId &&\n', '')]),
+    ('Message ids: the reply link may differ', SERVER, [
+        (MESSAGES, '    stored.replyToId === sent.replyToId &&\n', '')]),
     ('Message ids: of two sends at once, one gets an error', SERVER, [
         (MESSAGES, '    if (winner) return winner;\n', '    void winner;\n')]),
+    # What the server stores and checks (CRYPTO.md §3, message encryption step 5): test/messages.attacks.test.ts.
+    ('Messages: the sending device is any device of the user, not the session’s', SERVER, [
+        (MESSAGES, '  const deviceId = await sessionDevice(userId, sessionId);',
+         "  const deviceId = (await prisma.device.findFirst({ where: { userId, removedAt: null }, orderBy: { id: 'desc' } }))?.id ?? (void sessionDevice, null);")]),
+    ('Messages: a non-member can send', SERVER, [
+        (MESSAGES, '  await requireMember(userId, conversationId);\n  const conversation = await prisma.conversation.findUniqueOrThrow({',
+         '  const conversation = await prisma.conversation.findUniqueOrThrow({')]),
+    ('Messages: the key may be another member’s', SERVER, [
+        (MESSAGES, '  const key = await prisma.keyEpoch.findUnique({\n    where: { conversationId_userId_number: { conversationId, userId, number: epoch } },',
+         '  const key = await prisma.keyEpoch.findFirst({\n    where: { conversationId, number: epoch },')]),
+    ('Messages: the key may be another chat’s', SERVER, [
+        (MESSAGES, '  const key = await prisma.keyEpoch.findUnique({\n    where: { conversationId_userId_number: { conversationId, userId, number: epoch } },',
+         '  const key = await prisma.keyEpoch.findFirst({\n    where: { userId, number: epoch },')]),
+    ('Messages: the key needn’t be ready', SERVER, [
+        (MESSAGES, "  if (!key.readyAt) throw fail('BAD_USER_INPUT', 'That key isn’t ready yet', { field: 'epoch' });\n", '')]),
+    ('Messages: the key needn’t have been sealed to the sending device', SERVER, [
+        (MESSAGES, "  if (!key.recipientDeviceIds.includes(deviceId))\n    throw fail('BAD_USER_INPUT', 'This browser doesn’t have that key', { field: 'epoch' });\n", '')]),
+    ('Messages: a signature of any length is stored', SERVER, [
+        (MESSAGES, '    { exact: MESSAGE_SIGNATURE_BYTES },', '    { max: 1_000_000 },')]),
+    ('Messages: a sealed body of any length is stored', SERVER, [
+        (MESSAGES, '    sealedLength(MAX_SEALED_BODY_BYTES),', '    { max: 1_000_000 },')]),
+    ('Messages: sealed details of any length are stored', SERVER, [
+        (MESSAGES, '    sealedLength(MAX_SEALED_DETAILS_BYTES),', '    { max: 1_000_000 },')]),
+    ('Messages: sealed parts needn’t be padded to a step', SERVER, [
+        (MESSAGES, '(n - SEALED_OVERHEAD) % PAD_STEP === 0,', '(void PAD_STEP, true),')]),
+    ('Messages: a photo can have a poster size', SERVER, [
+        (MESSAGES, '  posterSize: z.null().optional(),', '  posterSize: z.number().nullish(),')]),
+    ('Messages: a video needn’t have a poster size', SERVER, [
+        (MESSAGES, '  posterSize: z.number().int().min(1).max(config.media.maxPosterBytes),',
+         '  posterSize: z.number().int().min(1).max(config.media.maxPosterBytes).nullish(),')]),
+    ('Messages: bytes in another spelling of base64 are stored', SERVER, [
+        (BYTES, "bytes.toString('base64') !== text", 'false')]),
     # Epoch keys (CRYPTO.md §3, message encryption step 3): the browser's checks.
     ('Epoch keys: the commitment isn’t checked', WEB, [
         (EPOCH_KEYS, "  if (!same(epochCommitment(key, expected), announcement.commitment))\n    throw new EpochError('COMMITMENT');",

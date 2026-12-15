@@ -2,6 +2,7 @@ import { Image as ImageIcon, Video, X } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import { cn } from '@/lib/cn';
 import type { ReplyTo } from '@/lib/gql';
+import { detailsOf, textOf } from '@/features/messages/unopened';
 import { blurDataUrl, useMediaUrl } from '../media/MediaTile';
 import { describeQuote, readableColor } from './quote';
 
@@ -13,9 +14,10 @@ function Thumb({
   media: ReplyTo['attachments'][number];
   className?: string;
 }) {
-  const digest = media.kind === 'VIDEO' ? (media.posterDigest ?? undefined) : media.digest;
+  const details = detailsOf(media); // sealed until step 6 opens it
+  const digest = media.kind === 'VIDEO' ? (details.posterDigest ?? undefined) : details.digest;
   // Only ever reads a file already on this device; a quote never starts a download.
-  const url = useMediaUrl(digest, null, true) ?? blurDataUrl(media.thumbhash);
+  const url = useMediaUrl(digest, null, true) ?? blurDataUrl(details.thumbhash);
   return (
     <span
       aria-hidden
@@ -101,7 +103,7 @@ export function ReplyQuote({
             mine ? 'text-mine-foreground/85' : 'text-muted-foreground',
           )}
         >
-          {media && !quote.body.trim() ? <KindIcon kind={media.kind} /> : null}
+          {media && !textOf(quote).trim() ? <KindIcon kind={media.kind} /> : null}
           {text}
         </span>
       </span>
@@ -144,7 +146,7 @@ export function ReplyBar({
             </span>
           </p>
           <p className="truncate text-[13px] leading-[18px] text-foreground/80">
-            {media && !quote.body.trim() ? <KindIcon kind={media.kind} /> : null}
+            {media && !textOf(quote).trim() ? <KindIcon kind={media.kind} /> : null}
             {text}
           </p>
         </div>

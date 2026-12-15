@@ -5,7 +5,7 @@ import { prisma } from '../src/db.js';
 import { ENVELOPES_PER_CALL, MAX_ANNOUNCEMENT_BYTES } from '../src/services/epochs.js';
 import {
   Client,
-  connect,
+  ensureDevice,
   fakeDeviceKey,
   fakeKemKey,
   fakeKemSignature,
@@ -57,8 +57,12 @@ const GET = `query($c: ID!, $u: ID!, $n: Int!) {
 }`;
 const MINE = `query($c: ID!) { myKeyEpoch(conversationId: $c) { next latest { id number ready envelope } } }`;
 
-/** A device with a KEM key, for the signed-in client. */
+/**
+ * A device with a KEM key for the signed-in client: its session's own (a session has one, and
+ * `connect` sends under it). Without a KEM key, a device of its own.
+ */
 async function device(c: Client, kem = true): Promise<string> {
+  if (kem) return ensureDevice(c);
   const res = await c.gql(REGISTER, {
     k: fakeDeviceKey(),
     ...(kem ? { kk: fakeKemKey(), ks: fakeKemSignature() } : {}),
@@ -86,6 +90,12 @@ async function secondBrowser(p: Person, name: string): Promise<Person> {
   return { client, id: p.id, deviceId: await device(client) };
 }
 
+/**
+ * A chat nobody has sent anything in, so nobody has a key for it yet (`connect` sends the request,
+ * which makes the sender's first key).
+ */
+const quiet = (alice: Person, bob: Person) => groupWith(alice.client, 'Quiet', [bob.client]);
+
 async function made(p: Person, c: string, n: number, recipients: string[]) {
   const res = await p.client.gql(CREATE, {
     c,
@@ -102,7 +112,7 @@ describe('making an epoch', () => {
   it('works for a member: stamped with the session’s device, ready once every envelope is in', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const epoch = await made(alice, chat.id, 1, [alice.deviceId, bob.deviceId]);
     expect(epoch.creatorDeviceId).toBe(alice.deviceId);
     expect(epoch.ready).toBe(false);
@@ -128,7 +138,7 @@ describe('making an epoch', () => {
   it('refuses a session without a device', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const bare = new Client(app);
     await signIn(bare, 'alice');
     const res = await bare.gql(CREATE, {
@@ -145,7 +155,7 @@ describe('making an epoch', () => {
     const alice = await person('alice');
     const bob = await person('bob');
     const mallory = await person('mallory');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const res = await mallory.client.gql(CREATE, {
       c: chat.id,
       n: 1,
@@ -159,7 +169,7 @@ describe('making an epoch', () => {
   it('refuses any number but the next, and of two at once, only one wins', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const skip = await alice.client.gql(CREATE, {
       c: chat.id,
       n: 2,
@@ -192,7 +202,7 @@ describe('making an epoch', () => {
   it('numbers each member’s key on its own', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     await made(alice, chat.id, 1, [alice.deviceId, bob.deviceId]);
     await made(bob, chat.id, 1, [alice.deviceId, bob.deviceId]);
     await made(alice, chat.id, 2, [alice.deviceId, bob.deviceId]);
@@ -202,7 +212,7 @@ describe('making an epoch', () => {
     const alice = await person('alice');
     const bob = await person('bob');
     const mallory = await person('mallory');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const oldBrowser = new Client(app);
     await signIn(oldBrowser, 'bob');
     const oldId = await device(oldBrowser, false);
@@ -232,7 +242,7 @@ describe('making an epoch', () => {
   it('refuses a signature, announcement or envelope of the wrong size or spelling', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const base = { c: chat.id, n: 1, r: [alice.deviceId, bob.deviceId] };
     for (const bad of [
       { a: announcement(), s: b64(4626) },
@@ -259,7 +269,7 @@ describe('envelopes', () => {
   it('only the device that made the epoch adds them, and only for devices it listed', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const laptop = await secondBrowser(alice, 'alice');
     const epoch = await made(alice, chat.id, 1, [alice.deviceId, bob.deviceId]);
 
@@ -291,7 +301,7 @@ describe('envelopes', () => {
   it('a device’s envelope is set once: the same one again is fine, another is refused', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const epoch = await made(alice, chat.id, 1, [alice.deviceId, bob.deviceId]);
     const bobs = envelope();
     const add = (env: string) =>
@@ -319,7 +329,7 @@ describe('envelopes', () => {
   it('takes at most a batch per call', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const epoch = await made(alice, chat.id, 1, [alice.deviceId, bob.deviceId]);
     const res = await alice.client.gql(ADD, {
       e: epoch.id,
@@ -359,7 +369,7 @@ describe('reading epochs', () => {
   it('a device that isn’t a recipient sees the announcement but no envelope', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     const epoch = await made(alice, chat.id, 1, [alice.deviceId, bob.deviceId]);
     await alice.client.gql(ADD, {
       e: epoch.id,
@@ -373,7 +383,7 @@ describe('reading epochs', () => {
   it('myKeyEpoch gives the latest ready epoch, and the next number', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
-    const chat = await connect(alice.client, bob.client);
+    const chat = await quiet(alice, bob);
     expect((await alice.client.gql(MINE, { c: chat.id })).data!.myKeyEpoch).toEqual({
       next: 1,
       latest: null,

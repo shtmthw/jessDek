@@ -2,6 +2,7 @@ import type { KeyEnvelope, KeyEpoch } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../db.js';
+import { decodeBytes as decode } from '../bytes.js';
 import { fail, parseInput } from '../errors.js';
 import { RateLimiter } from '../rateLimit.js';
 import { memberIds, requireMember } from './conversations.js';
@@ -38,23 +39,9 @@ export const ENVELOPES_PER_CALL = 16;
 // minutes leaves room for a busy day of signing in and out without letting anyone flood the table.
 export const epochLimiter = new RateLimiter(60, 10 * 60_000);
 
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
-
-/** Base64 that round-trips exactly (one spelling per value), of an exact or bounded length. */
-function decodeBytes(
-  raw: unknown,
-  field: string,
-  size: { exact: number } | { max: number },
-): Uint8Array<ArrayBuffer> {
-  const text = typeof raw === 'string' ? raw : '';
-  const bytes = BASE64.test(text) ? Buffer.from(text, 'base64') : null;
-  const fits =
-    bytes !== null &&
-    ('exact' in size ? bytes.length === size.exact : bytes.length >= 1 && bytes.length <= size.max);
-  if (!fits || bytes.toString('base64') !== text)
-    throw fail('BAD_USER_INPUT', 'That isn’t a valid epoch key', { field });
-  return new Uint8Array(bytes);
-}
+/** Epoch bytes, as base64 of an exact or bounded length. */
+const decodeBytes = (raw: unknown, field: string, size: { exact: number } | { max: number }) =>
+  decode(raw, field, size, 'That isn’t a valid epoch key');
 
 const numberSchema = z.number().int().min(1).max(0xffffffff);
 const idSchema = z.string().min(1).max(64);

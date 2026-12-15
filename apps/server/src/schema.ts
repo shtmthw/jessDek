@@ -179,11 +179,13 @@ export const typeDefs = /* GraphQL */ `
     blockUser(userId: ID!): User!
     unblockUser(userId: ID!): Boolean!
 
-    "\`id\`: made by the sender: m_ and 16 random bytes in base64url (24 characters). Sending the same message again under the same id returns the stored one; an id already used for anything else is refused. \`replyToId\`: a message in the same chat that this one replies to."
+    "Stores a sealed message; the server can't read it. \`id\`: made by the sender: m_ and 16 random bytes in base64url (24 characters). Sending the same message again (same sealed bytes, signature, epoch, files and reply) under the same id returns the stored one; an id already used for anything else is refused. \`epoch\`: the number of the sender's own key for this chat, which must be ready and sealed to this browser's device. \`sealedBody\` (base64): nonce, ciphertext and tag, 284 to 16412 bytes, 28 over a multiple of 256. \`signature\` (base64, 4627 bytes): this device's ML-DSA-87 signature over the message. The sending device is the session's own. \`replyToId\`: a message in the same chat that this one replies to."
     sendMessage(
       id: ID!
       conversationId: ID!
-      body: String!
+      epoch: Int!
+      sealedBody: String!
+      signature: String!
       attachments: [AttachmentInput!]
       replyToId: ID
     ): Message!
@@ -375,11 +377,19 @@ export const typeDefs = /* GraphQL */ `
     color: String!
   }
 
+  "A message as the server holds it: routing data in the clear, the rest sealed. Browsers check the signature against the sending device's key they trust, then open the parts with the epoch key."
   type Message {
     id: ID!
     conversationId: ID!
     sender: User!
-    body: String!
+    "The device that sent it: the session's own when it was sent, stamped by the server."
+    senderDeviceId: ID!
+    "The number of the sender's key (their epoch for this chat) it is sealed under."
+    epoch: Int!
+    "Base64: the sealed body (the text and the sender's clock and count), padded."
+    sealedBody: String!
+    "Base64, 4627 bytes: the sending device's ML-DSA-87 signature."
+    signature: String!
     attachments: [Attachment!]!
     createdAt: String!
     "The message this one replies to. Null when it isn't a reply."
@@ -408,36 +418,25 @@ export const typeDefs = /* GraphQL */ `
     VIDEO
   }
 
-  "Metadata only: the bytes travel device to device and are never stored on the server."
+  "A file's kind and sizes, which the server limits, and its sealed details. The bytes travel device to device and are never stored on the server."
   type Attachment {
     id: ID!
     kind: AttachmentKind!
-    mimeType: String!
-    name: String!
+    "The file's size in bytes."
     size: Int!
-    width: Int!
-    height: Int!
-    durationMs: Int
-    digest: String!
-    thumbhash: String
-    posterDigest: String
+    "A video's poster size in bytes. Null for a photo."
     posterSize: Int
-    posterMime: String
+    "Base64: the file's details (type, name, dimensions, hashes, blurred preview), padded and sealed."
+    sealed: String!
   }
 
   input AttachmentInput {
     kind: AttachmentKind!
-    mimeType: String!
-    name: String!
     size: Int!
-    width: Int!
-    height: Int!
-    durationMs: Int
-    digest: String!
-    thumbhash: String
-    posterDigest: String
+    "Required for a video, null for a photo."
     posterSize: Int
-    posterMime: String
+    "Base64: the sealed details, 284 to 4124 bytes, 28 over a multiple of 256."
+    sealed: String!
   }
 
   type IceServer {
@@ -523,7 +522,6 @@ export const typeDefs = /* GraphQL */ `
     conversationId: ID!
     attachmentId: ID!
     part: MediaPart!
-    digest: String!
     fromUserId: ID!
     fromPeerId: ID!
     "The requesting tab's device: its key must sign the handshake."

@@ -9,10 +9,16 @@ import {
   Client,
   RESPOND_TO_INVITE,
   connect,
+  ensureDevice,
+  fakeSealed,
+  fakeSignature,
   groupWith,
   newApp,
+  photoFile,
   resetDb,
+  sentOk,
   signUp,
+  videoFile,
 } from './helpers.js';
 
 let app: FastifyInstance;
@@ -26,8 +32,7 @@ afterAll(async () => {
 beforeEach(resetDb);
 
 const START_DIRECT = `mutation($u: String!) { startDirect(username: $u) { id type title peer { username } unreadCount } }`;
-const SEND = `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id body sender { username } conversationId } }`;
-const MESSAGES = `query($c: ID!, $before: ID, $limit: Int) { messages(conversationId: $c, before: $before, limit: $limit) { hasMore messages { id body } } }`;
+const MESSAGES = `query($c: ID!, $before: ID, $limit: Int) { messages(conversationId: $c, before: $before, limit: $limit) { hasMore messages { id sealedBody } } }`;
 
 async function twoUsers() {
   const a = new Client(app);
@@ -232,55 +237,65 @@ describe('direct messages', () => {
     await signUp(c, 'carol');
     const dmBob = await connect(a, b);
     const dmCarol = await connect(a, c);
-    await a.gql(SEND, { c: dmBob.id, b: 'hello bob' });
-    await a.gql(SEND, { c: dmCarol.id, b: 'hello carol' });
-    await a.gql(SEND, { c: dmBob.id, b: 'again bob' });
+    sentOk(await a.send(dmBob.id));
+    sentOk(await a.send(dmCarol.id));
+    const again = sentOk(await a.send(dmBob.id));
 
-    const res = await a.gql(`{ conversations { id title lastMessage { body } } }`);
-    expect(res.data!.conversations.map((c: any) => [c.title, c.lastMessage.body])).toEqual([
-      ['Bob B', 'again bob'],
-      ['carol', 'hello carol'],
+    const res = await a.gql(`{ conversations { id title lastMessage { id } } }`);
+    expect(res.data!.conversations.map((c: any) => [c.title, c.lastMessage.id])).toEqual([
+      ['Bob B', again.id],
+      ['carol', expect.any(String)],
     ]);
   });
 });
 
 describe('messages', () => {
-  it('sends, validates and trims', async () => {
+  it('stores a sealed message as it came, and stamps the sender and its device', async () => {
     const { a, b } = await twoUsers();
     const dm = await connect(a, b);
+    const sealedBody = fakeSealed(2);
+    const signature = fakeSignature();
 
-    const sent = await a.gql(SEND, { c: dm.id, b: '  hi there  ' });
-    expect(sent.data!.sendMessage).toMatchObject({
-      body: 'hi there',
+    const sent = sentOk(await a.send(dm.id, { sealedBody, signature }));
+    expect(sent).toMatchObject({
+      sealedBody,
+      signature,
+      epoch: 1,
       sender: { username: 'alice' },
       conversationId: dm.id,
     });
+    const row = await prisma.message.findUniqueOrThrow({
+      where: { id: sent.id },
+      include: { epoch: true },
+    });
+    expect(row.senderDeviceId).toBe(sent.senderDeviceId);
+    expect(row.senderDeviceId).toBe(await ensureDevice(a));
+    expect(row.epoch).toMatchObject({ number: 1, userId: row.senderId, conversationId: dm.id });
+    expect(Buffer.from(row.sealedBody).toString('base64')).toBe(sealedBody);
 
-    expect((await a.gql(SEND, { c: dm.id, b: '   ' })).errors![0]!.extensions!.code).toBe(
-      'BAD_USER_INPUT',
-    );
-    expect(
-      (await a.gql(SEND, { c: dm.id, b: 'x'.repeat(4001) })).errors![0]!.extensions!.code,
-    ).toBe('BAD_USER_INPUT');
+    // Bob reads exactly what Alice stored.
+    const page = (await b.gql(MESSAGES, { c: dm.id })).data!.messages.messages;
+    expect(page.at(-1)).toEqual({ id: sent.id, sealedBody });
   });
 
   it('pages history oldest → newest with a cursor', async () => {
     const { a, b } = await twoUsers();
-    const dm = await connect(a, b, 'm1'); // the request's message is the first of the history
-    for (let i = 2; i <= 7; i++) await a.gql(SEND, { c: dm.id, b: `m${i}` });
+    const dm = await connect(a, b); // the request's message is the first of the history
+    const ids = [(await prisma.message.findFirstOrThrow({ where: { conversationId: dm.id } })).id];
+    for (let i = 2; i <= 7; i++) ids.push(sentOk(await a.send(dm.id)).id);
+    const page = async (limit: number, before?: string) =>
+      (await a.gql(MESSAGES, { c: dm.id, limit, before })).data!.messages;
 
-    const latest = (await a.gql(MESSAGES, { c: dm.id, limit: 3 })).data!.messages;
-    expect(latest.messages.map((m: any) => m.body)).toEqual(['m5', 'm6', 'm7']);
+    const latest = await page(3);
+    expect(latest.messages.map((m: any) => m.id)).toEqual(ids.slice(4, 7));
     expect(latest.hasMore).toBe(true);
 
-    const older = (await a.gql(MESSAGES, { c: dm.id, limit: 3, before: latest.messages[0].id }))
-      .data!.messages;
-    expect(older.messages.map((m: any) => m.body)).toEqual(['m2', 'm3', 'm4']);
+    const older = await page(3, latest.messages[0].id);
+    expect(older.messages.map((m: any) => m.id)).toEqual(ids.slice(1, 4));
     expect(older.hasMore).toBe(true);
 
-    const oldest = (await a.gql(MESSAGES, { c: dm.id, limit: 3, before: older.messages[0].id }))
-      .data!.messages;
-    expect(oldest.messages.map((m: any) => m.body)).toEqual(['m1']);
+    const oldest = await page(3, older.messages[0].id);
+    expect(oldest.messages.map((m: any) => m.id)).toEqual(ids.slice(0, 1));
     expect(oldest.hasMore).toBe(false);
   });
 
@@ -288,11 +303,11 @@ describe('messages', () => {
     const { a, b } = await twoUsers();
     const eve = new Client(app);
     await signUp(eve, 'eve');
-    const dm = await connect(a, b, 'secret');
+    const dm = await connect(a, b);
 
     for (const res of [
       await eve.gql(MESSAGES, { c: dm.id }),
-      await eve.gql(SEND, { c: dm.id, b: 'intrusion' }),
+      await eve.send(dm.id),
       await eve.gql(`mutation($c: ID!) { markRead(conversationId: $c) { id } }`, { c: dm.id }),
       await eve.gql(`mutation($c: ID!) { setTyping(conversationId: $c) }`, { c: dm.id }),
     ]) {
@@ -308,8 +323,8 @@ describe('messages', () => {
 
   it('counts unread messages and clears them with markRead', async () => {
     const { a, b } = await twoUsers();
-    const dm = await connect(a, b, 'one');
-    await a.gql(SEND, { c: dm.id, b: 'two' });
+    const dm = await connect(a, b);
+    await a.send(dm.id);
 
     const unread = async (c: Client) =>
       (await c.gql(`{ conversations { unreadCount } }`)).data!.conversations[0].unreadCount;
@@ -319,10 +334,10 @@ describe('messages', () => {
     await b.gql(`mutation($c: ID!) { markRead(conversationId: $c) { unreadCount } }`, { c: dm.id });
     expect(await unread(b)).toBe(0);
 
-    await a.gql(SEND, { c: dm.id, b: 'three' });
+    await a.send(dm.id);
     expect(await unread(b)).toBe(1);
     // replying counts as having read everything before it
-    await b.gql(SEND, { c: dm.id, b: 'got it' });
+    await b.send(dm.id);
     expect(await unread(b)).toBe(0);
   });
 
@@ -332,7 +347,7 @@ describe('messages', () => {
     sendLimiter.clear(); // connecting sent one message: count from a clean slate
     let limited = 0;
     for (let i = 0; i < 35; i++) {
-      const r = await a.gql(SEND, { c: dm.id, b: `spam ${i}` });
+      const r = await a.send(dm.id);
       if (r.errors?.[0]?.extensions?.code === 'RATE_LIMITED') limited++;
     }
     expect(limited).toBe(5);
@@ -356,13 +371,11 @@ describe('groups', () => {
       ['bob', 'PENDING'],
       ['carol', 'PENDING'],
     ]);
-    expect((await c.gql(SEND, { c: g.id, b: 'too early' })).errors![0]!.extensions!.code).toBe(
-      'NOT_FOUND',
-    );
+    expect((await c.send(g.id)).errors![0]!.extensions!.code).toBe('NOT_FOUND');
     for (const who of [b, c]) await who.gql(RESPOND_TO_INVITE, { c: g.id, accept: true });
 
     // everyone in the group can talk
-    await c.gql(SEND, { c: g.id, b: 'hi group' });
+    await c.send(g.id);
     expect((await b.gql(MESSAGES, { c: g.id })).data!.messages.messages).toHaveLength(1);
 
     // invite a new person; people already in the group, or already invited, are a conflict
@@ -588,35 +601,6 @@ describe('profile & health', () => {
   });
 });
 
-const DIGEST = 'a'.repeat(96);
-const photo = (over: Record<string, unknown> = {}) => ({
-  kind: 'IMAGE',
-  mimeType: 'image/webp',
-  name: 'beach.webp',
-  size: 120_000,
-  width: 1600,
-  height: 900,
-  digest: DIGEST,
-  thumbhash: 'YJqGPQw7sFlslqhFafSE+Q6oJ1h2iHB2Rw==',
-  ...over,
-});
-const video = (over: Record<string, unknown> = {}) => ({
-  kind: 'VIDEO',
-  mimeType: 'video/mp4',
-  name: 'clip.mp4',
-  size: 5_000_000,
-  width: 1280,
-  height: 720,
-  durationMs: 42_000,
-  digest: 'b'.repeat(96),
-  posterDigest: 'c'.repeat(96),
-  posterSize: 20_000,
-  posterMime: 'image/webp',
-  ...over,
-});
-const ATTACHMENT_FIELDS = `id kind mimeType name size width height durationMs digest thumbhash posterDigest posterSize posterMime`;
-const SEND_MEDIA = `mutation($id: ID!, $c: ID!, $b: String!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: $b, attachments: $a) { id body attachments { ${ATTACHMENT_FIELDS} } } }`;
-
 describe('media metadata', () => {
   async function dm() {
     const { a, b } = await twoUsers();
@@ -624,138 +608,95 @@ describe('media metadata', () => {
     return { a, b, conv };
   }
 
-  it('sends a photo with no caption', async () => {
+  it('sends a photo: its kind and size in the clear, its details sealed', async () => {
     const { a, b, conv } = await dm();
-    const res = await a.gql(SEND_MEDIA, { c: conv.id, b: '', a: [photo()] });
-    expect(res.errors).toBeUndefined();
-    const msg = res.data!.sendMessage;
-    expect(msg.body).toBe('');
+    const sealed = fakeSealed();
+    const msg = sentOk(
+      await a.send(conv.id, { attachments: [photoFile({ size: 120_000, sealed })] }),
+    );
     expect(msg.attachments).toHaveLength(1);
     expect(msg.attachments[0]).toMatchObject({
       kind: 'IMAGE',
-      mimeType: 'image/webp',
-      name: 'beach.webp',
       size: 120_000,
-      width: 1600,
-      height: 900,
-      durationMs: null,
-      digest: DIGEST,
-      thumbhash: 'YJqGPQw7sFlslqhFafSE+Q6oJ1h2iHB2Rw==',
-      posterDigest: null,
       posterSize: null,
-      posterMime: null,
+      sealed,
     });
+    // Nothing else is stored about the file: no name, type, size in pixels or hash.
+    const row = await prisma.attachment.findUniqueOrThrow({
+      where: { id: msg.attachments[0]!.id },
+    });
+    expect(Object.keys(row).sort()).toEqual(
+      ['id', 'kind', 'messageId', 'position', 'posterSize', 'sealed', 'size'].sort(),
+    );
 
     const page = await b.gql(
-      `query($c: ID!) { messages(conversationId: $c) { messages { id attachments { id digest } } } }`,
+      `query($c: ID!) { messages(conversationId: $c) { messages { id attachments { id sealed } } } }`,
       { c: conv.id },
     );
     // (The chat starts with the message that opened the request.)
-    expect(page.data!.messages.messages.at(-1).attachments[0].digest).toBe(DIGEST);
+    expect(page.data!.messages.messages.at(-1).attachments).toEqual([
+      { id: msg.attachments[0]!.id, sealed },
+    ]);
     const list = await b.gql(`{ conversations { lastMessage { attachments { id kind } } } }`);
     expect(list.data!.conversations[0].lastMessage.attachments).toEqual([
-      { id: msg.attachments[0].id, kind: 'IMAGE' },
+      { id: msg.attachments[0]!.id, kind: 'IMAGE' },
     ]);
   });
 
-  it('keeps album order and stores video poster metadata', async () => {
+  it('keeps album order and a video’s poster size', async () => {
     const { a, conv } = await dm();
-    const res = await a.gql(SEND_MEDIA, {
-      c: conv.id,
-      b: ' look ',
-      a: [video(), photo({ name: 'second.webp' })],
-    });
-    const msg = res.data!.sendMessage;
-    expect(msg.body).toBe('look');
-    expect(msg.attachments.map((x: { kind: string }) => x.kind)).toEqual(['VIDEO', 'IMAGE']);
-    expect(msg.attachments[0]).toMatchObject({
-      durationMs: 42_000,
-      posterDigest: 'c'.repeat(96),
-      posterSize: 20_000,
-      posterMime: 'image/webp',
-    });
-  });
-
-  it('still lists attachments stored with a SHA-256 hash', async () => {
-    // Rows from before SHA-384 keep their 64-character hash: the server never had the bytes, so it
-    // can't re-hash them, and it only reads them.
-    const { b, conv } = await dm();
-    const alice = await prisma.user.findUniqueOrThrow({ where: { username: 'alice' } });
-    const old = 'd'.repeat(64);
-    const oldPoster = 'e'.repeat(64);
-    const stored = await prisma.message.create({
-      data: {
-        conversationId: conv.id,
-        senderId: alice.id,
-        body: '',
-        attachments: {
-          create: [
-            {
-              position: 0,
-              kind: 'VIDEO',
-              mimeType: 'video/mp4',
-              name: 'old.mp4',
-              size: 5_000_000,
-              width: 1280,
-              height: 720,
-              durationMs: 1000,
-              digest: old,
-              posterDigest: oldPoster,
-              posterSize: 20_000,
-              posterMime: 'image/webp',
-            },
-          ],
-        },
-      },
-    });
-    const page = await b.gql(
-      `query($c: ID!) { messages(conversationId: $c) { messages { id attachments { digest posterDigest } } } }`,
-      { c: conv.id },
+    const sealed = [fakeSealed(), fakeSealed(2)];
+    const msg = sentOk(
+      await a.send(conv.id, {
+        attachments: [videoFile({ sealed: sealed[0] }), photoFile({ sealed: sealed[1] })],
+      }),
     );
-    expect(page.errors).toBeUndefined();
-    const last = page.data!.messages.messages.at(-1);
-    expect(last.id).toBe(stored.id);
-    expect(last.attachments).toEqual([{ digest: old, posterDigest: oldPoster }]);
-    const list = await b.gql(`{ conversations { lastMessage { attachments { digest } } } }`);
-    expect(list.data!.conversations[0].lastMessage.attachments).toEqual([{ digest: old }]);
+    expect(msg.attachments.map((x) => x.kind)).toEqual(['VIDEO', 'IMAGE']);
+    expect(msg.attachments.map((x) => x.sealed)).toEqual(sealed);
+    expect(msg.attachments[0]).toMatchObject({ size: 5000, posterSize: 400 });
   });
 
-  it('validates attachments', async () => {
+  it('limits kinds, sizes and counts (the part of an attachment the server still sees)', async () => {
     const { a, conv } = await dm();
     const cases: Array<[string, unknown[]]> = [
-      ['bad digest', [photo({ digest: 'xyz' })]],
-      // A tab from before SHA-384: its 64-character SHA-256 hash isn't accepted on a new upload.
-      ['SHA-256 digest', [photo({ digest: 'a'.repeat(64) })]],
-      ['uppercase digest', [photo({ digest: 'A'.repeat(96) })]],
-      ['SHA-256 poster digest', [video({ posterDigest: 'c'.repeat(64) })]],
-      ['svg', [photo({ mimeType: 'image/svg+xml' })]],
-      ['image over the max', [photo({ size: config.media.maxImageBytes + 1 })]],
-      ['video without poster hash', [video({ posterDigest: null })]],
-      ['11 attachments', Array.from({ length: 11 }, () => photo())],
-      ['IMAGE kind with a video mime', [photo({ mimeType: 'video/mp4' })]],
+      ['image over the max', [photoFile({ size: config.media.maxImageBytes + 1 })]],
+      ['video over the max', [videoFile({ size: config.media.maxVideoBytes + 1 })]],
+      ['an empty file', [photoFile({ size: 0 })]],
+      ['video without a poster', [videoFile({ posterSize: null })]],
+      [
+        'video with a poster over the max',
+        [videoFile({ posterSize: config.media.maxPosterBytes + 1 })],
+      ],
+      ['video with an empty poster', [videoFile({ posterSize: 0 })]],
+      ['photo with a poster', [photoFile({ posterSize: 400 })]],
+      ['11 attachments', Array.from({ length: 11 }, () => photoFile())],
+      ['no details', [{ kind: 'IMAGE', size: 10, sealed: '' }]],
     ];
     for (const [label, attachments] of cases) {
-      const res = await a.gql(SEND_MEDIA, { c: conv.id, b: '', a: attachments });
+      const res = await a.send(conv.id, { attachments: attachments as never });
       expect(res.errors?.[0]?.extensions?.code, label).toBe('BAD_USER_INPUT');
     }
     expect(await prisma.attachment.count()).toBe(0);
-
-    const named = await a.gql(SEND_MEDIA, {
-      c: conv.id,
-      b: '',
-      a: [photo({ name: '../../a\u0000b.jpg' })],
-    });
-    expect(named.data!.sendMessage.attachments[0].name).toBe('....ab.jpg');
-
-    const blank = await a.gql(SEND_MEDIA, { c: conv.id, b: '   ', a: [] });
-    expect(blank.errors![0]!.extensions!.code).toBe('BAD_USER_INPUT');
+    // Controls: the limits themselves are fine.
+    sentOk(
+      await a.send(conv.id, { attachments: [photoFile({ size: config.media.maxImageBytes })] }),
+    );
+    sentOk(
+      await a.send(conv.id, {
+        attachments: [
+          videoFile({ size: config.media.maxVideoBytes, posterSize: config.media.maxPosterBytes }),
+        ],
+      }),
+    );
+    sentOk(await a.send(conv.id, { attachments: Array.from({ length: 10 }, () => photoFile()) }));
   });
 
   it('never stores media bytes', () => {
     const models = Prisma.dmmf.datamodel.models;
     // The only bytes the server keeps are each device's public keys (2592-byte signing key,
-    // 1665-byte KEM key) and the 4627-byte signature over its KEM key, and the epoch keys' signed
-    // announcements and envelopes (CRYPTO.md §3, which it can't open), never media.
+    // 1665-byte KEM key) and the 4627-byte signature over its KEM key, the epoch keys' signed
+    // announcements and envelopes, and the sealed messages: a body and its signature, and each
+    // file's sealed details (CRYPTO.md §3). It can open none of them, and never media.
     const bytes = models.flatMap((m) =>
       m.fields.filter((f) => f.type === 'Bytes').map((f) => `${m.name}.${f.name}`),
     );
@@ -763,29 +704,40 @@ describe('media metadata', () => {
       'Device.publicKey',
       'Device.kemPublicKey',
       'Device.kemSignature',
+      'Message.sealedBody',
+      'Message.signature',
+      'Attachment.sealed',
       'KeyEpoch.announcement',
       'KeyEpoch.signature',
       'KeyEnvelope.envelope',
     ]);
+    // An attachment keeps its kind and sizes, and the sealed details: no name, type, size in
+    // pixels, duration, hash or preview in the clear.
     const attachment = models.find((m) => m.name === 'Attachment')!;
     expect(attachment.fields.map((f) => f.name).sort()).toEqual(
+      ['id', 'kind', 'message', 'messageId', 'position', 'posterSize', 'sealed', 'size'].sort(),
+    );
+    // And a message keeps only what routes it, plus its two byte columns: no body.
+    const message = models.find((m) => m.name === 'Message')!;
+    expect(message.fields.map((f) => f.name).sort()).toEqual(
       [
-        'digest',
-        'durationMs',
-        'height',
+        'attachments',
+        'conversation',
+        'conversationId',
+        'createdAt',
+        'epoch',
+        'epochId',
         'id',
-        'kind',
-        'message',
-        'messageId',
-        'mimeType',
-        'name',
-        'position',
-        'posterMime',
-        'posterDigest',
-        'posterSize',
-        'size',
-        'thumbhash',
-        'width',
+        'reactions',
+        'replies',
+        'replyTo',
+        'replyToId',
+        'sealedBody',
+        'sender',
+        'senderDevice',
+        'senderDeviceId',
+        'senderId',
+        'signature',
       ].sort(),
     );
   });
@@ -811,7 +763,7 @@ describe('media metadata', () => {
 
     config.media.enabled = false;
     try {
-      const res = await a.gql(SEND_MEDIA, { c: conv.id, b: '', a: [photo()] });
+      const res = await a.send(conv.id, { attachments: [photoFile()] });
       expect(res.errors![0]!.extensions!.code).toBe('FORBIDDEN');
     } finally {
       config.media.enabled = true;
@@ -823,7 +775,6 @@ describe('blocking, muting and removing', () => {
   const VIEW = `{ conversations { id type title muted hidden blockedByMe canMessage peer { username online lastSeenAt } } }`;
   const code = (r: { errors?: Array<{ extensions?: { code?: string } }> }) =>
     r.errors?.[0]?.extensions?.code;
-  const SEND_TEXT = `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id } }`;
 
   async function three() {
     const { a, b } = await twoUsers();
@@ -843,8 +794,8 @@ describe('blocking, muting and removing', () => {
     });
     expect(blocked.data!.blockUser.username).toBe('bob');
 
-    expect(code(await b.gql(SEND_TEXT, { c: dm.id, b: 'hello?' }))).toBe('FORBIDDEN');
-    expect(code(await a.gql(SEND_TEXT, { c: dm.id, b: 'hi' }))).toBe('FORBIDDEN');
+    expect(code(await b.send(dm.id))).toBe('FORBIDDEN');
+    expect(code(await a.send(dm.id))).toBe('FORBIDDEN');
 
     const mine = (await a.gql(VIEW)).data!.conversations[0];
     expect(mine).toMatchObject({ blockedByMe: true, canMessage: false });
@@ -860,7 +811,7 @@ describe('blocking, muting and removing', () => {
     expect((await b.gql(`{ blockedUsers { username } }`)).data!.blockedUsers).toEqual([]);
 
     await a.gql(`mutation($u: ID!) { unblockUser(userId: $u) }`, { u: ids.bob });
-    expect(code(await b.gql(SEND_TEXT, { c: dm.id, b: 'back again' }))).toBeUndefined();
+    expect(code(await b.send(dm.id))).toBeUndefined();
     expect((await b.gql(VIEW)).data!.conversations[0].peer.lastSeenAt).toEqual(expect.any(String));
   });
 
@@ -885,9 +836,9 @@ describe('blocking, muting and removing', () => {
       ),
     ).toBe('FORBIDDEN');
     // Carol can still start one with Alice (she can unblock whenever she likes), and the group goes on.
-    expect(code(await a.gql(SEND_TEXT, { c: group.id, b: 'still here' }))).toBeUndefined();
-    expect(code(await c.gql(SEND_TEXT, { c: group.id, b: 'me too' }))).toBeUndefined();
-    expect(code(await b.gql(SEND_TEXT, { c: group.id, b: 'hi all' }))).toBeUndefined();
+    expect(code(await a.send(group.id))).toBeUndefined();
+    expect(code(await c.send(group.id))).toBeUndefined();
+    expect(code(await b.send(group.id))).toBeUndefined();
   });
 
   it('mutes and unmutes a chat for you only', async () => {
@@ -901,12 +852,12 @@ describe('blocking, muting and removing', () => {
 
   it('removes a direct chat from your list until something new happens in it', async () => {
     const { a, b, dm } = await three();
-    await a.gql(SEND_TEXT, { c: dm.id, b: 'first' });
+    await a.send(dm.id);
     await a.gql(`mutation($c: ID!) { hideConversation(conversationId: $c) }`, { c: dm.id });
     expect((await a.gql(VIEW)).data!.conversations).toEqual([]);
     expect((await b.gql(VIEW)).data!.conversations).toHaveLength(1); // only gone for you
 
-    await b.gql(SEND_TEXT, { c: dm.id, b: 'are you there?' });
+    await b.send(dm.id);
     const back = (await a.gql(VIEW)).data!.conversations;
     expect(back).toHaveLength(1);
     expect(back[0]).toMatchObject({ id: dm.id, hidden: false });
@@ -927,7 +878,7 @@ describe('blocking, muting and removing', () => {
   it('lets only the owner remove someone from a group', async () => {
     const { a, b, c, ids } = await three();
     const group = await groupWith(a, 'Trip', [b, c]);
-    await c.gql(SEND_TEXT, { c: group.id, b: 'hello' });
+    const hello = sentOk(await c.send(group.id));
     expect((await b.gql(`{ conversations { ownerId } }`)).data!.conversations[0].ownerId).toBe(
       ids.alice,
     );
@@ -942,20 +893,15 @@ describe('blocking, muting and removing', () => {
     expect(
       (await c.gql(VIEW)).data!.conversations.some((x: { id: string }) => x.id === group.id),
     ).toBe(false);
-    expect(code(await c.gql(SEND_TEXT, { c: group.id, b: 'let me in' }))).toBe('NOT_FOUND');
+    expect(code(await c.send(group.id))).toBe('NOT_FOUND');
     // What they said before stays.
     const history = await a.gql(MESSAGES, { c: group.id });
-    expect(history.data!.messages.messages.map((m: { body: string }) => m.body)).toContain('hello');
+    expect(history.data!.messages.messages.map((m: { id: string }) => m.id)).toContain(hello.id);
     expect(code(await a.gql(REMOVE, { c: group.id, u: ids.carol }))).toBe('NOT_FOUND');
   });
 });
 
 describe('replies and reactions', () => {
-  const SEND_REPLY = `mutation($id: ID!, $c: ID!, $b: String!, $r: ID) {
-    sendMessage(id: $id, conversationId: $c, body: $b, replyToId: $r) {
-      id body replyTo { id body sender { username } }
-    }
-  }`;
   const REACT = `mutation($m: ID!, $e: String) {
     react(messageId: $m, emoji: $e) { id reactions { emoji reactedAt user { username } } }
   }`;
@@ -968,28 +914,32 @@ describe('replies and reactions', () => {
     await signUp(b, 'bob');
     await signUp(c, 'carol');
     const g = await groupWith(a, 'Trip', [b, c]);
-    const fromAlice = (await a.gql(SEND, { c: g.id, b: 'leaving at 7' })).data!.sendMessage;
-    const fromBob = (await b.gql(SEND, { c: g.id, b: 'see you there' })).data!.sendMessage;
+    const fromAlice = sentOk(await a.send(g.id));
+    const fromBob = sentOk(await b.send(g.id));
     return { a, b, c, g, fromAlice, fromBob };
   }
 
   it('sends a reply that quotes the original, and lists it with the quote', async () => {
     const { b, g, fromAlice } = await group();
-    const reply = await b.gql(SEND_REPLY, { c: g.id, b: 'works for me', r: fromAlice.id });
-    expect(reply.errors).toBeUndefined();
-    expect(reply.data!.sendMessage.replyTo).toEqual({
-      id: fromAlice.id,
-      body: 'leaving at 7',
-      sender: { username: 'alice' },
-    });
+    const reply = sentOk(await b.send(g.id, { replyToId: fromAlice.id }));
+    expect(reply.replyTo).toEqual({ id: fromAlice.id });
+    // The quoted message comes with its own sealed body, signature and key: the receiver opens it
+    // like any other message.
     const page = await b.gql(
-      `query($c: ID!) { messages(conversationId: $c) { messages { body replyTo { id } reactions { emoji } } } }`,
+      `query($c: ID!) { messages(conversationId: $c) { messages { id replyTo { id epoch sealedBody signature senderDeviceId sender { username } } reactions { emoji } } } }`,
       { c: g.id },
     );
     const list = page.data!.messages.messages;
     expect(list.at(-1)).toEqual({
-      body: 'works for me',
-      replyTo: { id: fromAlice.id },
+      id: reply.id,
+      replyTo: {
+        id: fromAlice.id,
+        epoch: 1,
+        sealedBody: fromAlice.sealedBody,
+        signature: fromAlice.signature,
+        senderDeviceId: fromAlice.senderDeviceId,
+        sender: { username: 'alice' },
+      },
       reactions: [],
     });
     expect(list[0].replyTo).toBeNull();
@@ -999,8 +949,8 @@ describe('replies and reactions', () => {
     const { a, g } = await group();
     const { a: other, b: eli } = await twoUsersIn('dora', 'eli');
     const dm = await connect(other, eli);
-    const elsewhere = (await other.gql(SEND, { c: dm.id, b: 'private' })).data!.sendMessage;
-    const res = await a.gql(SEND_REPLY, { c: g.id, b: 'hi', r: elsewhere.id });
+    const elsewhere = sentOk(await other.send(dm.id));
+    const res = await a.send(g.id, { replyToId: elsewhere.id });
     expect(res.errors![0]!.extensions!.code).toBe('BAD_USER_INPUT');
     expect(res.errors![0]!.message).toBe('You can only reply to a message in this chat');
   });
@@ -1056,7 +1006,7 @@ describe('replies and reactions', () => {
 
     const { a, b } = await twoUsersIn('fay', 'gus');
     const conv = await connect(a, b);
-    const msg = (await a.gql(SEND, { c: conv.id, b: 'hi gus' })).data!.sendMessage;
+    const msg = sentOk(await a.send(conv.id));
     const gus = (await b.gql(`{ me { id } }`)).data!.me.id;
     await a.gql(`mutation($u: ID!) { blockUser(userId: $u) { id } }`, { u: gus });
     const blocked = await b.gql(REACT, { m: msg.id, e: '❤️' });
@@ -1089,7 +1039,7 @@ describe('replies and reactions', () => {
     expect((await listOf(a)).lastReaction).toMatchObject({ emoji: '😮' });
     expect((await listOf(b)).lastReaction).toBeNull();
 
-    await b.gql(SEND, { c: g.id, b: 'anything else?' });
+    await b.send(g.id);
     expect((await listOf(a)).lastReaction).toBeNull();
     expect((await listOf(c)).lastReaction).toBeNull();
   });
@@ -1097,7 +1047,7 @@ describe('replies and reactions', () => {
   it('never counts as unread or reorders the chat list', async () => {
     const { a, b, g, fromBob } = await group();
     // A second chat for alice, newer than the group.
-    await connect(b, a, 'newer');
+    await connect(b, a);
     await a.gql(`mutation($c: ID!) { markRead(conversationId: $c) { id } }`, { c: g.id });
     const before = (await a.gql(LIST)).data!.conversations;
     await b.gql(REACT, { m: fromBob.id, e: '❤️' }); // bob on his own message

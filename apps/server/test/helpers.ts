@@ -23,7 +23,14 @@ import { resetDeviceState } from '../src/services/devices.js';
 import { resetEpochState } from '../src/services/epochs.js';
 import { clearSessionSockets } from '../src/services/sessions.js';
 
+/** A signed-in cookie → the device it registered, so one session never registers two. */
+const devicesByCookie = new Map<string, Promise<string>>();
+/** Cookie and chat → the ready epoch that browser sends under (it makes one and keeps using it). */
+const epochsByChat = new Map<string, Promise<number | GqlResult>>();
+
 export async function resetDb() {
+  devicesByCookie.clear();
+  epochsByChat.clear();
   await prisma.block.deleteMany();
   await prisma.attachment.deleteMany();
   await prisma.message.deleteMany();
@@ -85,6 +92,11 @@ export class Client {
   readonly address = nextAddress();
   constructor(private app: FastifyInstance) {}
 
+  /** Sends a message the way a browser does (`send` below). */
+  send(conversationId: string, o: SendOptions = {}): Promise<GqlResult> {
+    return send(this, conversationId, o);
+  }
+
   async gql<T = Record<string, any>>(
     query: string,
     variables: Record<string, unknown> = {},
@@ -109,6 +121,172 @@ export class Client {
     }
     return res.json() as GqlResult<T>;
   }
+}
+
+export interface SendOptions {
+  /** The message's id; a new one by default. */
+  id?: string;
+  /** Files: kind and sizes in the clear, and sealed details (made up by default). */
+  attachments?: SealedFile[] | null;
+  replyToId?: string | null;
+  /** Sent as they are, instead of this client's own device's ready epoch and made-up bytes. */
+  epoch?: number;
+  sealedBody?: string;
+  signature?: string;
+}
+export interface SealedFile {
+  kind: 'IMAGE' | 'VIDEO';
+  size: number;
+  posterSize?: number | null;
+  sealed?: string;
+}
+
+export const SEND_SEALED = `mutation($id: ID!, $c: ID!, $e: Int!, $b: String!, $s: String!, $a: [AttachmentInput!], $r: ID) {
+  sendMessage(id: $id, conversationId: $c, epoch: $e, sealedBody: $b, signature: $s, attachments: $a, replyToId: $r) {
+    id conversationId epoch senderDeviceId sealedBody signature createdAt
+    sender { username }
+    attachments { id kind size posterSize sealed }
+    replyTo { id }
+  }
+}`;
+
+/** Random bytes the shape of a sealed part (nonce, ciphertext, tag), `steps` 256-byte steps long. */
+export const fakeSealed = (steps = 1) => randomBase64(28 + 256 * steps);
+/** A random stand-in for a message's ML-DSA-87 signature (4627 bytes). */
+export const fakeSignature = () => randomBase64(4627);
+/** A photo or video as the server sees it: kind and sizes, and sealed details it can't read. */
+export const photoFile = (extra: Partial<SealedFile> = {}): SealedFile => ({
+  kind: 'IMAGE',
+  size: 1000,
+  ...extra,
+});
+export const videoFile = (extra: Partial<SealedFile> = {}): SealedFile => ({
+  kind: 'VIDEO',
+  size: 5000,
+  posterSize: 400,
+  ...extra,
+});
+
+/**
+ * This client's device, registered once per session with a KEM key (so it can be a recipient), the
+ * way a browser has one before it sends anything.
+ */
+export function ensureDevice(client: Client): Promise<string> {
+  // The promise is kept, so sends at the same moment share one device.
+  const cookie = client.cookie;
+  const known = devicesByCookie.get(cookie);
+  if (known) return known;
+  const made = registerOwnDevice(client);
+  devicesByCookie.set(cookie, made);
+  made.catch(() => devicesByCookie.delete(cookie));
+  return made;
+}
+
+async function registerOwnDevice(client: Client): Promise<string> {
+  const res = await client.gql(
+    `mutation($k: String!, $kk: String, $ks: String) { registerDevice(publicKey: $k, kemPublicKey: $kk, kemSignature: $ks) { id } }`,
+    { k: fakeDeviceKey(), kk: fakeKemKey(), ks: fakeKemSignature() },
+  );
+  return must(res, 'registering a device', (d) => d.registerDevice.id as string);
+}
+
+/**
+ * This client's own key for a chat, made the way a browser makes one: an epoch its device creates,
+ * sealed to that device only (stand-in bytes: the server only checks shapes), with the envelope in so
+ * it's ready. Returns its number, or the failure (a non-member can't make one).
+ */
+export function readyEpoch(client: Client, conversationId: string): Promise<number | GqlResult> {
+  const key = `${client.cookie}|${conversationId}`;
+  const known = epochsByChat.get(key);
+  if (known) return known;
+  const made = makeReadyEpoch(client, conversationId).then((r) => {
+    if (typeof r !== 'number') epochsByChat.delete(key);
+    return r;
+  });
+  epochsByChat.set(key, made);
+  return made;
+}
+
+async function makeReadyEpoch(client: Client, conversationId: string): Promise<number | GqlResult> {
+  return makeEpoch(client, conversationId, 1);
+}
+
+/**
+ * Makes epoch `number` of this client's key for a chat, ready, sealed to its own device and to the
+ * devices of `also` (another browser of the same person, say).
+ */
+export async function makeEpoch(
+  client: Client,
+  conversationId: string,
+  number: number,
+  also: string[] = [],
+): Promise<number | GqlResult> {
+  const deviceId = await ensureDevice(client);
+  const devices = [deviceId, ...also];
+  const made = await client.gql(
+    `mutation($c: ID!, $n: Int!, $a: String!, $s: String!, $r: [ID!]!) {
+      createKeyEpoch(conversationId: $c, number: $n, announcement: $a, signature: $s, recipientDeviceIds: $r) { id number }
+    }`,
+    { c: conversationId, n: number, a: randomBase64(300), s: fakeSignature(), r: devices },
+  );
+  if (made.errors) return made;
+  const filled = await client.gql(
+    `mutation($e: ID!, $l: [KeyEnvelopeInput!]!) { addKeyEnvelopes(epochId: $e, envelopes: $l) { ready } }`,
+    {
+      e: made.data!.createKeyEpoch.id,
+      l: devices.map((d) => ({ deviceId: d, envelope: randomBase64(1725) })),
+    },
+  );
+  if (filled.errors) return filled;
+  return number;
+}
+
+/** Sends a message the way a browser does: with this client's own ready epoch for the chat. */
+export async function send(
+  client: Client,
+  conversationId: string,
+  o: SendOptions = {},
+): Promise<GqlResult> {
+  let epoch = o.epoch;
+  if (epoch === undefined) {
+    const made = await readyEpoch(client, conversationId);
+    if (typeof made !== 'number') return made;
+    epoch = made;
+  }
+  return client.gql(SEND_SEALED, {
+    id: o.id ?? newMessageId(),
+    c: conversationId,
+    e: epoch,
+    b: o.sealedBody ?? fakeSealed(),
+    s: o.signature ?? fakeSignature(),
+    a:
+      o.attachments === null
+        ? undefined
+        : o.attachments?.map((f) => ({ ...f, sealed: f.sealed ?? fakeSealed() })),
+    r: o.replyToId ?? undefined,
+  });
+}
+
+/** What a send that must have worked stored; a failure says why. */
+export function sentOk(res: GqlResult): {
+  id: string;
+  conversationId: string;
+  epoch: number;
+  senderDeviceId: string;
+  sealedBody: string;
+  signature: string;
+  createdAt: string;
+  sender: { username: string };
+  attachments: {
+    id: string;
+    kind: string;
+    size: number;
+    posterSize: number | null;
+    sealed: string;
+  }[];
+  replyTo: { id: string } | null;
+} {
+  return must(res, 'sending a message', (d) => d.sendMessage);
 }
 
 export async function signUp(client: Client, username: string, extra: Record<string, string> = {}) {
@@ -167,27 +345,17 @@ async function usernameOf(client: Client): Promise<string> {
 
 /**
  * Makes `a` and `b` ordinary chat partners, the way people really do it: `a` starts the chat and
- * sends the one message a request allows (`intro`), and `b` accepts it. Returns the chat.
+ * sends the one message a request allows, and `b` accepts it. Returns the chat.
  * That first message is part of the chat's history, and counts as one of `a`'s sends.
  */
-export async function connect(a: Client, b: Client, intro = 'hi'): Promise<{ id: string }> {
+export async function connect(a: Client, b: Client): Promise<{ id: string }> {
   const username = await usernameOf(b);
   const id = must(
     await a.gql(`mutation($u: String!) { startDirect(username: $u) { id } }`, { u: username }),
     'startDirect',
     (d) => d.startDirect.id as string,
   );
-  must(
-    await a.gql(
-      `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id } }`,
-      {
-        c: id,
-        b: intro,
-      },
-    ),
-    'sending the request',
-    () => null,
-  );
+  must(await send(a, id), 'sending the request', () => null);
   must(
     await b.gql(RESPOND_TO_REQUEST, { c: id, accept: true }),
     'accepting the request',
@@ -233,14 +401,29 @@ export const fakeKemSignature = () => randomBase64(4627);
 
 export const REGISTER_DEVICE = `mutation($k: String!) { registerDevice(publicKey: $k) { id userId publicKey } }`;
 
-/** Registers a device for the signed-in `cookie` and returns its id. */
-export async function registerDevice(app: FastifyInstance, cookie: string): Promise<string> {
+/**
+ * Registers a device (with a KEM key, so it can send) for the signed-in `cookie` and returns its id;
+ * a session that has one already gets that one.
+ */
+export function registerDevice(app: FastifyInstance, cookie: string): Promise<string> {
+  const known = devicesByCookie.get(cookie);
+  if (known) return known;
+  const made = registerCookieDevice(app, cookie);
+  devicesByCookie.set(cookie, made);
+  made.catch(() => devicesByCookie.delete(cookie));
+  return made;
+}
+
+async function registerCookieDevice(app: FastifyInstance, cookie: string): Promise<string> {
   const res = await app.inject({
     method: 'POST',
     url: '/graphql',
     remoteAddress: nextAddress(),
     headers: { 'content-type': 'application/json', cookie },
-    payload: { query: REGISTER_DEVICE, variables: { k: fakeDeviceKey() } },
+    payload: {
+      query: `mutation($k: String!, $kk: String, $ks: String) { registerDevice(publicKey: $k, kemPublicKey: $kk, kemSignature: $ks) { id } }`,
+      variables: { k: fakeDeviceKey(), kk: fakeKemKey(), ks: fakeKemSignature() },
+    },
   });
   const body = res.json() as GqlResult<{ registerDevice: { id: string } }>;
   if (body.errors) throw new Error(body.errors[0]!.message);

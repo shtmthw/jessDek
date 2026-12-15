@@ -215,6 +215,24 @@ async function main() {
   }
   const id = (name: string) => users[name]!;
 
+  // Messages are sealed and signed in browsers (CRYPTO.md §3): a seed holds no keys and can't make a
+  // real one. So each person gets a stand-in device and, per chat, a stand-in key, and every demo
+  // line is stored as random bytes of a valid shape. The chats, order, unread counts, replies and
+  // reactions are all real; the text isn't there to read (the lines below only say who spoke when).
+  const devices: Record<string, string> = {};
+  for (const [username, userId] of Object.entries(users)) {
+    const device = await prisma.device.create({
+      data: {
+        userId,
+        publicKey: randomBytes(2592),
+        kemPublicKey: randomBytes(1665),
+        kemSignature: randomBytes(4627),
+      },
+    });
+    devices[username] = device.id;
+  }
+  const sealedLike = (steps = 1) => randomBytes(28 + 256 * steps);
+
   /** A reply (index of the quoted line in the same chat) and reactions: person → [emoji, minutes ago]. */
   interface Extra {
     replyTo?: number;
@@ -263,13 +281,33 @@ async function main() {
       },
     });
     const ids: string[] = [];
-    for (const [sender, body, ago, extra] of lines) {
+    const epochs: Record<string, string> = {};
+    for (const [sender, , ago, extra] of lines) {
       const replyToId = extra?.replyTo === undefined ? null : ids[extra.replyTo]!;
+      // One stand-in key per speaker per chat, ready, sealed to their own device only.
+      epochs[sender] ??= (
+        await prisma.keyEpoch.create({
+          data: {
+            conversationId: conv.id,
+            userId: id(sender),
+            number: 1,
+            creatorDeviceId: devices[sender]!,
+            announcement: randomBytes(300),
+            signature: randomBytes(4627),
+            recipientDeviceIds: [devices[sender]!],
+            readyAt: new Date(),
+            envelopes: { create: { deviceId: devices[sender]!, envelope: randomBytes(1725) } },
+          },
+        })
+      ).id;
       const message = await prisma.message.create({
         data: {
           conversationId: conv.id,
           senderId: id(sender),
-          body,
+          senderDeviceId: devices[sender]!,
+          epochId: epochs[sender],
+          sealedBody: sealedLike(),
+          signature: randomBytes(4627),
           createdAt: minutesAgo(ago),
           replyToId,
         },

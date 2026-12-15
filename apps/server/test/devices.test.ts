@@ -15,7 +15,9 @@ import {
   fakeKemKey,
   fakeKemSignature,
   newApp,
+  photoFile,
   resetDb,
+  sentOk,
   settle,
   signIn,
   signUp,
@@ -53,17 +55,7 @@ const EVENTS = `subscription { events {
 const MY_DEVICES = `{ myDevices { id userId publicKey } }`;
 const DEVICES = `query($u: ID!) { devices(userId: $u) { id userId publicKey } }`;
 const REMOVE = `mutation($id: ID!) { removeDevice(id: $id) }`;
-const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
 const REQUEST_MEDIA = `mutation($a: ID!) { requestMedia(attachmentId: $a, part: FILE) { requestId candidates } }`;
-const photo = {
-  kind: 'IMAGE',
-  mimeType: 'image/webp',
-  name: 'p.webp',
-  size: 1000,
-  width: 100,
-  height: 100,
-  digest: 'd'.repeat(96),
-};
 
 /** A browser tab: optional peer and device ids, the server's ack, events and closes. */
 function tab(cookie: string, params?: { peerId?: string; deviceId?: string }) {
@@ -271,8 +263,7 @@ describe('a live connection and its device', () => {
   async function chatWithPhoto() {
     const p = await people();
     const dm = await connect(p.a, p.b);
-    const att = (await p.a.gql(SEND_PHOTO, { c: dm.id, a: [photo] })).data!.sendMessage
-      .attachments[0] as { id: string };
+    const att = sentOk(await p.a.send(dm.id, { attachments: [photoFile()] })).attachments[0]!;
     return { ...p, dm, att };
   }
 
@@ -368,15 +359,17 @@ describe('device events', () => {
     const stranger = tab(eve.cookie);
     await settle();
 
+    // (Sending the request made Alice's first device; registering another one replaces it.)
     const dev = (await register(a)).data!.registerDevice;
-    await until(
-      () => types(partner, 'DeviceAdded').length > 0 && types(self, 'DeviceAdded').length > 0,
-    );
-    expect(types(partner, 'DeviceAdded')[0]).toEqual({ __typename: 'DeviceAdded', device: dev });
+    const added = (peer: typeof partner) =>
+      types(peer, 'DeviceAdded').filter((e) => e.device.id === dev.id);
+    await until(() => added(partner).length > 0 && added(self).length > 0);
+    expect(added(partner)[0]).toEqual({ __typename: 'DeviceAdded', device: dev });
 
     await a.gql(`mutation { signOut }`);
-    await until(() => types(partner, 'DeviceRemoved').length > 0);
-    expect(types(partner, 'DeviceRemoved')[0]).toEqual({
+    const removed = () => types(partner, 'DeviceRemoved').filter((e) => e.deviceId === dev.id);
+    await until(() => removed().length > 0);
+    expect(removed()[0]).toEqual({
       __typename: 'DeviceRemoved',
       userId: alice.id,
       deviceId: dev.id,

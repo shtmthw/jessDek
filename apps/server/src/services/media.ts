@@ -19,7 +19,6 @@ interface PendingRequest {
   attachmentId: string;
   conversationId: string;
   part: Part;
-  digest: string;
   size: number;
   requesterUserId: string;
   requesterPeerId: string;
@@ -73,12 +72,12 @@ export async function requestMedia(
   const conversationId = attachment.message.conversationId;
   await requireMember(userId, conversationId);
 
-  let digest = attachment.digest;
+  // The file's hash is sealed with its details: the server doesn't have it. The holder finds the
+  // file by attachment id in its own copy, and the requester checks the hash from its own copy.
   let size = attachment.size;
   if (part === 'POSTER') {
-    if (!attachment.posterDigest || !attachment.posterSize)
+    if (!attachment.posterSize)
       throw fail('BAD_USER_INPUT', 'This attachment has no poster', { field: 'part' });
-    digest = attachment.posterDigest;
     size = attachment.posterSize;
   }
 
@@ -93,7 +92,6 @@ export async function requestMedia(
     attachmentId: attachment.id,
     conversationId,
     part,
-    digest,
     size,
     requesterUserId: userId,
     requesterPeerId,
@@ -111,7 +109,6 @@ export async function requestMedia(
       conversationId,
       attachmentId: attachment.id,
       part,
-      digest,
       fromUserId: userId,
       fromPeerId: requesterPeerId,
       fromDeviceId: requesterDeviceId,

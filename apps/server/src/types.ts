@@ -1,10 +1,14 @@
 import type { Device, Prisma, User } from '@prisma/client';
 
+/** The key a message is sealed under: its number is what the API exposes (`Message.epoch`). */
+const epoch = { select: { number: true } } as const;
+
 export const messageInclude = {
   sender: true,
+  epoch,
   attachments: { orderBy: { position: 'asc' } },
   // The quoted message, one level deep (its own `replyTo` and `reactions` aren't loaded).
-  replyTo: { include: { sender: true, attachments: { orderBy: { position: 'asc' } } } },
+  replyTo: { include: { sender: true, epoch, attachments: { orderBy: { position: 'asc' } } } },
   reactions: { include: { user: true }, orderBy: { createdAt: 'asc' } },
 } satisfies Prisma.MessageInclude;
 
@@ -41,7 +45,6 @@ export type ServerEvent =
       conversationId: string;
       attachmentId: string;
       part: 'FILE' | 'POSTER';
-      digest: string;
       fromUserId: string;
       fromPeerId: string;
       /** The sending tab's device key, stamped by the server (checked by the browsers' handshake). */

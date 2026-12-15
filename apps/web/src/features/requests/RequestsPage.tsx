@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Avatar } from '@/components/Avatar';
 import { Skeleton } from '@/components/Skeleton';
+import { textOf } from '@/features/messages/unopened';
 import type { Conversation, GroupInvite } from '@/lib/gql';
 import { exit, spring } from '@/lib/motion';
 import { formatListTime } from '@/lib/time';
@@ -86,7 +87,7 @@ function RequestRow({ conversation: c }: { conversation: Conversation }) {
           </span>
         </span>
         <span className="mt-0.5 block truncate text-sm text-foreground/80">
-          {c.lastMessage?.body.replace(/\s+/g, ' ') ?? ''}
+          {c.lastMessage ? textOf(c.lastMessage).replace(/\s+/g, ' ') : ''}
         </span>
       </span>
     </Row>

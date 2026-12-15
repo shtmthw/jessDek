@@ -32,7 +32,8 @@ import { Skeleton } from '@/components/Skeleton';
 import { refreshDevices } from '@/features/devices';
 import { DeviceNotices } from '@/features/devices/DeviceNotices';
 import { useMediaConfig } from '@/features/media/config';
-import { PrepareError, toInput, type PreparedAttachment } from '@/features/media/prepare';
+import { PrepareError, type PreparedAttachment } from '@/features/media/prepare';
+import { notSealedYet, textOf } from '@/features/messages/unopened';
 import * as mediaStore from '@/features/media/store';
 import { addFiles, trackUnsent, type TrayItem } from '@/features/media/trayStore';
 import { cn } from '@/lib/cn';
@@ -117,7 +118,11 @@ const displayed = new WeakMap<Message, DisplayMessage>();
 const toDisplay = (m: Message): DisplayMessage => {
   let d = displayed.get(m);
   if (!d) {
-    d = { ...m, attachments: m.attachments.length ? m.attachments.map(fromAttachment) : undefined };
+    d = {
+      ...m,
+      body: textOf(m),
+      attachments: m.attachments.length ? m.attachments.map(fromAttachment) : undefined,
+    };
     displayed.set(m, d);
   }
   return d;
@@ -399,8 +404,8 @@ function ChatScreen({ id }: { id: string }) {
         variables: {
           id: messageId,
           conversationId: id,
-          body,
-          attachments: prepared?.map(toInput),
+          // Step 6 seals `body` and the prepared files here (unopened.ts); until then this throws.
+          ...notSealedYet(),
           replyToId: replyTo?.id ?? null,
         },
       });

@@ -32,7 +32,10 @@ const message: Message = {
   __typename: 'Message',
   id: 'm1',
   conversationId: 'c1',
-  body: 'see you at 7',
+  senderDeviceId: 'd1',
+  epoch: 1,
+  sealedBody: 'c2VhbGVk',
+  signature: 'c2lnbmVk',
   createdAt: '2026-11-19T10:00:00.000Z',
   sender: bob,
   attachments: [],
@@ -66,7 +69,7 @@ describe('live event cache updates', () => {
       fragmentName: 'MessageFields',
     });
     expect(read?.reactions.map((r) => r.emoji)).toEqual(['❤️']);
-    expect(read?.body).toBe('see you at 7');
+    expect(read?.sealedBody).toBe('c2VhbGVk'); // the rest of the message is untouched
 
     applyReactions(client, { id: 'm1', reactions: [] });
     expect(

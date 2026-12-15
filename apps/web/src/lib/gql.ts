@@ -29,29 +29,40 @@ export type AttachmentKind = 'IMAGE' | 'VIDEO';
 export type MediaPart = 'FILE' | 'POSTER';
 export type SignalType = 'HAVE' | 'OFFER' | 'ANSWER' | 'ICE' | 'BYE' | 'RELAY';
 
-/** Metadata only: the bytes travel device to device and are never stored on the server. */
+/**
+ * What the server holds about a file (CRYPTO.md §3, message encryption step 5): its kind and sizes in
+ * the clear (it limits them; the sender signs them) and everything else sealed. The bytes travel
+ * device to device and are never stored on the server. A receiver opens `sealed` with the epoch key
+ * (features/messages/seal.ts) to learn the file's name, type, size in pixels, hashes and preview.
+ */
 export interface Attachment {
   __typename?: 'Attachment';
   id: string;
   kind: AttachmentKind;
-  mimeType: string;
-  name: string;
   size: number;
-  width: number;
-  height: number;
-  durationMs: number | null;
-  digest: string;
-  thumbhash: string | null;
-  posterDigest: string | null;
+  /** A video's poster size in bytes; null for a photo. */
   posterSize: number | null;
-  posterMime: string | null;
+  /** Base64: the file's details, padded and sealed (12 nonce bytes, ciphertext, 16-byte tag). */
+  sealed: string;
 }
 export type AttachmentInput = Omit<Attachment, '__typename' | 'id'>;
+/**
+ * A message as the server holds it: routing data in the clear, the rest sealed and signed. Nothing
+ * here is readable until a receiver has checked `signature` against the sending device's key it
+ * trusts and opened `sealedBody` with that sender's epoch key (features/messages/seal.ts).
+ */
 export interface Message {
   __typename?: 'Message';
   id: string;
   conversationId: string;
-  body: string;
+  /** The sending device: stamped by the server from the sender's session. */
+  senderDeviceId: string;
+  /** The number of the sender's key for this chat (their epoch) the message is sealed under. */
+  epoch: number;
+  /** Base64: the sealed body (the text, the sender's clock and message count). */
+  sealedBody: string;
+  /** Base64, 4627 bytes: the sending device's ML-DSA-87 signature. */
+  signature: string;
   createdAt: string;
   sender: User;
   attachments: Attachment[];
@@ -60,11 +71,14 @@ export interface Message {
   /** One per person, in the order they first reacted. */
   reactions: Reaction[];
 }
-/** The quoted message on a reply: just enough to draw the quote. */
+/** The quoted message on a reply: sealed like any other, and opened the same way. */
 export interface ReplyTo {
   __typename?: 'Message';
   id: string;
-  body: string;
+  senderDeviceId: string;
+  epoch: number;
+  sealedBody: string;
+  signature: string;
   createdAt: string;
   sender: Pick<User, 'id' | 'displayName' | 'avatarColor'> & { __typename?: 'User' };
   attachments: Attachment[];
@@ -82,12 +96,17 @@ export interface ReactionPreview {
   emoji: string;
   reactedAt: string;
   user: Pick<User, 'id' | 'displayName'> & { __typename?: 'User' };
+  /** The message it was on, sealed like any other: the chat list opens it to say what was reacted to. */
   message: {
     __typename?: 'Message';
     id: string;
-    body: string;
+    conversationId: string;
+    senderDeviceId: string;
+    epoch: number;
+    sealedBody: string;
+    signature: string;
     sender: { __typename?: 'User'; id: string };
-    attachments: Array<{ __typename?: 'Attachment'; id: string; kind: AttachmentKind }>;
+    attachments: Attachment[];
   };
 }
 export interface IceServer {
@@ -245,7 +264,6 @@ export interface MediaRequestedEvent {
   conversationId: string;
   attachmentId: string;
   part: MediaPart;
-  digest: string;
   fromUserId: string;
   fromPeerId: string;
   /** The requesting tab's device, stamped by the server: its key must sign the handshake. */
@@ -279,17 +297,9 @@ export const ATTACHMENT_FIELDS = gql`
   fragment AttachmentFields on Attachment {
     id
     kind
-    mimeType
-    name
     size
-    width
-    height
-    durationMs
-    digest
-    thumbhash
-    posterDigest
     posterSize
-    posterMime
+    sealed
   }
 `;
 export const REACTION_FIELDS = gql`
@@ -316,7 +326,10 @@ export const MESSAGE_FIELDS = gql`
   fragment MessageFields on Message {
     id
     conversationId
-    body
+    senderDeviceId
+    epoch
+    sealedBody
+    signature
     createdAt
     sender {
       ...UserFields
@@ -326,7 +339,10 @@ export const MESSAGE_FIELDS = gql`
     }
     replyTo {
       id
-      body
+      senderDeviceId
+      epoch
+      sealedBody
+      signature
       createdAt
       sender {
         id
@@ -405,13 +421,16 @@ export const CONVERSATION_FIELDS = gql`
       }
       message {
         id
-        body
+        conversationId
+        senderDeviceId
+        epoch
+        sealedBody
+        signature
         sender {
           id
         }
         attachments {
-          id
-          kind
+          ...AttachmentFields
         }
       }
     }
@@ -750,7 +769,12 @@ export const SEND_MESSAGE: Doc<
     /** From `newMessageId()`; the same one for every attempt to send this message. */
     id: string;
     conversationId: string;
-    body: string;
+    /** The number of the sender's own ready key for this chat that the message is sealed under. */
+    epoch: number;
+    /** Base64: nonce, ciphertext, tag (features/messages/seal.ts). */
+    sealedBody: string;
+    /** Base64, 4627 bytes: this device's ML-DSA-87 signature over the message. */
+    signature: string;
     attachments?: AttachmentInput[];
     /** The message this one replies to (same chat). */
     replyToId?: string | null;
@@ -759,14 +783,18 @@ export const SEND_MESSAGE: Doc<
   mutation SendMessage(
     $id: ID!
     $conversationId: ID!
-    $body: String!
+    $epoch: Int!
+    $sealedBody: String!
+    $signature: String!
     $attachments: [AttachmentInput!]
     $replyToId: ID
   ) {
     sendMessage(
       id: $id
       conversationId: $conversationId
-      body: $body
+      epoch: $epoch
+      sealedBody: $sealedBody
+      signature: $signature
       attachments: $attachments
       replyToId: $replyToId
     ) {
@@ -1146,7 +1174,6 @@ export const EVENTS: Doc<{ events: ChatEvent }> = gql`
         conversationId
         attachmentId
         part
-        digest
         fromUserId
         fromPeerId
         fromDeviceId

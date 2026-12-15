@@ -10,9 +10,12 @@ import {
   RESPOND_TO_INVITE,
   RESPOND_TO_REQUEST,
   connect,
+  ensureDevice,
   groupWith,
   newApp,
+  photoFile,
   resetDb,
+  sentOk,
   settle,
   signUp,
   types,
@@ -48,12 +51,9 @@ afterEach(async () => {
 // ---- helpers ----------------------------------------------------------------------------------
 
 const START = `mutation($u: String!) { startDirect(username: $u) { id title canMessage unreadCount request { state sentByMe sentAt respondedAt } } }`;
-const SEND = `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id body } }`;
-const SEND_REPLY = `mutation($id: ID!, $c: ID!, $b: String!, $r: ID) { sendMessage(id: $id, conversationId: $c, body: $b, replyToId: $r) { id } }`;
-const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $b: String!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: $b, attachments: $a) { id } }`;
-const LIST = `{ conversations { id title canMessage unreadCount lastMessage { body } request { state sentByMe sentAt respondedAt } } }`;
+const LIST = `{ conversations { id title canMessage unreadCount lastMessage { id } request { state sentByMe sentAt respondedAt } } }`;
 const ONE = `query($c: ID!) { conversation(id: $c) { id title canMessage request { state sentByMe sentAt respondedAt } } }`;
-const MESSAGES = `query($c: ID!) { messages(conversationId: $c) { messages { body } } }`;
+const MESSAGES = `query($c: ID!) { messages(conversationId: $c) { messages { id } } }`;
 const REACT = `mutation($m: ID!, $e: String) { react(messageId: $m, emoji: $e) { id } }`;
 const TYPING = `mutation($c: ID!) { setTyping(conversationId: $c) }`;
 const THEME = `mutation($c: ID!, $t: String) { setChatTheme(conversationId: $c, theme: $t) { id } }`;
@@ -105,11 +105,11 @@ async function firstMessageId(client: Client, conversationId: string) {
 }
 
 /** Alice has started a chat with Bob and sent her one message. Bob hasn't answered. */
-async function requested(text = 'hi, it’s Alice') {
+async function requested() {
   const p = await people('alice', 'bob');
   const chat = ok(await p.alice.gql(START, { u: 'bob' })).data!.startDirect as { id: string };
-  ok(await p.alice.gql(SEND, { c: chat.id, b: text }));
-  return { ...p, chat };
+  const first = sentOk(await p.alice.send(chat.id));
+  return { ...p, chat, first };
 }
 
 /** A (signed-in) client's `events` subscription over a real socket, collecting what arrives. */
@@ -131,7 +131,7 @@ function listen(client: Client) {
     {
       query: `subscription { events {
         __typename
-        ... on MessageAdded { conversationId message { body } }
+        ... on MessageAdded { conversationId message { id } }
         ... on TypingStarted { conversationId }
         ... on PresenceChanged { userId online }
         ... on ConversationUpdated { conversationId conversation { id request { state sentByMe } invites { state user { username } } } }
@@ -165,18 +165,18 @@ describe('starting a direct chat', () => {
     expect((await bob.gql(LIST)).data!.conversations).toEqual([]);
     expect((await bob.gql(ONE, { c: started.id })).data!.conversation).toBeNull();
     // Bob can't write into it before there is a request to answer, either.
-    expect(code(await bob.gql(SEND, { c: started.id, b: 'hello?' }))).toBe('FORBIDDEN');
+    expect(code(await bob.send(started.id))).toBe('FORBIDDEN');
     expect(await prisma.message.count()).toBe(0);
   });
 
   it('shows it to the other person once the one message is sent, as a request they can answer', async () => {
-    const { alice, bob, chat } = await requested('hi, it’s Alice');
+    const { alice, bob, chat, first } = await requested();
 
     const mine = (await alice.gql(LIST)).data!.conversations[0];
     expect(mine).toMatchObject({
       title: 'Bob',
       canMessage: false,
-      lastMessage: { body: 'hi, it’s Alice' },
+      lastMessage: { id: first.id },
       request: { state: 'PENDING', sentByMe: true },
     });
     expect(Date.parse(mine.request.sentAt)).toBeGreaterThan(0);
@@ -188,11 +188,11 @@ describe('starting a direct chat', () => {
       title: 'Alice',
       canMessage: false,
       unreadCount: 1,
-      lastMessage: { body: 'hi, it’s Alice' },
+      lastMessage: { id: first.id },
       request: { state: 'PENDING', sentByMe: false },
     });
     expect((await bob.gql(MESSAGES, { c: chat.id })).data!.messages.messages).toEqual([
-      { body: 'hi, it’s Alice' },
+      { id: first.id },
     ]);
   });
 
@@ -213,7 +213,7 @@ describe('starting a direct chat', () => {
 describe('the one message', () => {
   it('allows exactly one, and says so after that', async () => {
     const { alice, chat } = await requested();
-    const second = await alice.gql(SEND, { c: chat.id, b: 'also…' });
+    const second = await alice.send(chat.id);
     expect(code(second)).toBe('FORBIDDEN');
     expect(message(second)).toBe('You can send one message until Bob accepts');
     expect(await prisma.message.count()).toBe(1);
@@ -222,52 +222,38 @@ describe('the one message', () => {
   it('lets only one of several sends at once through', async () => {
     const { alice, bob } = await people('alice', 'bob');
     const chat = ok(await alice.gql(START, { u: 'bob' })).data!.startDirect;
-    const results = await Promise.all(
-      Array.from({ length: 6 }, (_, i) => alice.gql(SEND, { c: chat.id, b: `message ${i}` })),
-    );
+    const results = await Promise.all(Array.from({ length: 6 }, () => alice.send(chat.id)));
     expect(results.filter((r) => !r.errors)).toHaveLength(1);
     for (const r of results.filter((r) => r.errors)) expect(code(r)).toBe('FORBIDDEN');
     expect(await prisma.message.count()).toBe(1);
-    expect((await bob.gql(LIST)).data!.conversations[0].lastMessage.body).toMatch(/^message \d$/);
+    const stored = await prisma.message.findFirstOrThrow();
+    expect((await bob.gql(LIST)).data!.conversations[0].lastMessage.id).toBe(stored.id);
   });
 
   it('is text only: no photos, videos or replies, and a failed try uses nothing up', async () => {
     const { alice, bob, carol } = await people('alice', 'bob', 'carol');
     // A message from another (ordinary) chat, for the reply to point at.
-    const elsewhere = await connect(alice, carol, 'a message to reply to');
+    const elsewhere = await connect(alice, carol);
     const replyTo = await firstMessageId(alice, elsewhere.id);
 
     const chat = ok(await alice.gql(START, { u: 'bob' })).data!.startDirect;
-    const photo = {
-      kind: 'IMAGE',
-      mimeType: 'image/webp',
-      name: 'p.webp',
-      size: 1000,
-      width: 10,
-      height: 10,
-      digest: 'a'.repeat(96),
-    };
-    const withPhoto = await alice.gql(SEND_PHOTO, { c: chat.id, b: 'look', a: [photo] });
+    const withPhoto = await alice.send(chat.id, { attachments: [photoFile()] });
     expect(code(withPhoto)).toBe('BAD_USER_INPUT');
     expect(message(withPhoto)).toBe('Photos and videos can wait until Bob accepts');
-    expect(code(await alice.gql(SEND_PHOTO, { c: chat.id, b: '', a: [photo] }))).toBe(
-      'BAD_USER_INPUT',
-    );
-    const asReply = await alice.gql(SEND_REPLY, { c: chat.id, b: 'hi', r: replyTo });
+    const asReply = await alice.send(chat.id, { replyToId: replyTo });
     expect(code(asReply)).toBe('BAD_USER_INPUT');
     expect(message(asReply)).toBe('Message requests can’t be replies');
-    expect(code(await alice.gql(SEND, { c: chat.id, b: '   ' }))).toBe('BAD_USER_INPUT');
 
     // None of that used the message up.
     expect((await alice.gql(ONE, { c: chat.id })).data!.conversation.request.sentAt).toBeNull();
-    ok(await alice.gql(SEND, { c: chat.id, b: 'hi Bob' }));
-    expect((await bob.gql(LIST)).data!.conversations[0].lastMessage.body).toBe('hi Bob');
+    const sent = sentOk(await alice.send(chat.id));
+    expect((await bob.gql(LIST)).data!.conversations[0].lastMessage.id).toBe(sent.id);
     expect(await prisma.attachment.count()).toBe(0);
   });
 
   it('can’t be answered by the person it’s for, until they accept', async () => {
     const { bob, chat } = await requested();
-    const reply = await bob.gql(SEND, { c: chat.id, b: 'hello!' });
+    const reply = await bob.send(chat.id);
     expect(code(reply)).toBe('FORBIDDEN');
     expect(message(reply)).toBe('Accept the request to reply');
     expect(await prisma.message.count()).toBe(1);
@@ -279,16 +265,16 @@ describe('the one message', () => {
     const others = await people(...names);
     for (const name of names.slice(0, 20)) {
       const chat = ok(await alice.gql(START, { u: name })).data!.startDirect;
-      ok(await alice.gql(SEND, { c: chat.id, b: `hi ${name}` }));
+      sentOk(await alice.send(chat.id));
     }
     // Starting a chat costs nothing: it's the message that reaches someone.
     const last = ok(await alice.gql(START, { u: names[20]! })).data!.startDirect;
-    const limited = await alice.gql(SEND, { c: last.id, b: 'one more' });
+    const limited = await alice.send(last.id);
     expect(code(limited)).toBe('RATE_LIMITED');
     expect(await prisma.message.count()).toBe(20);
     // …and being turned away didn't use the request up: it goes through once the hour is over.
     requestLimiter.clear();
-    ok(await alice.gql(SEND, { c: last.id, b: 'one more' }));
+    sentOk(await alice.send(last.id));
     expect((await others[names[20]!]!.gql(LIST)).data!.conversations).toHaveLength(1);
   });
 
@@ -298,13 +284,13 @@ describe('the one message', () => {
     await people(...names);
     for (const name of names.slice(0, 10)) {
       const chat = ok(await alice.gql(START, { u: name })).data!.startDirect;
-      ok(await alice.gql(SEND, { c: chat.id, b: `hi ${name}` }));
+      sentOk(await alice.send(chat.id));
     }
     const group = ok(await alice.gql(CREATE, { n: 'Big', u: names.slice(10, 20) })).data!
       .createGroup;
     // Twenty people reached: the 21st is turned away, whether by message or by invite.
     const chat = ok(await alice.gql(START, { u: names[20]! })).data!.startDirect;
-    expect(code(await alice.gql(SEND, { c: chat.id, b: 'hi' }))).toBe('RATE_LIMITED');
+    expect(code(await alice.send(chat.id))).toBe('RATE_LIMITED');
     expect(code(await alice.gql(ADD, { c: group.id, u: [names[20]] }))).toBe('RATE_LIMITED');
   });
 });
@@ -375,9 +361,9 @@ describe('opening a chat that’s already a request', () => {
     expect(second.id).toBe(first.id);
     expect(second.request).toMatchObject({ state: 'PENDING', sentByMe: true, sentAt: null });
     expect((await alice.gql(LIST)).data!.conversations).toEqual([]); // nothing to see for her
-    expect(code(await alice.gql(SEND, { c: first.id, b: 'hi' }))).toBe('FORBIDDEN');
+    expect(code(await alice.send(first.id))).toBe('FORBIDDEN');
 
-    ok(await bob.gql(SEND, { c: first.id, b: 'hi Alice' }));
+    sentOk(await bob.send(first.id));
     const seen = (await alice.gql(LIST)).data!.conversations;
     expect(seen).toHaveLength(1);
     expect(seen[0].request).toMatchObject({ state: 'PENDING', sentByMe: false });
@@ -387,7 +373,7 @@ describe('opening a chat that’s already a request', () => {
 
 describe('accepting', () => {
   it('turns the request into an ordinary chat for both people', async () => {
-    const { alice, bob, chat } = await requested('hi, it’s Alice');
+    const { alice, bob, chat, first } = await requested();
     const accepted = ok(await bob.gql(RESPOND_TO_REQUEST, { c: chat.id, accept: true })).data!
       .respondToRequest;
     expect(accepted).toEqual({ id: chat.id, request: null });
@@ -397,13 +383,13 @@ describe('accepting', () => {
       expect(view).toMatchObject({ id: chat.id, canMessage: true, request: null });
     }
     // It talks both ways now, and what was said first is still the start of it.
-    ok(await bob.gql(SEND, { c: chat.id, b: 'hi Alice!' }));
-    ok(await alice.gql(SEND, { c: chat.id, b: 'hi Bob!' }));
+    const fromBob = sentOk(await bob.send(chat.id));
+    const fromAlice = sentOk(await alice.send(chat.id));
     expect(
       (await bob.gql(MESSAGES, { c: chat.id })).data!.messages.messages.map(
-        (m: { body: string }) => m.body,
+        (m: { id: string }) => m.id,
       ),
-    ).toEqual(['hi, it’s Alice', 'hi Alice!', 'hi Bob!']);
+    ).toEqual([first.id, fromBob.id, fromAlice.id]);
   });
 
   it('can be answered once, only by the person it’s for, and only once there is a message', async () => {
@@ -411,7 +397,7 @@ describe('accepting', () => {
     const chat = ok(await alice.gql(START, { u: 'bob' })).data!.startDirect;
     // Nothing sent yet: there's nothing to answer, and it looks like no chat at all.
     expect(code(await bob.gql(RESPOND_TO_REQUEST, { c: chat.id, accept: true }))).toBe('NOT_FOUND');
-    ok(await alice.gql(SEND, { c: chat.id, b: 'hi' }));
+    sentOk(await alice.send(chat.id));
 
     // The person who asked can't answer their own request.
     expect(code(await alice.gql(RESPOND_TO_REQUEST, { c: chat.id, accept: true }))).toBe(
@@ -466,18 +452,18 @@ describe('declining', () => {
     const { alice, bob, chat } = await requested();
     ok(await bob.gql(RESPOND_TO_REQUEST, { c: chat.id, accept: false }));
 
-    const again = await alice.gql(SEND, { c: chat.id, b: 'please?' });
+    const again = await alice.send(chat.id);
     expect(code(again)).toBe('FORBIDDEN');
     expect(message(again)).toBe('Bob declined your message request');
     // Starting it again only opens the same, locked chat.
     const reopened = ok(await alice.gql(START, { u: 'bob' })).data!.startDirect;
     expect(reopened.id).toBe(chat.id);
     expect(reopened.request).toMatchObject({ state: 'DECLINED', sentByMe: true });
-    expect(code(await alice.gql(SEND, { c: chat.id, b: 'please??' }))).toBe('FORBIDDEN');
+    expect(code(await alice.send(chat.id))).toBe('FORBIDDEN');
     expect(await prisma.message.count()).toBe(1);
 
     // Bob can't write into what he declined, and it can't be answered a second time.
-    const bobSays = await bob.gql(SEND, { c: chat.id, b: 'actually…' });
+    const bobSays = await bob.send(chat.id);
     expect(code(bobSays)).toBe('FORBIDDEN');
     expect(message(bobSays)).toBe('You declined this message request');
     expect(code(await bob.gql(RESPOND_TO_REQUEST, { c: chat.id, accept: true }))).toBe('NOT_FOUND');
@@ -501,8 +487,8 @@ describe('declining', () => {
         request: null,
       });
     }
-    ok(await bob.gql(SEND, { c: chat.id, b: 'sorry, hi!' }));
-    ok(await alice.gql(SEND, { c: chat.id, b: 'hi Bob!' }));
+    ok(await bob.send(chat.id));
+    ok(await alice.send(chat.id));
   });
 });
 
@@ -515,14 +501,14 @@ describe('blocking from a request', () => {
     const row = await prisma.conversation.findUniqueOrThrow({ where: { id: chat.id } });
     expect(row.requestState).toBe('DECLINED');
     expect((await bob.gql(LIST)).data!.conversations).toEqual([]);
-    expect(code(await alice.gql(SEND, { c: chat.id, b: 'hello?' }))).toBe('FORBIDDEN');
+    expect(code(await alice.send(chat.id))).toBe('FORBIDDEN');
 
     ok(await bob.gql(UNBLOCK, { u: aliceId }));
     // Still declined: unblocking doesn't ask Alice's request again.
     expect((await alice.gql(LIST)).data!.conversations[0].request).toMatchObject({
       state: 'DECLINED',
     });
-    const stillNo = await alice.gql(SEND, { c: chat.id, b: 'hello again' });
+    const stillNo = await alice.send(chat.id);
     expect(message(stillNo)).toBe('Bob declined your message request');
     // Bob can still reach out himself, as with any decline.
     expect(ok(await bob.gql(START, { u: 'alice' })).data!.startDirect.request).toBeNull();
@@ -597,13 +583,13 @@ describe('creating a group', () => {
   it('keeps the group’s messages from people who haven’t joined', async () => {
     const { alice, bob } = await people('alice', 'bob');
     const group = ok(await alice.gql(CREATE, { n: 'Book club', u: ['bob'] })).data!.createGroup;
-    ok(await alice.gql(SEND, { c: group.id, b: 'welcome to the club' }));
+    ok(await alice.send(group.id));
 
     expect((await bob.gql(ONE, { c: group.id })).data!.conversation).toBeNull();
     expect((await bob.gql(GROUP, { c: group.id })).data!.conversation).toBeNull();
     for (const res of [
       await bob.gql(MESSAGES, { c: group.id }),
-      await bob.gql(SEND, { c: group.id, b: 'hello' }),
+      await bob.send(group.id),
       await bob.gql(MARK_READ, { c: group.id }),
       await bob.gql(TYPING, { c: group.id }),
       await bob.gql(LEAVE, { c: group.id }),
@@ -644,8 +630,8 @@ describe('answering an invite', () => {
     ]);
     expect(view.invites).toEqual([]);
     expect((await bob.gql(LIST)).data!.conversations).toHaveLength(1);
-    ok(await bob.gql(SEND, { c: group.id, b: 'hi all' }));
-    ok(await alice.gql(SEND, { c: group.id, b: 'hi Bob' }));
+    ok(await bob.send(group.id));
+    ok(await alice.send(group.id));
     expect(await prisma.groupInvite.count()).toBe(0);
   });
 
@@ -882,12 +868,12 @@ describe('live updates for message requests', () => {
     await settle();
     expect(bobTab.events).toEqual([]); // a chat with nothing in it isn't worth a knock
 
-    ok(await alice.gql(SEND, { c: chat.id, b: 'hi Bob' }));
+    const sent = sentOk(await alice.send(chat.id));
     await until(() => types(bobTab, 'MessageAdded').length === 1);
     await until(() => types(bobTab, 'ConversationUpdated').length === 1);
     expect(types(bobTab, 'MessageAdded')[0]).toMatchObject({
       conversationId: chat.id,
-      message: { body: 'hi Bob' },
+      message: { id: sent.id },
     });
     expect(types(bobTab, 'ConversationUpdated')[0].conversation.request).toEqual({
       state: 'PENDING',
@@ -1015,13 +1001,16 @@ describe('live updates for group invites', () => {
   it('sends an invitee nothing from the group, only changes to their invite', async () => {
     const { alice, bob, eve } = await people('alice', 'bob', 'eve');
     const group = ok(await alice.gql(CREATE, { n: 'Book club', u: ['bob'] })).data!.createGroup;
+    // Alice's browser has its device before this starts (registering one tells everyone who can
+    // see her devices, an invitee included; that's not "from the group").
+    await ensureDevice(alice);
     const aliceTab = listen(alice);
     const bobTab = listen(bob);
     const spy = listen(eve);
     await settle();
 
     // Everything people do in the group while Bob is only invited…
-    const sent = ok(await alice.gql(SEND, { c: group.id, b: 'welcome' })).data!.sendMessage;
+    const sent = ok(await alice.send(group.id)).data!.sendMessage;
     await alice.gql(TYPING, { c: group.id });
     await alice.gql(REACT, { m: sent.id, e: '❤️' });
     await alice.gql(THEME, { c: group.id, t: JSON.stringify({ v: 1, preset: 'ocean' }) });

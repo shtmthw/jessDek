@@ -13,12 +13,15 @@ import {
   connect,
   groupWith,
   newApp,
+  photoFile,
   registerDevice,
   resetDb,
+  sentOk,
   settle,
   signUp,
   types,
   until,
+  videoFile,
 } from './helpers.js';
 
 let app: FastifyInstance;
@@ -44,11 +47,11 @@ afterEach(async () => {
 
 const EVENTS = `subscription { events {
   __typename
-  ... on MessageAdded { conversationId message { body sender { username } } }
+  ... on MessageAdded { conversationId message { id sealedBody signature epoch sender { username } } }
   ... on TypingStarted { conversationId user { username } }
   ... on PresenceChanged { userId online }
   ... on ConversationUpdated { conversationId conversation { title unreadCount theme themeSetBy { username } memberColors { color } } }
-  ... on MediaRequested { requestId conversationId attachmentId part digest fromUserId fromPeerId fromDeviceId }
+  ... on MediaRequested { requestId conversationId attachmentId part fromUserId fromPeerId fromDeviceId }
   ... on MediaSignal { requestId type payload fromUserId fromPeerId fromDeviceId }
   ... on UserUpdated { user { username displayName avatarColor avatar } }
   ... on ReactionChanged { conversationId message { id reactions { emoji user { username } } } }
@@ -132,18 +135,21 @@ describe('realtime events', () => {
     const aliceTab = listen(a.cookie);
     await settle();
 
-    await a.gql(
-      `mutation($id: ID!, $c: ID!) { sendMessage(id: $id, conversationId: $c, body: "hello bob") { id } }`,
-      {
-        c: dm.id,
-      },
-    );
+    const sent = sentOk(await a.send(dm.id));
 
     await until(() => bob.events.some((e) => e.__typename === 'MessageAdded'));
     const received = bob.events.find((e) => e.__typename === 'MessageAdded');
-    expect(received).toMatchObject({
+    // What goes out over the socket is the stored ciphertext, never a plain copy.
+    expect(received).toEqual({
+      __typename: 'MessageAdded',
       conversationId: dm.id,
-      message: { body: 'hello bob', sender: { username: 'alice' } },
+      message: {
+        id: sent.id,
+        sealedBody: sent.sealedBody,
+        signature: sent.signature,
+        epoch: 1,
+        sender: { username: 'alice' },
+      },
     });
     await until(() => aliceTab.events.some((e) => e.__typename === 'MessageAdded'));
   });
@@ -153,12 +159,7 @@ describe('realtime events', () => {
     const spy = listen(eve.cookie);
     await settle();
 
-    await a.gql(
-      `mutation($id: ID!, $c: ID!) { sendMessage(id: $id, conversationId: $c, body: "private") { id } }`,
-      {
-        c: dm.id,
-      },
-    );
+    sentOk(await a.send(dm.id));
     await a.gql(`mutation($c: ID!) { setTyping(conversationId: $c) }`, { c: dm.id });
     await settle(600);
 
@@ -280,14 +281,7 @@ describe('realtime events', () => {
     const carol = new Client(app);
     await signUp(carol, 'carol');
     const g = await groupWith(a, 'Trip', [b, carol]);
-    const msg = (
-      await a.gql(
-        `mutation($id: ID!, $c: ID!) { sendMessage(id: $id, conversationId: $c, body: "7pm?") { id } }`,
-        {
-          c: g.id,
-        },
-      )
-    ).data!.sendMessage;
+    const msg = sentOk(await a.send(g.id));
     const alice = listen(a.cookie);
     const bob = listen(b.cookie);
     const carolTab = listen(carol.cookie);
@@ -368,21 +362,10 @@ describe('realtime events', () => {
 describe('media signaling', () => {
   const REQUEST_MEDIA = `mutation($a: ID!, $p: MediaPart!) { requestMedia(attachmentId: $a, part: $p) { requestId candidates } }`;
   const SEND_SIGNAL = `mutation($i: SignalInput!) { sendSignal(input: $i) }`;
-  const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id digest } } }`;
-  const DIGEST = 'd'.repeat(96);
-  const photo = {
-    kind: 'IMAGE',
-    mimeType: 'image/webp',
-    name: 'p.webp',
-    size: 1000,
-    width: 100,
-    height: 100,
-    digest: DIGEST,
-  };
 
   async function sendPhoto(client: Client, conversationId: string) {
-    const res = await client.gql(SEND_PHOTO, { c: conversationId, a: [photo] });
-    return res.data!.sendMessage.attachments[0] as { id: string; digest: string };
+    return sentOk(await client.send(conversationId, { attachments: [photoFile()] }))
+      .attachments[0]!;
   }
   const signal = (
     from: ReturnType<typeof listen>,
@@ -418,7 +401,6 @@ describe('media signaling', () => {
           conversationId: dm.id,
           attachmentId: att.id,
           part: 'FILE',
-          digest: DIGEST,
           fromUserId: bobId,
           fromPeerId: pb1,
           fromDeviceId: b1.deviceId,
@@ -430,55 +412,29 @@ describe('media signaling', () => {
     expect(types(e1, 'MediaRequested')).toEqual([]);
   });
 
-  it('serves a request for an attachment stored with a SHA-256 hash', async () => {
+  it('offers a video’s poster too, but a photo has none', async () => {
     const { a, b, dm } = await setup();
     const [pa, pb] = [randomUUID(), randomUUID()];
     const holder = listen(a.cookie, pa);
     const requester = listen(b.cookie, pb);
     await settle();
 
-    // Sent before SHA-384: the row keeps its 64-character hash.
-    const alice = await prisma.user.findUniqueOrThrow({ where: { username: 'alice' } });
-    const old = 'c'.repeat(64);
-    const oldPoster = 'b'.repeat(64);
-    const stored = await prisma.message.create({
-      data: {
-        conversationId: dm.id,
-        senderId: alice.id,
-        body: '',
-        attachments: {
-          create: [
-            {
-              position: 0,
-              kind: 'VIDEO',
-              mimeType: 'video/mp4',
-              name: 'old.mp4',
-              size: 4000,
-              width: 10,
-              height: 10,
-              durationMs: 500,
-              digest: old,
-              posterDigest: oldPoster,
-              posterSize: 300,
-              posterMime: 'image/webp',
-            },
-          ],
-        },
-      },
-      include: { attachments: true },
-    });
-    const att = stored.attachments[0]!;
-
-    for (const [part, digest] of [
-      ['FILE', old],
-      ['POSTER', oldPoster],
-    ] as const) {
-      const res = await requester.request(REQUEST_MEDIA, { a: att.id, p: part });
+    const sent = sentOk(await a.send(dm.id, { attachments: [videoFile(), photoFile()] }));
+    const [video, photo] = sent.attachments;
+    // The request names no hash: the server doesn't have one (it's sealed with the file's details).
+    for (const part of ['FILE', 'POSTER'] as const) {
+      const res = await requester.request(REQUEST_MEDIA, { a: video!.id, p: part });
       expect(res.errors).toBeUndefined();
       expect(res.data!.requestMedia.candidates).toBe(1);
       await until(() => types(holder, 'MediaRequested').length === (part === 'FILE' ? 1 : 2));
-      expect(types(holder, 'MediaRequested').at(-1)).toMatchObject({ part, digest });
+      expect(types(holder, 'MediaRequested').at(-1)).toMatchObject({
+        part,
+        attachmentId: video!.id,
+      });
+      expect(types(holder, 'MediaRequested').at(-1)).not.toHaveProperty('digest');
     }
+    const noPoster = await requester.request(REQUEST_MEDIA, { a: photo!.id, p: 'POSTER' });
+    expect(noPoster.errors![0]!.extensions!.code).toBe('BAD_USER_INPUT');
   });
 
   it('does not let non-members request media', async () => {
@@ -634,7 +590,6 @@ describe('media signaling', () => {
 describe('media relay', () => {
   const REQUEST_MEDIA = `mutation($a: ID!) { requestMedia(attachmentId: $a, part: FILE) { requestId candidates } }`;
   const OPEN_RELAY = `mutation($r: ID!, $h: ID!) { openRelay(requestId: $r, holderPeerId: $h) }`;
-  const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
   const raw: WebSocket[] = [];
   afterEach(() => raw.splice(0).forEach((w) => w.terminate()));
 
@@ -645,17 +600,7 @@ describe('media relay', () => {
     const holder = listen(a.cookie, pa);
     const requester = listen(b.cookie, pb);
     await settle();
-    const photo = {
-      kind: 'IMAGE',
-      mimeType: 'image/webp',
-      name: 'p.webp',
-      size,
-      width: 10,
-      height: 10,
-      digest: 'e'.repeat(96),
-    };
-    const att = (await a.gql(SEND_PHOTO, { c: dm.id, a: [photo] })).data!.sendMessage
-      .attachments[0];
+    const att = sentOk(await a.send(dm.id, { attachments: [photoFile({ size })] })).attachments[0]!;
     const { requestId } = (await requester.request(REQUEST_MEDIA, { a: att.id })).data!
       .requestMedia;
     return { a, b, eve, pa, pb, holder, requester, requestId };
@@ -805,25 +750,8 @@ describe('blocks in realtime', () => {
     expect(bob.events.some((e) => e.__typename === 'TypingStarted')).toBe(false);
 
     // Bob's request for Alice's photo is only offered to Eve's device, never Alice's.
-    const att = (
-      await a.gql(
-        `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id } } }`,
-        {
-          c: group.id,
-          a: [
-            {
-              kind: 'IMAGE',
-              mimeType: 'image/webp',
-              name: 'p.webp',
-              size: 10,
-              width: 1,
-              height: 1,
-              digest: 'f'.repeat(96),
-            },
-          ],
-        },
-      )
-    ).data!.sendMessage.attachments[0];
+    const att = sentOk(await a.send(group.id, { attachments: [photoFile({ size: 10 })] }))
+      .attachments[0]!;
     const res = await bob.request(
       `mutation($a: ID!) { requestMedia(attachmentId: $a, part: FILE) { candidates } }`,
       { a: att.id },

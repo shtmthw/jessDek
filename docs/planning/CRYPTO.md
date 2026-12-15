@@ -73,7 +73,9 @@ how much each side may send, idle and sign-out) and
 `apps/server/test/messageIds.attacks.test.ts` (a malformed message id, or one that's taken),
 `apps/web/src/features/messages/epochKeys.attacks.test.ts` and `epochs.attacks.test.ts` (epoch keys:
 swapped and moved envelopes, untrusted or impersonated makers, two keys for one epoch, a lying
-server) and `apps/server/test/epochs.attacks.test.ts` (who may make, fill and read an epoch). The end-to-end tests run the encryption, device
+server), `apps/server/test/epochs.attacks.test.ts` (who may make, fill and read an epoch) and
+`apps/server/test/messages.attacks.test.ts` (the server's checks on a sealed message: its device, its
+key, the exact shapes). The end-to-end tests run the encryption, device
 and media specs in both Chromium and Firefox. The man-in-the-middle used to succeed and was marked
 KNOWN GAP; since phase C1 it fails, and its control shows the same attack *with* both devices'
 private keys succeeds, so the signatures are what stop it. `scripts/crypto-canaries.py` breaks the
@@ -236,7 +238,7 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   The server checks the format, returns the stored message when the same one is sent again under its
   id, and refuses a taken id for anything else (`apps/server/src/services/messages.ts`,
   `test/messageIds.attacks.test.ts`). Once messages are sealed, "the same" must compare the sealed
-  bytes.
+  bytes (done in step 5, below).
 - **Epoch keys, as built (step 3; nothing is sent under them yet):**
   - **The key** is 32 random bytes, per member, chat and epoch. One of the member's devices makes it
     (`makeEpoch` in `apps/web/src/features/messages/epochKeys.ts`) and seals it to every recipient
@@ -294,6 +296,56 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     against the trust store's key for the sending device, then opens each part under the AAD
     rebuilt from the place the receiver checked, then decodes; each failure has its own code.
   - Tests: `features/messages/seal.attacks.test.ts`, and 8 canaries.
+- **What the server stores and checks, as built (step 5; nothing seals or opens messages in the
+  browser yet, step 6 does, so the web app can't send or read until then):**
+  - **A message row** keeps routing data in the clear: id, chat, sender, time, the reply link
+    (`replyToId`, the user's decision), the **sending device** (`senderDeviceId`, stamped from the
+    session via `sessionDevice`, never read from the request: the schema has no argument for it)
+    and the **epoch** (`epochId`, which key it's sealed under). Two byte columns hold what it can't
+    read: `sealedBody` and the 4627-byte `signature`. `body` is gone. An **attachment row** keeps
+    kind, size and poster size (plain, signed, limited by the server) and one `sealed` column for
+    everything else about the file; name, type, size in pixels, duration, hashes and preview are gone.
+    GraphQL `Message` exposes `senderDeviceId`, `epoch` (the number), `sealedBody` and `signature`
+    in base64; `Attachment` exposes `kind`, `size`, `posterSize` and `sealed`.
+  - **`sendMessage(id, conversationId, epoch, sealedBody, signature, attachments[{kind, size,
+    posterSize, sealed}], replyToId)`** checks, besides membership, blocks, message requests (one
+    message, no files, no reply) and rate limits as before: the session has a device; the epoch is
+    **this sender's own** key for **this chat** (looked up by session user, chat and number), is
+    **ready**, and lists the **session's device** among its recipients; the signature is exactly 4627
+    bytes; every sealed part is canonical base64 of 12 + 256·n + 16 bytes (284 or more; a body at
+    most 16 KiB + 28, a file's details at most 4 KiB + 28); a video has a poster size within the
+    limit and a photo has none; the kind, size and count limits are as before. It can't check a
+    signature or open anything. Not checked yet: that the epoch is the sender's *latest* (step 7).
+  - **"The same message again"** (retry, double tap) means the same chat, sender, device, epoch,
+    sealed body, signature, reply link and files (kind, sizes, sealed bytes, in order); anything
+    else under a taken id is refused with one answer that says nothing about whose it is.
+  - **Moved to the receiver** (step 6 applies them to what it decrypts, as untrusted input): text
+    length (4000) and emptiness, file-name cleaning, the MIME allow-lists, digest format (SHA-384
+    only for new files), size in pixels, duration and thumbhash. They're kept as exported zod
+    schemas in `apps/server/src/services/messageRules.ts`, with their cases in
+    `test/messageRules.test.ts`, for the port (the web app has no zod). Nothing on the server calls
+    them.
+  - **`MediaRequested` has no `digest`**: the server no longer has it. The holder finds the file by
+    attachment id from its own opened copy of the message, and the requester checks the hash from its
+    own copy, as now. Until step 6 the browser's `attachmentDigest` (`unopened.ts`) knows none, so
+    nobody answers a request. The relay's budget uses the plain `size` and `posterSize`.
+  - **The migration deletes every existing message** (and with them their attachments' details and
+    reactions), because a plaintext row can't be sealed by a server that holds no keys and the new
+    columns are NOT NULL. It also reopens any message request whose one message it deleted, so the
+    sender can send it again. Chats, members and invites stay. The user chose this on 2026-12-16
+    (plan decision 2, "delete them in the migration"). The demo seed (`prisma/seed.ts`) stores
+    random bytes of a valid shape under stand-in devices and keys: its chats, order, replies and
+    reactions are real, its text isn't there to read.
+  - **Placeholders until step 6** (`apps/web/src/features/messages/unopened.ts`; search for
+    `unopened`): screens that read text or file details read empty values, and `notSealedYet()`
+    throws where a message would be sent, so no plaintext leaves the browser. `lib/gql.ts` already
+    has the new shapes.
+  - Tests: `test/messages.attacks.test.ts` (the checks above), `messageIds.attacks.test.ts` (the
+    same-message rule over every stored field), `api.test.ts` ("never stores media bytes" lists
+    the Bytes columns by name, now including `Message.sealedBody`, `Message.signature` and
+    `Attachment.sealed`), and 22 canaries ("Message ids:" and "Messages:" on the server). Every
+    server test that sends a message sends a stand-in sealed one through `Client.send` in
+    `test/helpers.ts` (a device with a KEM key and a ready epoch, made on the first send).
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
   what comes after: every remaining member's key changes, since the one who left held them all.
 - **Server features that read message text move into the browser** (chat-list previews, request

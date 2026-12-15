@@ -2,25 +2,28 @@ import type { Attachment } from '@/lib/gql';
 import type { MediaItem } from '@/lib/messages';
 import type { MediaRef } from '@/features/media/downloads';
 import type { PreparedAttachment } from '@/features/media/prepare';
+import { detailsOf } from '@/features/messages/unopened';
 import type { TrayItem } from '@/features/media/trayStore';
 
 /** A server attachment as the timeline draws it. */
 export function fromAttachment(a: Attachment): MediaItem {
+  // The name, type, size in pixels and hashes are sealed in `a.sealed`: nothing opens it yet (step 6).
+  const d = detailsOf(a);
   return {
     key: a.id,
     kind: a.kind,
-    width: a.width,
-    height: a.height,
-    durationMs: a.durationMs,
-    mimeType: a.mimeType,
-    name: a.name,
+    width: d.width,
+    height: d.height,
+    durationMs: d.durationMs,
+    mimeType: d.mimeType,
+    name: d.name,
     size: a.size,
-    thumbhash: a.thumbhash,
+    thumbhash: d.thumbhash,
     attachmentId: a.id,
-    digest: a.digest,
-    posterDigest: a.posterDigest,
+    digest: d.digest,
+    posterDigest: d.posterDigest,
     posterSize: a.posterSize,
-    posterMime: a.posterMime,
+    posterMime: d.posterMime,
   };
 }
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { decodeBytes } from '../bytes.js';
 import { config } from '../config.js';
 import { prisma } from '../db.js';
 import { fail, parseInput } from '../errors.js';
@@ -7,70 +8,68 @@ import { RateLimiter } from '../rateLimit.js';
 import { messageInclude, type MessageWithSender } from '../types.js';
 import { blockedBetween, withoutBlocked } from './blocks.js';
 import { memberIds, notifyConversation, requireMember, requestLimiter } from './conversations.js';
+import { sessionDevice } from './devices.js';
 
 /**
- * A message's id, made by the browser that sends it: `m_` and 16 random bytes in base64url. The last
- * character carries only two bits, so it's one of four: each 16 bytes have exactly one spelling.
+ * Storing messages (CRYPTO.md §3, message encryption step 5). The body and every attachment's
+ * details arrive sealed, and the sender's ML-DSA-87 signature covers all of it. The server keeps
+ * them and can read none of it, and never checks a signature: the receiving browsers do. It checks
+ * what it can see:
+ *
+ * - the sender is a member, and the chat's rules allow the message: blocks, message requests (one
+ *   message, no files, no reply), rate limits;
+ * - the sending device is the session's own, stamped here, never named by the request;
+ * - the epoch is this sender's own key for this chat, is ready (every recipient has its envelope),
+ *   and lists the session's device among its recipients;
+ * - exact shapes: a 4627-byte signature, and sealed parts of 12 nonce bytes, a ciphertext padded
+ *   to a multiple of 256 bytes, and a 16-byte tag (so 284 bytes or more, and 28 over a multiple of
+ *   256), a body of at most 16 KiB, a file's details at most 4 KiB;
+ * - what the server still limits: how many files, their kind, and their sizes (plain, and signed).
+ *
+ * What it can't check any more (text length, file names, types, hashes) is the receiver's job now:
+ * messageRules.ts.
  */
+
+/** A message's id, made by the browser that sends it: `m_` and 16 random bytes in base64url. The
+ * last character carries only two bits, so it's one of four: each 16 bytes have exactly one
+ * spelling. */
 const idSchema = z.string().regex(/^m_[A-Za-z0-9_-]{21}[AQgw]$/, 'Invalid message id');
 
-const captionSchema = z
-  .string({ required_error: 'Write a message first' })
-  .transform((s) => s.trim())
-  .pipe(z.string().max(4000, 'Messages can be up to 4000 characters'));
+export const MESSAGE_SIGNATURE_BYTES = 4627;
+/** A sealed part is 12 nonce bytes, the ciphertext and a 16-byte tag. */
+const SEALED_OVERHEAD = 28;
+/** The payload inside is padded to a multiple of this many bytes (apps/web/.../payload.ts). */
+const PAD_STEP = 256;
+export const MIN_SEALED_BYTES = SEALED_OVERHEAD + PAD_STEP;
+export const MAX_SEALED_BODY_BYTES = SEALED_OVERHEAD + 16 * 1024;
+export const MAX_SEALED_DETAILS_BYTES = SEALED_OVERHEAD + 4 * 1024;
 
-// New files are hashed with SHA-384 (96 hex characters). Older rows keep their 64-character SHA-256
-// hash and are only read, never accepted here.
-const DIGEST = /^[0-9a-f]{96}$/;
-const THUMBHASH = /^[A-Za-z0-9+/]{1,64}={0,2}$/;
-const dim = z.number().int().min(1).max(16384);
-const fileName = (fallback: string) =>
-  z.string().transform(
-    (s) =>
-      s
-        .normalize('NFC')
-        // eslint-disable-next-line no-control-regex
-        .replace(/[\u0000-\u001f\u007f/\\]/g, '')
-        .trim()
-        .slice(0, 120) || fallback,
-  );
+const sealedLength = (max: number) => ({
+  ok: (n: number) => n >= MIN_SEALED_BYTES && n <= max && (n - SEALED_OVERHEAD) % PAD_STEP === 0,
+});
+const epochSchema = z.number().int().min(1).max(0xffffffff);
 const mb = (bytes: number) => Math.round(bytes / 1024 / 1024);
 
-const imageSchema = z.object({
-  kind: z.literal('IMAGE'),
-  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']),
-  name: fileName('photo'),
-  size: z
+const sizeOf = (max: number, what: string) =>
+  z
     .number()
     .int()
     .min(1)
-    .max(config.media.maxImageBytes, `Photos can be up to ${mb(config.media.maxImageBytes)} MB`),
-  width: dim,
-  height: dim,
-  digest: z.string().regex(DIGEST, 'Invalid file hash'),
-  thumbhash: z.string().regex(THUMBHASH).nullish(),
+    .max(max, `${what} can be up to ${mb(max)} MB`);
+
+/** An attachment as the sender gives it: kind and sizes in the clear, the rest sealed (base64). */
+const imageSchema = z.object({
+  kind: z.literal('IMAGE'),
+  size: sizeOf(config.media.maxImageBytes, 'Photos'),
+  // A photo has no poster.
+  posterSize: z.null().optional(),
+  sealed: z.string(),
 });
 const videoSchema = z.object({
   kind: z.literal('VIDEO'),
-  mimeType: z.enum(['video/mp4', 'video/webm', 'video/quicktime']),
-  name: fileName('video'),
-  size: z
-    .number()
-    .int()
-    .min(1)
-    .max(config.media.maxVideoBytes, `Videos can be up to ${mb(config.media.maxVideoBytes)} MB`),
-  width: dim,
-  height: dim,
-  durationMs: z
-    .number()
-    .int()
-    .min(0)
-    .max(3 * 60 * 60 * 1000),
-  digest: z.string().regex(DIGEST, 'Invalid file hash'),
-  thumbhash: z.string().regex(THUMBHASH).nullish(),
-  posterDigest: z.string().regex(DIGEST, 'Invalid poster hash'),
+  size: sizeOf(config.media.maxVideoBytes, 'Videos'),
   posterSize: z.number().int().min(1).max(config.media.maxPosterBytes),
-  posterMime: z.enum(['image/jpeg', 'image/webp']),
+  sealed: z.string(),
 });
 const attachmentsSchema = z
   .array(z.discriminatedUnion('kind', [imageSchema, videoSchema]))
@@ -81,18 +80,17 @@ type AttachmentInput = z.infer<typeof attachmentsSchema>[number];
 const toRow = (a: AttachmentInput, position: number) => ({
   position,
   kind: a.kind,
-  mimeType: a.mimeType,
-  name: a.name,
   size: a.size,
-  width: a.width,
-  height: a.height,
-  digest: a.digest,
-  thumbhash: a.thumbhash ?? null,
-  durationMs: a.kind === 'VIDEO' ? a.durationMs : null,
-  posterDigest: a.kind === 'VIDEO' ? a.posterDigest : null,
   posterSize: a.kind === 'VIDEO' ? a.posterSize : null,
-  posterMime: a.kind === 'VIDEO' ? a.posterMime : null,
+  sealed: decodeBytes(
+    a.sealed,
+    'attachments',
+    sealedLength(MAX_SEALED_DETAILS_BYTES),
+    'That isn’t a sealed attachment',
+  ),
 });
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
 
 // 30 messages per 10 seconds per user; typing pings are cheaper but still bounded.
 export const sendLimiter = new RateLimiter(30, 10_000);
@@ -139,7 +137,11 @@ export async function listMessages(
 interface Sent {
   conversationId: string;
   senderId: string;
-  body: string;
+  senderDeviceId: string;
+  /** The epoch's number. */
+  epoch: number;
+  sealedBody: Uint8Array;
+  signature: Uint8Array;
   replyToId: string | null;
   attachments: ReturnType<typeof toRow>[];
 }
@@ -147,38 +149,68 @@ interface Sent {
 /**
  * The message already stored under `id`, when `sent` is that same message again: a retry after a lost
  * answer, a double tap. Null when the id is free. Any other use of a taken id is refused, always in
- * the same words: they don't tell whose message has it, or in which chat.
+ * the same words: they don't tell whose message has it, or in which chat. "The same" means the same
+ * sealed bytes and signature, under the same epoch and device, and the same files and reply link.
  */
 async function alreadySent(id: string, sent: Sent): Promise<MessageWithSender | null> {
   const stored = await prisma.message.findUnique({ where: { id }, include: messageInclude });
   if (!stored) return null;
   const same =
     stored.conversationId === sent.conversationId &&
+    // The device names the sender (a device has one user), so this can't differ on its own: kept so a
+    // stored message is never another person's, and left without a canary (nothing could catch it).
     stored.senderId === sent.senderId &&
-    stored.body === sent.body &&
+    stored.senderDeviceId === sent.senderDeviceId &&
+    stored.epoch.number === sent.epoch &&
+    sameBytes(stored.sealedBody, sent.sealedBody) &&
+    sameBytes(stored.signature, sent.signature) &&
     stored.replyToId === sent.replyToId &&
     stored.attachments.length === sent.attachments.length &&
-    sent.attachments.every((row, i) =>
-      Object.entries(row).every(([k, v]) => stored.attachments[i]![k as keyof typeof row] === v),
-    );
+    sent.attachments.every((row, i) => {
+      const file = stored.attachments[i]!;
+      return (
+        file.kind === row.kind &&
+        file.size === row.size &&
+        file.posterSize === row.posterSize &&
+        sameBytes(file.sealed, row.sealed)
+      );
+    });
   if (!same) throw fail('CONFLICT', 'This message id is already in use', { field: 'id' });
   return stored;
 }
 
 export async function sendMessage(
   userId: string,
+  sessionId: string,
   messageId: unknown,
   conversationId: string,
-  body: unknown,
+  epochNumber: unknown,
+  sealedBody: unknown,
+  signature: unknown,
   attachments?: unknown,
   replyToId?: string | null,
 ): Promise<MessageWithSender> {
   const id = parseInput(idSchema, messageId, 'id');
-  const text = parseInput(captionSchema, body);
-  const list = parseInput(attachmentsSchema, attachments ?? [], 'attachments');
-  if (!text && list.length === 0) throw fail('BAD_USER_INPUT', 'Write a message first');
+  const epoch = parseInput(epochSchema, epochNumber, 'epoch');
+  const list = parseInput(attachmentsSchema, attachments ?? [], 'attachments').map(toRow);
+  const body = decodeBytes(
+    sealedBody,
+    'sealedBody',
+    sealedLength(MAX_SEALED_BODY_BYTES),
+    'That isn’t a sealed message',
+  );
+  const sig = decodeBytes(
+    signature,
+    'signature',
+    { exact: MESSAGE_SIGNATURE_BYTES },
+    'That isn’t a valid signature',
+  );
   if (list.length && !config.media.enabled)
     throw fail('FORBIDDEN', 'Photos and videos are turned off on this server');
+  // The device is the session's own, never one the request names.
+  const deviceId = await sessionDevice(userId, sessionId);
+  if (!deviceId)
+    throw fail('FORBIDDEN', 'This browser has no device key yet. Reload the page and try again.');
   await requireMember(userId, conversationId);
   const conversation = await prisma.conversation.findUniqueOrThrow({
     where: { id: conversationId },
@@ -195,9 +227,12 @@ export async function sendMessage(
   const sent: Sent = {
     conversationId,
     senderId: userId,
-    body: text,
+    senderDeviceId: deviceId,
+    epoch,
+    sealedBody: body,
+    signature: sig,
     replyToId: replyToId || null,
-    attachments: list.map(toRow),
+    attachments: list,
   };
   // Before the rules below: the first send passed them, and may have changed what they'd say now (a
   // message request is one message). Read after the conversation, so a send that finished in between
@@ -230,7 +265,6 @@ export async function sendMessage(
         field: 'attachments',
       });
     if (replyToId) throw fail('BAD_USER_INPUT', 'Message requests can’t be replies');
-    if (!text) throw fail('BAD_USER_INPUT', 'Write a message first');
     if (!requestLimiter.allow(userId))
       throw fail('RATE_LIMITED', 'You’ve reached out to a lot of people. Try again later');
   }
@@ -244,6 +278,16 @@ export async function sendMessage(
         field: 'replyToId',
       });
   }
+  // The sender's own key for this chat: made by one of their devices, with every envelope in, and
+  // sealed to this device too. Looked up by the session user, so nobody names another member's.
+  const key = await prisma.keyEpoch.findUnique({
+    where: { conversationId_userId_number: { conversationId, userId, number: epoch } },
+    select: { id: true, readyAt: true, recipientDeviceIds: true },
+  });
+  if (!key) throw fail('BAD_USER_INPUT', 'That isn’t your key for this chat', { field: 'epoch' });
+  if (!key.readyAt) throw fail('BAD_USER_INPUT', 'That key isn’t ready yet', { field: 'epoch' });
+  if (!key.recipientDeviceIds.includes(deviceId))
+    throw fail('BAD_USER_INPUT', 'This browser doesn’t have that key', { field: 'epoch' });
   if (!sendLimiter.allow(userId)) throw fail('RATE_LIMITED', 'You’re sending messages too fast');
   sendLimiter.hit(userId);
 
@@ -264,7 +308,18 @@ export async function sendMessage(
       if (claimed.count === 0) throw fail('FORBIDDEN', 'You’ve already sent your request');
     }
     const created = await tx.message.create({
-      data: { ...sent, id, createdAt: now, attachments: { create: sent.attachments } },
+      data: {
+        id,
+        conversationId,
+        senderId: userId,
+        senderDeviceId: deviceId,
+        epochId: key.id,
+        createdAt: now,
+        replyToId: sent.replyToId,
+        sealedBody: body,
+        signature: sig,
+        attachments: { create: list },
+      },
       include: messageInclude,
     });
     await tx.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: now } });

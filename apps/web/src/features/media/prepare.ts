@@ -1,4 +1,6 @@
-import type { AttachmentInput, MediaConfig } from '@/lib/gql';
+import type { AttachmentDetails } from '@/features/messages/payload';
+import type { SealedAttachment } from '@/features/messages/seal';
+import type { MediaConfig } from '@/lib/gql';
 import { getMediaConfig } from './config';
 import { replaceExt, sniff, SNIFF_BYTES } from './format';
 import { encodeFrame, thumbhashOf } from './ops';
@@ -293,17 +295,23 @@ async function prepareVideo(file: File, mime: string): Promise<PreparedVideo> {
   }
 }
 
-/** What goes to the server: metadata only. */
-export function toInput(a: PreparedAttachment): AttachmentInput {
+/**
+ * What a prepared file becomes in a message: its kind and sizes (plain, signed, limited by the
+ * server) and its details, which `sealMessage` seals (features/messages/seal.ts). Nothing calls this
+ * yet: sending is step 6.
+ */
+export function toSealable(
+  a: PreparedAttachment,
+): Omit<SealedAttachment, 'sealed'> & AttachmentDetails {
   const base = {
     kind: a.kind,
+    size: a.size,
     mimeType: a.mimeType,
     name: a.name,
-    size: a.size,
     width: a.width,
     height: a.height,
     digest: a.digest,
-    thumbhash: a.thumbhash,
+    thumbhash: a.thumbhash ?? null,
   };
   return a.kind === 'VIDEO'
     ? {

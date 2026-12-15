@@ -115,6 +115,7 @@ model Device {
   session   Session?      @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   keyEpochs KeyEpoch[]
   envelopes KeyEnvelope[]
+  messages  Message[]
 
   @@index([userId])
   @@index([sessionId])
@@ -207,16 +208,31 @@ model GroupInvite {
 }
 
 model Message {
+  /// Made by the sending browser (m_ and 16 random bytes), so it's in the AAD and the signature.
   id             String   @id @default(cuid())
   conversationId String
   senderId       String
-  body           String
+  /// The sending device: the session's own, stamped by the server, never named by the request.
+  senderDeviceId String
+  /// The sender's key this message is sealed under (one of their KeyEpochs for this chat).
+  epochId        String
   createdAt      DateTime @default(now())
-  /// The message this one replies to (same conversation). Null when it isn't a reply.
+  /// The message this one replies to (same conversation). Null when it isn't a reply. Plain
+  /// routing data, so the server can keep checking it's in the same chat (the quoted text isn't).
   replyToId      String?
+  /// The body (text, the sender's clock, a sequence number), padded to 256-byte steps and sealed:
+  /// 12 nonce bytes, the ciphertext and a 16-byte tag. The server can't read it.
+  sealedBody     Bytes
+  /// 4627 bytes: the sending device's ML-DSA-87 signature over everything stored here but the time.
+  signature      Bytes
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender       User         @relation(fields: [senderId], references: [id])
+  /// Devices are marked removed, never deleted, so a message keeps its device.
+  senderDevice Device       @relation(fields: [senderDeviceId], references: [id], onDelete: NoAction)
+  /// NoAction (checked when the statement ends), so deleting a chat can take its messages and its
+  /// epochs in one go.
+  epoch        KeyEpoch     @relation(fields: [epochId], references: [id], onDelete: NoAction)
   attachments  Attachment[]
   replyTo      Message?     @relation("Replies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies      Message[]    @relation("Replies")
@@ -224,6 +240,8 @@ model Message {
 
   @@index([conversationId, createdAt, id])
   @@index([replyToId])
+  @@index([senderDeviceId])
+  @@index([epochId])
 }
 
 /// One reaction per person per message.
@@ -243,24 +261,22 @@ model Reaction {
   @@index([updatedAt])
 }
 
-/// Metadata only. The bytes live on people's devices and travel device to device.
-/// Never add a Bytes column here (api.test.ts guards this).
+/// What the server needs to route and limit a file: its kind and sizes. Everything else about it
+/// (name, type, dimensions, hashes, preview) is in `sealed`, which the server can't read. The file's
+/// own bytes live on people's devices and travel device to device; they never reach the server.
+/// Bytes columns are listed by name in api.test.ts ("never stores media bytes"): `sealed` is
+/// 12 nonce bytes, a 16-byte tag and a few KiB of details at most, never a file.
 model Attachment {
-  id           String         @id @default(cuid())
-  messageId    String
-  position     Int
-  kind         AttachmentKind
-  mimeType     String
-  name         String
-  size         Int
-  width        Int
-  height       Int
-  durationMs   Int?
-  digest       String
-  thumbhash    String?
-  posterDigest String?
-  posterSize   Int?
-  posterMime   String?
+  id         String         @id @default(cuid())
+  messageId  String
+  position   Int
+  kind       AttachmentKind
+  /// The file's size in bytes, signed with the message. The relay's budget for a transfer.
+  size       Int
+  /// A video's poster image size in bytes. Null for a photo.
+  posterSize Int?
+  /// The file's details (type, name, dimensions, hashes, blurred preview), padded and sealed.
+  sealed     Bytes
 
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
@@ -296,6 +312,8 @@ model KeyEpoch {
   user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   creatorDevice Device        @relation(fields: [creatorDeviceId], references: [id], onDelete: Cascade)
   envelopes     KeyEnvelope[]
+  /// What was sent under it. An epoch with messages is never deleted on its own.
+  messages      Message[]
 
   @@unique([conversationId, userId, number])
   @@index([creatorDeviceId])

@@ -20,14 +20,18 @@ import {
 import {
   Client,
   REGISTER_DEVICE,
+  SEND_SEALED,
   connect,
+  ensureDevice,
   fakeDeviceKey,
+  fakeSealed,
+  fakeSignature,
   newApp,
+  newMessageId,
   resetDb,
   settle,
   signIn,
   signUp,
-  withMessageId,
   types,
   until,
 } from './helpers.js';
@@ -58,7 +62,6 @@ afterEach(async () => {
 });
 
 const ME = `{ me { id } }`;
-const SEND = `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id } }`;
 const EVENTS = `subscription { events { __typename ... on DeviceRemoved { userId deviceId } } }`;
 
 /** A copy of someone's cookie, used from another machine. */
@@ -161,7 +164,8 @@ describe('a session', () => {
     await connect(a, b);
     const watcher = tab(b.cookie);
     await settle();
-    const dev = (await a.gql(REGISTER_DEVICE, { k: fakeDeviceKey() })).data!.registerDevice;
+    // Her browser's device: made when it sent the request above.
+    const dev = { id: await ensureDevice(a) };
     const before = copyOf(a);
     await signIn(a, 'bob'); // someone else signs in on Alice's browser
     expect((await before.gql(ME)).data!.me).toBeNull();
@@ -313,29 +317,35 @@ describe('a session that ends while its socket is open', () => {
     ws.send(JSON.stringify({ type: 'connection_init' }));
     await until(() => replies.some((r) => r.type === 'connection_ack'));
 
-    const send = (id: string, body: string) =>
+    // Alice's browser has sent before (connecting), so it has a device and a ready key (epoch 1).
+    const send = (opId: string, id: string) =>
       ws.send(
         JSON.stringify({
-          id,
+          id: opId,
           type: 'subscribe',
-          payload: { query: SEND, variables: withMessageId(SEND, { c: chat, b: body }) },
+          payload: {
+            query: SEND_SEALED,
+            variables: { id, c: chat, e: 1, b: fakeSealed(), s: fakeSignature() },
+          },
         }),
       );
-    send('1', 'before');
+    const before = newMessageId();
+    send('1', before);
     await until(() => replies.some((r) => r.id === '1' && r.type === 'complete'));
 
     await endSession(sessionIdOf(a));
-    for (let i = 0; i < 5; i++) {
+    const after = Array.from({ length: 5 }, () => newMessageId());
+    for (const [i, id] of after.entries()) {
       try {
-        send(`after-${i}`, `after ${i}`);
+        send(`after-${i}`, id);
       } catch {
         /* the socket may be gone already */
       }
     }
     await settle(600);
     ws.terminate();
-    const bodies = (await prisma.message.findMany({ select: { body: true } })).map((m) => m.body);
-    expect(bodies).toContain('before'); // control
-    expect(bodies.filter((t) => t.startsWith('after'))).toEqual([]);
+    const stored = (await prisma.message.findMany({ select: { id: true } })).map((m) => m.id);
+    expect(stored).toContain(before); // control
+    expect(stored.filter((id) => after.includes(id))).toEqual([]);
   });
 });

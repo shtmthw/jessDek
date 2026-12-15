@@ -6,7 +6,17 @@ import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/db.js';
 import { relayTimeouts } from '../src/relay.js';
-import { Client, connect, newApp, registerDevice, resetDb, settle, signUp } from './helpers.js';
+import {
+  Client,
+  connect,
+  newApp,
+  photoFile,
+  registerDevice,
+  resetDb,
+  sentOk,
+  settle,
+  signUp,
+} from './helpers.js';
 
 /**
  * Fail checks for the media relay, run against the real server process: its /media-relay endpoint,
@@ -39,7 +49,6 @@ afterEach(async () => {
 
 const REQUEST_MEDIA = `mutation($a: ID!) { requestMedia(attachmentId: $a, part: FILE) { requestId candidates } }`;
 const OPEN_RELAY = `mutation($r: ID!, $h: ID!) { openRelay(requestId: $r, holderPeerId: $h) }`;
-const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
 
 /** A browser tab: a live connection with a peer id and a registered device, as the app makes. */
 function tab(cookie: string, peerId = randomUUID()) {
@@ -95,16 +104,7 @@ async function live(size = 200_000) {
   const holder = tab(a.cookie);
   const requester = tab(b.cookie);
   await settle();
-  const photo = {
-    kind: 'IMAGE',
-    mimeType: 'image/webp',
-    name: 'p.webp',
-    size,
-    width: 10,
-    height: 10,
-    digest: 'e'.repeat(96),
-  };
-  const att = (await a.gql(SEND_PHOTO, { c: dm.id, a: [photo] })).data!.sendMessage.attachments[0];
+  const att = sentOk(await a.send(dm.id, { attachments: [photoFile({ size })] })).attachments[0]!;
   const { requestId } = (await requester.request(REQUEST_MEDIA, { a: att.id })).data!.requestMedia;
   const open = async () => {
     const res = await requester.request(OPEN_RELAY, { r: requestId, h: holder.peerId });

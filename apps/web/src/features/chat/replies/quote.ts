@@ -1,11 +1,15 @@
 import type { Message, ReplyTo } from '@/lib/gql';
+import { textOf } from '@/features/messages/unopened';
 import { mediaSummary } from '@/lib/mediaText';
 
 /** Just what a quote needs from a full message. */
 export const toReplyTo = (m: Message): ReplyTo => ({
   __typename: 'Message',
   id: m.id,
-  body: m.body,
+  senderDeviceId: m.senderDeviceId,
+  epoch: m.epoch,
+  sealedBody: m.sealedBody,
+  signature: m.signature,
   createdAt: m.createdAt,
   sender: {
     __typename: 'User',
@@ -26,7 +30,7 @@ export interface QuoteDescription {
 }
 
 export function describeQuote(quote: ReplyTo, viewerId: string): QuoteDescription {
-  const caption = quote.body.replace(/\s+/g, ' ').trim();
+  const caption = textOf(quote).replace(/\s+/g, ' ').trim();
   const media = quote.attachments[0] ?? null;
   return {
     name: quote.sender.id === viewerId ? 'You' : quote.sender.displayName,
