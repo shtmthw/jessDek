@@ -273,6 +273,27 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     read an epoch, and each device gets only its own envelope.
   - Tests: `features/messages/epochKeys.attacks.test.ts` and `epochs.attacks.test.ts` (web),
     `test/epochs.attacks.test.ts` (server), and 16 canaries.
+- **Sealing a message, as built (step 4; nothing sends sealed messages yet, steps 5 and 6 wire it
+  in):** `apps/web/src/features/messages/seal.ts` and `payload.ts`.
+  - **Payloads** are a format byte (1), the fields with `encodeFields`, then zeros up to the next
+    multiple of 256 bytes (the user's decision, 2026-12-16). A body holds the text, the sender's
+    clock and this device's count of its messages in the chat (`seq`, so a dropped message can be
+    spotted later); each attachment's details hold its type, name, size in pixels, duration and
+    hashes. Decoding is strict: a known version, a whole number of steps, valid UTF-8, nothing but
+    zeros after the fields. Up to 229 bytes of text seal to 284 bytes.
+  - **The message key** is `kdf('message', E, encodeFields('jessdek/v1/message-key', chat, sender,
+    epoch, message id))`, one per message. Every part also gets 12 random nonce bytes, and is
+    sealed with `messageCipher` under its own AAD (`messageAad`: field `body` at position 0, or
+    `attachment` at its position). A sealed part is nonce ‖ ciphertext ‖ tag.
+  - **The signature** (the sending device's ML-DSA-87 key, `'message'` context) is over
+    `encodeFields('jessdek/v1/message-signed', chat, id, sender, device, epoch, reply link, sealed
+    body, [kind, size, poster size, sealed details]…)`: everything the server stores about the
+    message but its time. `replyToId` stays plain routing data (the user's decision, 2026-12-16)
+    and is signed. Each file's kind and sizes stay plain for the server's limits, and are signed.
+  - **Opening** (`openMessage`) refuses an untrusted sender first, then checks the signature
+    against the trust store's key for the sending device, then opens each part under the AAD
+    rebuilt from the place the receiver checked, then decodes; each failure has its own code.
+  - Tests: `features/messages/seal.attacks.test.ts`, and 8 canaries.
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
   what comes after: every remaining member's key changes, since the one who left held them all.
 - **Server features that read message text move into the browser** (chat-list previews, request

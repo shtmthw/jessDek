@@ -48,7 +48,8 @@ else:
 WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts',
                     'src/features/media/serve.attacks.test.ts', 'src/features/devices/trust.test.ts',
                     'src/features/messages/epochKeys.attacks.test.ts',
-                    'src/features/messages/epochs.attacks.test.ts'])
+                    'src/features/messages/epochs.attacks.test.ts',
+                    'src/features/messages/seal.attacks.test.ts'])
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
                           'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts',
                           'test/epochs.attacks.test.ts'])
@@ -72,6 +73,8 @@ MESSAGES = 'apps/server/src/services/messages.ts'
 EPOCH_KEYS = 'apps/web/src/features/messages/epochKeys.ts'
 EPOCHS = 'apps/web/src/features/messages/epochs.ts'
 SERVER_EPOCHS = 'apps/server/src/services/epochs.ts'
+SEAL = 'apps/web/src/features/messages/seal.ts'
+PAYLOAD = 'apps/web/src/features/messages/payload.ts'
 
 MUTATIONS = [
     ('Encryption becomes a no-op (plaintext on the wire)', WEB, [
@@ -313,6 +316,27 @@ MUTATIONS = [
     ('Epochs: a device is handed another device’s envelope', SERVER, [
         (SERVER_EPOCHS, '    include: { envelopes: { where: { deviceId: device } } },',
          "    include: { envelopes: { where: { deviceId: { not: (void device, '') } } } },")]),
+    # Sealing and signing a message (CRYPTO.md §3, message encryption step 4).
+    ('Messages: the signature isn’t checked', WEB, [
+        (SEAL, "  if (!sign.verify('message', stored.signature, signedBytes(where, stored), senderKey))\n    throw new OpenError('SIGNATURE');",
+         '  void sign;')]),
+    ('Messages: the signature leaves out the reply link', WEB, [
+        (SEAL, "    m.replyToId ?? '',\n", "    '',\n")]),
+    ('Messages: the signature leaves out a file’s kind and size', WEB, [
+        (SEAL, '        a.kind,\n        String(a.size),\n', '')]),
+    ('Messages: every part of a message shares one nonce', WEB, [
+        (SEAL, '  const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));',
+         '  const nonce = new Uint8Array(NONCE_BYTES);')]),
+    ('Messages: one key per epoch, not per message', WEB, [
+        (SEAL, "      uint32(where.epoch, 'epoch'),\n      where.messageId,\n    ),\n  );",
+         "      uint32(where.epoch, 'epoch'),\n    ),\n  );")]),
+    ('Messages: message keys are derived in the media context', WEB, [
+        (SEAL, "  kdf(\n    'message',\n    epochKey,", "  kdf(\n    'media',\n    epochKey,")]),
+    ('Messages: a part’s AAD leaves out its field and position', WEB, [
+        (SEAL, '  messageAad({ ...where, field, position });',
+         "  messageAad({ ...where, field: (void field, 'body'), position: (void position, 0) });")]),
+    ('Messages: no padding (the exact length shows)', WEB, [
+        (PAYLOAD, 'Math.ceil((1 + encoded.length) / PAD_TO) * PAD_TO', '1 + encoded.length')]),
     # Abuse (HARDENING.md §2–3).
     ('Any client may set its address with X-Forwarded-For', SERVER, [
         (CONFIG, "z.string().default('loopback,linklocal,uniquelocal')", "z.string().default('true')")]),
