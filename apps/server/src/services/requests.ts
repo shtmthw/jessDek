@@ -3,6 +3,8 @@ import { prisma } from '../db.js';
 import { fail } from '../errors.js';
 import { publishToUsers } from '../pubsub.js';
 import {
+  groupFull,
+  MAX_GROUP_MEMBERS,
   memberIds,
   notifyConversation,
   notifyInvites,
@@ -189,6 +191,11 @@ export async function respondToInvite(
         where: { conversationId, userId, state: 'PENDING' },
       });
       if (gone.count === 0) throw fail('CONFLICT', 'This invite was already answered');
+      // Invites are counted when sent, but groups from before the cap (or two invites sent at
+      // once) can still be over it: the cap holds here. The row lock makes two joins take turns.
+      await tx.$queryRaw`SELECT 1 FROM "Conversation" WHERE id = ${conversationId} FOR UPDATE`;
+      const members = await tx.conversationMember.count({ where: { conversationId } });
+      if (members >= MAX_GROUP_MEMBERS) throw groupFull();
       await tx.conversationMember.create({
         data: { conversationId, userId, joinedAt: now, lastReadAt: now },
       });

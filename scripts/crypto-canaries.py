@@ -58,6 +58,8 @@ WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.t
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
                           'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts',
                           'test/epochs.attacks.test.ts', 'test/messages.attacks.test.ts'])
+# The group size cap (it bounds the devices one epoch must reach): run on its own, the file is slow.
+GROUPS = ('apps/server', ['test/requests.test.ts'])
 
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
@@ -79,6 +81,8 @@ BYTES = 'apps/server/src/bytes.ts'
 EPOCH_KEYS = 'apps/web/src/features/messages/epochKeys.ts'
 EPOCHS = 'apps/web/src/features/messages/epochs.ts'
 SERVER_EPOCHS = 'apps/server/src/services/epochs.ts'
+CONVERSATIONS = 'apps/server/src/services/conversations.ts'
+REQUESTS = 'apps/server/src/services/requests.ts'
 SEAL = 'apps/web/src/features/messages/seal.ts'
 PAYLOAD = 'apps/web/src/features/messages/payload.ts'
 OPEN = 'apps/web/src/features/messages/open.ts'
@@ -483,8 +487,8 @@ MUTATIONS = [
         (EPOCHS, '  return x.size === y.size && [...x].every((n) => y.has(n));',
          '  return [...y].every((n) => x.has(n));')]),
     ('Rotation: keep the old recipient set (the last epoch’s people are sealed to again)', WEB, [
-        (EPOCHS, '      const recipients = await recipientsFor(mine.members);',
-         '      const recipients = await recipientsFor([\n        ...mine.members,\n        ...(current?.recipients.map((r) => r.userId) ?? []),\n      ]);')]),
+        (EPOCHS, '      const recipients = await recipientsFor(mine);',
+         '      const recipients = await recipientsFor({\n        ...mine,\n        members: [...mine.members, ...(current?.recipients.map((r) => r.userId) ?? [])],\n      });')]),
     ('Rotation: an epoch is used past a week', WEB, [
         (EPOCHS, '    now - epoch.issuedAt < EPOCH_MAX_AGE_MS &&\n', '')]),
     ('Rotation: an epoch stamped far ahead is used (its clock keeps it alive)', WEB, [
@@ -518,6 +522,31 @@ MUTATIONS = [
     ('Media: a poster request is answered with the file’s hash', WEB, [
         (FILES, "  part === 'POSTER' ? (file.posterDigest ?? undefined) : file.digest;",
          '  file.digest;')]),
+    # Scale (ultrareview of step 6): device lists by id at each send, the group cap, epoch limits.
+    ('Scale: a device list that changed on the server isn’t fetched (a removed device is sealed to)', WEB, [
+        (TRUST, '      if (!known || held !== listed) {', '      if (!known) {')]),
+    ('Scale: someone once synced is never fetched again', WEB, [
+        (TRUST, '      if (synced.get(userId) === listed) return;', '      if (synced.has(userId)) return;')]),
+    ('Scale: myKeyEpoch lists removed devices', SERVER, [
+        (SERVER_EPOCHS, '      userId: { in: members },\n      removedAt: null,\n      kemPublicKey: { not: null },\n      session: liveSession(),\n    },\n    select: { id: true, userId: true },',
+         '      userId: { in: members },\n      kemPublicKey: { not: null },\n      session: liveSession(),\n    },\n    select: { id: true, userId: true },')]),
+    ('Scale: myKeyEpoch lists devices whose session ended', SERVER, [
+        (SERVER_EPOCHS, '      kemPublicKey: { not: null },\n      session: liveSession(),\n    },\n    select: { id: true, userId: true },',
+         '      kemPublicKey: { not: null },\n    },\n    select: { id: true, userId: true },')]),
+    ('Scale: no epoch limit per chat', SERVER, [
+        (SERVER_EPOCHS, '  if (!epochLimiter.allow(chatKey) || !envelopeLimiter.allow(userId, ids.length))',
+         '  if (!envelopeLimiter.allow(userId, ids.length))')]),
+    ('Scale: the envelope budget counts epochs, not envelopes', SERVER, [
+        (SERVER_EPOCHS, '!envelopeLimiter.allow(userId, ids.length)', '!envelopeLimiter.allow(userId)')]),
+    ('Scale: a group can be joined past 64 people', GROUPS, [
+        (REQUESTS, '      if (members >= MAX_GROUP_MEMBERS) throw groupFull();\n', '      void members;\n')]),
+    ('Scale: two joins at once can both take the last place', GROUPS, [
+        (REQUESTS, '      await tx.$queryRaw`SELECT 1 FROM "Conversation" WHERE id = ${conversationId} FOR UPDATE`;\n', '')]),
+    ('Scale: a new group can invite 64 others', GROUPS, [
+        (CONVERSATIONS, '  if (1 + users.length > MAX_GROUP_MEMBERS) throw groupFull();\n', '')]),
+    ('Scale: open invites don’t count toward the cap', GROUPS, [
+        (CONVERSATIONS, '  if (existing.size + open + toInvite.length > MAX_GROUP_MEMBERS) throw groupFull();',
+         '  if (existing.size + (void open, 0) + toInvite.length > MAX_GROUP_MEMBERS) throw groupFull();')]),
     ('Messages: the message of any attachment is given to anyone', SERVER, [
         (MESSAGES, '  await requireMember(userId, attachment.message.conversationId);\n  return prisma.message.findUniqueOrThrow({',
          '  return prisma.message.findUniqueOrThrow({')]),
@@ -550,7 +579,7 @@ if ONLY:
 os.makedirs(BACKUP, exist_ok=True)
 results = []
 missed = []
-baseline = {name: run(t) for name, t in [('web', WEB), ('server', SERVER)]}
+baseline = {name: run(t) for name, t in [('web', WEB), ('server', SERVER), ('groups', GROUPS)]}
 for label, (failed, total, _ok) in baseline.items():
     if failed:
         raise SystemExit(f'baseline {label} has failures: {failed}')

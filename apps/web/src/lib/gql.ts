@@ -1085,6 +1085,8 @@ export interface MyKeyEpochData {
   next: number;
   /** Who is in the chat now (the server's word, not a cached list). */
   members: string[];
+  /** Per member, the ids of their devices that could be recipients now. */
+  devices: { userId: string; deviceIds: string[] }[];
 }
 export const MY_KEY_EPOCH: Doc<{ myKeyEpoch: MyKeyEpochData }, { conversationId: string }> = gql`
   query MyKeyEpoch($conversationId: ID!) {
@@ -1092,6 +1094,10 @@ export const MY_KEY_EPOCH: Doc<{ myKeyEpoch: MyKeyEpochData }, { conversationId:
       next
       sent
       members
+      devices {
+        userId
+        deviceIds
+      }
       latest {
         ...KeyEpochFields
       }

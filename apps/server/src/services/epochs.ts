@@ -35,9 +35,22 @@ export const MAX_ANNOUNCEMENT_BYTES = 40 * 1024;
 export const MAX_EPOCH_RECIPIENTS = 256;
 export const ENVELOPES_PER_CALL = 16;
 
-// A new epoch comes with each change of the devices in a chat, and at least weekly; 60 per 10
-// minutes leaves room for a busy day of signing in and out without letting anyone flood the table.
-export const epochLimiter = new RateLimiter(60, 10 * 60_000);
+/**
+ * How fast a user may make epochs. A new one comes with each change of the devices in a chat, at
+ * least weekly, and (when two of their devices trust different devices) on each switch between
+ * those two: at most one per message they send in that chat. Two limits, per 10 minutes:
+ *
+ * - per chat, 60 epochs: one every 10 seconds, for 10 minutes, in one chat. Honest rotation is far
+ *   below that; only someone switching devices on nearly every message gets close.
+ * - per user, 60 × 256 envelopes (about 26 MB): what an epoch costs to store is its envelopes, so
+ *   that's the budget, across all their chats. A chat of two people with a few devices each can
+ *   rotate hundreds of times; a full group, 60 times.
+ */
+export const EPOCHS_PER_CHAT = 60;
+export const ENVELOPES_PER_USER = 60 * MAX_EPOCH_RECIPIENTS;
+const EPOCH_WINDOW_MS = 10 * 60_000;
+export const epochLimiter = new RateLimiter(EPOCHS_PER_CHAT, EPOCH_WINDOW_MS);
+export const envelopeLimiter = new RateLimiter(ENVELOPES_PER_USER, EPOCH_WINDOW_MS);
 
 /** Epoch bytes, as base64 of an exact or bounded length. */
 const decodeBytes = (raw: unknown, field: string, size: { exact: number } | { max: number }) =>
@@ -105,8 +118,9 @@ export async function createKeyEpoch(
     throw fail('BAD_USER_INPUT', 'A device can be a recipient only once', {
       field: 'recipientDeviceIds',
     });
-  if (!epochLimiter.allow(userId))
-    throw fail('RATE_LIMITED', 'Too many new keys for now. Try again later');
+  const chatKey = `${userId}/${conversationId}`;
+  if (!epochLimiter.allow(chatKey) || !envelopeLimiter.allow(userId, ids.length))
+    throw fail('RATE_LIMITED', 'Too many new keys for now. Try again in a few minutes');
 
   // Every recipient: an active device, with a KEM key, of someone in this chat.
   const members = await memberIds(conversationId);
@@ -145,7 +159,8 @@ export async function createKeyEpoch(
       throw notNext(await nextNumber(conversationId, userId));
     throw err;
   }
-  epochLimiter.hit(userId);
+  epochLimiter.hit(chatKey);
+  envelopeLimiter.hit(userId, ids.length);
   return view(epoch);
 }
 
@@ -235,13 +250,36 @@ export async function keyEpoch(
  * the latest ready epoch, how many messages are stored under it, the next epoch's number, and who
  * is in the chat now. The browser seals a new epoch to these members' devices, never to a member
  * list it had cached: someone who left or was removed a moment ago is already gone from this one.
+ *
+ * `devices` lists, per member, the ids of their devices that could be recipients right now (the
+ * very rule `createKeyEpoch` checks). Only ids: the browser fetches someone's keys only when their
+ * list differs from what it holds, so a send in a steady chat fetches nobody's devices, and a device
+ * added or removed is seen on the next send. The server can lie here as it could in `devices`; the
+ * browser still seals only to keys it holds and trusts.
  */
 export async function myKeyEpoch(
   userId: string,
   sessionId: string,
   conversationId: string,
-): Promise<{ latest: EpochView | null; next: number; sent: number; members: string[] }> {
+): Promise<{
+  latest: EpochView | null;
+  next: number;
+  sent: number;
+  members: string[];
+  devices: { userId: string; deviceIds: string[] }[];
+}> {
   await requireMember(userId, String(conversationId));
+  const members = await memberIds(conversationId);
+  const usable = await prisma.device.findMany({
+    where: {
+      userId: { in: members },
+      removedAt: null,
+      kemPublicKey: { not: null },
+      session: liveSession(),
+    },
+    select: { id: true, userId: true },
+    orderBy: { id: 'asc' },
+  });
   const latest = await prisma.keyEpoch.findFirst({
     where: { conversationId, userId, readyAt: { not: null } },
     orderBy: { number: 'desc' },
@@ -251,11 +289,16 @@ export async function myKeyEpoch(
     latest: latest ? await keyEpochFor(userId, sessionId, latest.id) : null,
     sent: latest ? await prisma.message.count({ where: { epochId: latest.id } }) : 0,
     next: await nextNumber(conversationId, userId),
-    members: await memberIds(conversationId),
+    members,
+    devices: members.map((id) => ({
+      userId: id,
+      deviceIds: usable.filter((d) => d.userId === id).map((d) => d.id),
+    })),
   };
 }
 
 /** Tests only. */
 export function resetEpochState(): void {
   epochLimiter.clear();
+  envelopeLimiter.clear();
 }

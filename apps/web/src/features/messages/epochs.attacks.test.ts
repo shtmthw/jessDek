@@ -51,6 +51,11 @@ const state = vi.hoisted(() => ({
   me: null as null | { userId: string; deviceId: string },
   trusted: new Set<string>(),
   listeners: new Set<() => void>(),
+  /** What each `syncDevices` call was given, and how `kemKeysOf` was asked. */
+  synced: [] as { userId: string; deviceIds: string[] }[][],
+  kemFetches: 0,
+  /** More trusted devices with KEM keys (no real keys: for counting only). */
+  crowd: [] as { userId: string; deviceId: string; kemPublicKey: Uint8Array }[],
 }));
 const byId = (deviceId: string) => all.find((d) => d.deviceId === deviceId)!;
 const ownDevice = () => byId(state.me!.deviceId);
@@ -72,14 +77,19 @@ vi.mock('@/features/devices', () => ({
     const own = state.me?.deviceId === deviceId;
     return d && (own || state.trusted.has(deviceId)) ? d.signing.publicKey : null;
   },
-  kemKeysOf: async (userId: string) =>
-    all
+  kemKeysOf: async (userId: string, { fetch = true }: { fetch?: boolean } = {}) => {
+    if (fetch) state.kemFetches++;
+    return [...all, ...state.crowd]
       .filter(
         (d) =>
           d.userId === userId &&
           (state.trusted.has(d.deviceId) || d.deviceId === state.me?.deviceId),
       )
-      .map((d) => ({ deviceId: d.deviceId, kemPublicKey: d.kemPublicKey })),
+      .map((d) => ({ deviceId: d.deviceId, kemPublicKey: d.kemPublicKey }));
+  },
+  syncDevices: async (lists: { userId: string; deviceIds: string[] }[]) => {
+    state.synced.push(lists);
+  },
   signMessage: async (bytes: Uint8Array) =>
     sign.sign('message', bytes, ownDevice().signing.secretKey),
   kemDecapsulate: async (ct: Uint8Array) => kem.decapsulate(ct, ownDevice().kemSecret),
@@ -138,6 +148,12 @@ vi.mock('@/features/devices/api', async (importOriginal) => {
             sent: ready ? (server.sent.get(ready.id) ?? 0) : 0,
             next: Math.max(0, ...mine.map((r) => r.number)) + 1,
             members: server.members,
+            devices: server.members.map((userId) => ({
+              userId,
+              deviceIds: [...all, ...state.crowd]
+                .filter((d) => d.userId === userId)
+                .map((d) => d.deviceId),
+            })),
           },
         };
       }
@@ -239,6 +255,9 @@ beforeEach(() => {
   server.sent = new Map();
   server.serve = null;
   server.beforeCreate = null;
+  state.synced = [];
+  state.kemFetches = 0;
+  state.crowd = [];
 });
 
 describe('sending', () => {
@@ -316,6 +335,33 @@ describe('sending', () => {
     const result = await sendingEpoch('chat');
     expect(result.epoch).toBe(2);
     expect(result.creatorDeviceId).toBe('alice-phone');
+  });
+});
+
+describe('sending, at scale (ultrareview of step 6)', () => {
+  it('brings device lists up to date from the server’s ids in one go, not one request per member', async () => {
+    await as(alicePhone, [aliceLaptop, bobPhone, bobLaptop]);
+    await sendingEpoch('chat');
+    await sendingEpoch('chat');
+    expect(state.synced).toHaveLength(2); // once per send, with every member's list
+    expect(state.synced[0]).toEqual([
+      { userId: 'alice', deviceIds: ['alice-phone', 'alice-laptop'] },
+      { userId: 'bob', deviceIds: ['bob-phone', 'bob-laptop'] },
+    ]);
+    expect(state.kemFetches).toBe(0); // no per-member fetch on top
+  });
+
+  it('a chat with more devices than one key can reach says so, and makes no epoch', async () => {
+    state.crowd = Array.from({ length: 254 }, (_, i) => ({
+      userId: 'bob',
+      deviceId: `bob-${i}`,
+      kemPublicKey: new Uint8Array(1568),
+    }));
+    await as(alicePhone, [aliceLaptop, bobPhone, bobLaptop, ...state.crowd]);
+    const err = await sendingEpoch('chat').catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'TOO_MANY_DEVICES' });
+    expect((err as Error).message).toMatch(/258 devices.*at most 256/);
+    expect(server.creates).toBe(0);
   });
 });
 

@@ -2,7 +2,13 @@ import { randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/db.js';
-import { ENVELOPES_PER_CALL, MAX_ANNOUNCEMENT_BYTES } from '../src/services/epochs.js';
+import {
+  ENVELOPES_PER_CALL,
+  ENVELOPES_PER_USER,
+  envelopeLimiter,
+  EPOCHS_PER_CHAT,
+  MAX_ANNOUNCEMENT_BYTES,
+} from '../src/services/epochs.js';
 import {
   Client,
   ensureDevice,
@@ -444,6 +450,41 @@ describe('reading epochs', () => {
     expect(await look()).toMatchObject({ sent: 0, latest: { number: 2 } });
   });
 
+  it('myKeyEpoch lists each member’s devices that could be recipients now, ids only', async () => {
+    const alice = await person('alice');
+    const bob = await person('bob');
+    const bobLaptop = await secondBrowser(bob, 'bob');
+    const chat = await quiet(alice, bob);
+    const bobOld = new Client(app); // a third browser, from before KEM keys: never a recipient
+    await signIn(bobOld, 'bob');
+    await device(bobOld, false);
+    const DEVICES = `query($c: ID!) { myKeyEpoch(conversationId: $c) { devices { userId deviceIds } } }`;
+    const look = async () => {
+      const { devices } = (await alice.client.gql(DEVICES, { c: chat.id })).data!.myKeyEpoch;
+      return Object.fromEntries(
+        (devices as { userId: string; deviceIds: string[] }[]).map((d) => [
+          d.userId,
+          [...d.deviceIds].sort(),
+        ]),
+      );
+    };
+    expect(await look()).toEqual({
+      [alice.id]: [alice.deviceId],
+      [bob.id]: [bob.deviceId, bobLaptop.deviceId].sort(),
+    });
+    await prisma.device.update({
+      where: { id: bobLaptop.deviceId },
+      data: { removedAt: new Date() },
+    });
+    expect(await look()).toEqual({ [alice.id]: [alice.deviceId], [bob.id]: [bob.deviceId] });
+    const session = await prisma.device.findUniqueOrThrow({ where: { id: bob.deviceId } });
+    await prisma.session.update({
+      where: { id: session.sessionId! },
+      data: { revokedAt: new Date() },
+    });
+    expect(await look()).toEqual({ [alice.id]: [alice.deviceId], [bob.id]: [] });
+  });
+
   it('myKeyEpoch gives the latest ready epoch, and the next number', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
@@ -462,5 +503,41 @@ describe('reading epochs', () => {
     expect(mine.next).toBe(3);
     expect(mine.latest).toMatchObject({ number: 1, ready: true });
     expect(mine.latest.envelope).not.toBeNull();
+  });
+});
+
+describe('how fast epochs may be made (honest rotation never hits it)', () => {
+  it('two of Alice’s devices trading epochs in one chat: 60 in 10 minutes, then a pause there only', async () => {
+    const alice = await person('alice');
+    const laptop = await secondBrowser(alice, 'alice');
+    const bob = await person('bob');
+    const chat = await quiet(alice, bob);
+    for (let n = 1; n <= EPOCHS_PER_CHAT; n++)
+      await made(n % 2 ? alice : laptop, chat.id, n, [alice.deviceId, laptop.deviceId]);
+    const next = await alice.client.gql(CREATE, {
+      c: chat.id,
+      n: EPOCHS_PER_CHAT + 1,
+      a: announcement(),
+      s: signature(),
+      r: [alice.deviceId],
+    });
+    expect(code(next)).toBe('RATE_LIMITED');
+    // Another chat isn't held up by this one.
+    const other = await quiet(alice, await person('carol'));
+    await made(alice, other.id, 1, [alice.deviceId]);
+  });
+
+  it('across chats, the budget is envelopes: small chats rotate freely, big epochs use it up', async () => {
+    const alice = await person('alice');
+    const bob = await person('bob');
+    const bobLaptop = await secondBrowser(bob, 'bob');
+    const chat = await quiet(alice, bob);
+    const create = (n: number, r: string[]) =>
+      alice.client.gql(CREATE, { c: chat.id, n, a: announcement(), s: signature(), r });
+    envelopeLimiter.hit(alice.id, ENVELOPES_PER_USER - 2); // two envelopes' worth left
+    const three = await create(1, [alice.deviceId, bob.deviceId, bobLaptop.deviceId]);
+    expect(code(three)).toBe('RATE_LIMITED');
+    expect(code(await create(1, [alice.deviceId, bob.deviceId]))).toBeUndefined();
+    expect(code(await create(2, [alice.deviceId]))).toBe('RATE_LIMITED');
   });
 });

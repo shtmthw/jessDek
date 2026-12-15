@@ -29,6 +29,7 @@ export {
   isTrusted,
   kemKeyFor,
   kemKeysOf,
+  syncDevices,
   keyFor,
   onDeviceAdded,
   onDeviceRemoved,

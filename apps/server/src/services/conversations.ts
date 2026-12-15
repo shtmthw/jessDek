@@ -118,6 +118,17 @@ const groupNameSchema = z
   .trim()
   .min(1, 'Give the group a name')
   .max(60, 'Group name is too long');
+/**
+ * The most people a group can have, members and open invites together. Every member's devices
+ * get each key (epoch) a sender makes, and an epoch reaches at most 256 devices
+ * (MAX_EPOCH_RECIPIENTS): 64 people leaves 4 devices each.
+ */
+export const MAX_GROUP_MEMBERS = 64;
+export const groupFull = () =>
+  fail('CONFLICT', `A group can have up to ${MAX_GROUP_MEMBERS} people, counting open invites`, {
+    reason: 'GROUP_FULL',
+  });
+
 const usernamesSchema = z
   .array(z.string().trim().toLowerCase().min(1))
   .min(1, 'Pick at least one person')
@@ -370,6 +381,7 @@ export async function createGroup(
   const users = (await usersByUsername(handles)).filter((u) => u.id !== userId);
   if (users.length === 0)
     throw fail('BAD_USER_INPUT', 'Pick at least one person other than yourself');
+  if (1 + users.length > MAX_GROUP_MEMBERS) throw groupFull();
   await refuseBlockers(userId, users);
   spendRequests(userId, users.length);
 
@@ -421,6 +433,8 @@ export async function addMembers(
   if (declined) throw fail('CONFLICT', `${declined.displayName} declined an invite to this group`);
   const toInvite = fresh.filter((u) => !invited.has(u.id));
   if (toInvite.length === 0) throw fail('CONFLICT', 'They’re already invited');
+  const open = [...invited.values()].filter((i) => i.state === 'PENDING').length;
+  if (existing.size + open + toInvite.length > MAX_GROUP_MEMBERS) throw groupFull();
   await refuseBlockers(userId, toInvite);
   spendRequests(userId, toInvite.length);
 

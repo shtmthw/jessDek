@@ -418,6 +418,22 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   - **The members come from the server at the moment of sending** (`myKeyEpoch.members`), never
     the chat as the page last loaded it, so someone removed a moment ago is already left out. The
     server is trusted for who is in a chat, as it is everywhere else.
+  - **Devices are checked against the server's list at every send, by id** (`myKeyEpoch.devices`:
+    per member, the ids of their devices that could be recipients now). The browser fetches
+    someone's devices (keys and all) only when that list differs from what it holds, or the first
+    time (`syncDevices` in `devices/trust.ts`). A steady chat fetches nobody's devices on a send,
+    however big; a device added or removed is seen on the very next send, with no throttle. The ids
+    change nothing on their own: the browser seals only to keys it fetched, checked and trusts.
+  - **One epoch reaches at most 256 devices**, so a group has at most 64 people, members and open
+    invites together (4 devices each; `MAX_GROUP_MEMBERS`, the user's decision, 2026-12-16). The
+    server checks it when inviting and, under a row lock, when someone joins, so groups from before
+    the cap can't grow past it either. A chat over 256 devices anyway (people with many browsers)
+    can't send, and says why: "This chat has N devices, and a key can reach at most 256…".
+  - **How fast epochs may be made:** at most 60 per user per chat, and 60 × 256 envelopes per user
+    across all chats, per 10 minutes (`createKeyEpoch`). Storage is what the limit protects, and an
+    epoch costs one envelope per device, so small chats can rotate hundreds of times while a full
+    group can rotate 60. Honest rotation is at most one epoch per message sent, and only two
+    devices trading epochs on nearly every message come near the per-chat limit.
   - **Limits on one key** (the user's defaults, 2026-12-16): a new epoch once the latest is a week old
     by its signed time (`issuedAt`), or once 1000 messages are stored under it from all of this
     user's devices together (`myKeyEpoch.sent`, the server's count). An epoch stamped more than a
@@ -437,8 +453,8 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   - **Known cost: two of one user's devices can trade epochs.** Trust decisions aren't synced
     between a user's devices, so the phone may have approved a device the laptop hasn't. Each then
     sees the other's latest epoch as sealed to the wrong set, and each send from the other device
-    makes a new epoch. That costs envelopes (and counts against the 60 new epochs per 10 minutes),
-    never a message: every epoch opens on every device it was sealed to. It stops when both make
+    makes a new epoch. That costs envelopes (and counts against the limits above), never a
+    message: every epoch opens on every device it was sealed to. It stops when both make
     the same decisions. Accepted by the user (2026-12-16) rather than building trust syncing; a test
     shows it (`epochs.attacks.test.ts`).
   - **What a new device sees:** messages sent while it waits for approval aren't sealed to it, so it
@@ -448,9 +464,9 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     device whose clock is up to a day behind may use another device's key up to that much past the
     week; a clock further off only makes new epochs sooner. Neither loses a message.
   - Tests: `features/messages/epochs.attacks.test.ts` ("rotation"), `send.test.ts` (a replaced key),
-    `devices/trust.test.ts` (`kemKeysOf`), the server's `messages.attacks.test.ts` (an older key)
-    and `epochs.attacks.test.ts` (members, counts, a removed device), and 12 canaries
-    ("Rotation:").
+    `devices/trust.test.ts` (`kemKeysOf`, `syncDevices`), the server's `messages.attacks.test.ts`
+    (an older key), `epochs.attacks.test.ts` (members, counts, device ids, limits, a removed device)
+    and `requests.test.ts` (the group cap), and 12 canaries ("Rotation:") and 10 ("Scale:").
 - **Server features that read message text move into the browser** (chat-list previews, request
   previews, anything else that reads a body today).
 

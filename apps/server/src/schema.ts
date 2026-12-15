@@ -55,6 +55,11 @@ export const typeDefs = /* GraphQL */ `
     createdAt: String!
   }
 
+  type MemberDevices {
+    userId: ID!
+    deviceIds: [ID!]!
+  }
+
   type MyKeyEpoch {
     "The latest epoch that every recipient has an envelope for. Messages can be sent under this one only."
     latest: KeyEpoch
@@ -64,6 +69,8 @@ export const typeDefs = /* GraphQL */ `
     next: Int!
     "Who is in the chat now: a new epoch is sealed to their devices."
     members: [ID!]!
+    "Per member, the ids of their devices a new epoch could be sealed to now (active, with a KEM key)."
+    devices: [MemberDevices!]!
   }
 
   input KeyEnvelopeInput {

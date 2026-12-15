@@ -4,7 +4,7 @@ import { createClient, type Client as WsClient } from 'graphql-ws';
 import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/db.js';
-import { requestLimiter } from '../src/services/conversations.js';
+import { MAX_GROUP_MEMBERS, requestLimiter } from '../src/services/conversations.js';
 import {
   Client,
   RESPOND_TO_INVITE,
@@ -741,6 +741,80 @@ describe('inviting more people', () => {
     expect(code(await alice.gql(ADD, { c: group.id, u: ['carol'] }))).toBe('FORBIDDEN');
     expect(code(await alice.gql(CREATE, { n: 'Another', u: ['carol'] }))).toBe('FORBIDDEN');
     expect(ok(await carol.gql(INVITES)).data!.invites).toEqual([]);
+  });
+});
+
+describe('the group size cap (64 people: every member’s devices get each key)', () => {
+  /** `n` people straight into the database (signing each up would be slow), named `extraN`. */
+  async function extras(n: number, from = 0): Promise<{ id: string; username: string }[]> {
+    const rows = Array.from({ length: n }, (_, i) => ({
+      username: `extra${from + i}`,
+      displayName: `Extra ${from + i}`,
+      email: `extra${from + i}@test.dev`,
+      passwordHash: 'x',
+    }));
+    await prisma.user.createMany({ data: rows });
+    return prisma.user.findMany({
+      where: { username: { in: rows.map((r) => r.username) } },
+      select: { id: true, username: true },
+    });
+  }
+  const fill = (conversationId: string, users: { id: string }[]) =>
+    prisma.conversationMember.createMany({
+      data: users.map((u) => ({ conversationId, userId: u.id })),
+    });
+
+  it('a new group can invite up to 63 others, not 64', async () => {
+    const { alice } = await people('alice');
+    const others = await extras(MAX_GROUP_MEMBERS);
+    const tooMany = await alice.gql(CREATE, { n: 'Big', u: others.map((o) => o.username) });
+    expect(code(tooMany)).toBe('CONFLICT');
+    expect(tooMany.errors?.[0]?.extensions?.reason).toBe('GROUP_FULL');
+    expect(message(tooMany)).toMatch(/up to 64 people/);
+    expect(await prisma.conversation.count({ where: { type: 'GROUP' } })).toBe(0);
+    requestLimiter.clear();
+    const fits = await alice.gql(CREATE, { n: 'Big', u: others.slice(1).map((o) => o.username) });
+    ok(fits);
+    expect(fits.data!.createGroup.invites).toHaveLength(MAX_GROUP_MEMBERS - 1);
+  });
+
+  it('inviting more counts members and open invites together', async () => {
+    const { alice } = await people('alice', 'bob');
+    const group = ok(await alice.gql(CREATE, { n: 'G', u: ['bob'] })).data!.createGroup;
+    await fill(group.id, await extras(MAX_GROUP_MEMBERS - 3)); // alice + 61 = 62, bob invited = 63
+    const two = await extras(2, 100);
+    const over = await alice.gql(ADD, { c: group.id, u: two.map((u) => u.username) });
+    expect(over.errors?.[0]?.extensions?.reason).toBe('GROUP_FULL');
+    ok(await alice.gql(ADD, { c: group.id, u: [two[0]!.username] })); // the 64th
+  });
+
+  it('fails: joining a group that is already full (from before the cap), and nothing changes', async () => {
+    const { alice, bob } = await people('alice', 'bob');
+    const group = ok(await alice.gql(CREATE, { n: 'G', u: ['bob'] })).data!.createGroup;
+    await fill(group.id, await extras(MAX_GROUP_MEMBERS - 1)); // 64 members, bob still invited
+    const joined = await bob.gql(RESPOND_TO_INVITE, { c: group.id, accept: true });
+    expect(joined.errors?.[0]?.extensions?.reason).toBe('GROUP_FULL');
+    expect(await prisma.conversationMember.count({ where: { conversationId: group.id } })).toBe(
+      MAX_GROUP_MEMBERS,
+    );
+    // The invite is still open: someone leaving makes room.
+    await prisma.conversationMember.deleteMany({
+      where: { conversationId: group.id, user: { username: 'extra0' } },
+    });
+    ok(await bob.gql(RESPOND_TO_INVITE, { c: group.id, accept: true }));
+  });
+
+  it('two joining at once for the last place: one gets in', async () => {
+    const { alice, bob, carol } = await people('alice', 'bob', 'carol');
+    const group = ok(await alice.gql(CREATE, { n: 'G', u: ['bob', 'carol'] })).data!.createGroup;
+    await fill(group.id, await extras(MAX_GROUP_MEMBERS - 2)); // 63 members
+    const both = await Promise.all(
+      [bob, carol].map((c) => c.gql(RESPOND_TO_INVITE, { c: group.id, accept: true })),
+    );
+    expect(both.filter((r) => !r.errors)).toHaveLength(1);
+    expect(await prisma.conversationMember.count({ where: { conversationId: group.id } })).toBe(
+      MAX_GROUP_MEMBERS,
+    );
   });
 });
 

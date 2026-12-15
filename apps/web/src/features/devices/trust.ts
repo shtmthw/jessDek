@@ -44,6 +44,8 @@ let fetchDevices: (userId: string) => Promise<Device[]> = async (userId) =>
 const inflight = new Map<string, Promise<void>>();
 const fetchedAt = new Map<string, number>();
 const missed = new Set<string>();
+/** userId → the server's recipient-device list (`syncDevices`) last brought in for them. */
+const synced = new Map<string, string>();
 const listeners = new Set<() => void>();
 let channel: BroadcastChannel | null = null;
 
@@ -250,6 +252,7 @@ export function stopTrust(): void {
   loading = null;
   inflight.clear();
   fetchedAt.clear();
+  synced.clear();
   missed.clear();
   channel?.close();
   channel = null;
@@ -356,13 +359,15 @@ export async function kemKeyFor(userId: string, deviceId: string): Promise<Uint8
 /**
  * Every device of `userId` this browser would encrypt to (chat messages' epoch keys, CRYPTO.md §3):
  * trusted, listed, never changed, and with a KEM key whose signature checked out. This device
- * counts when it's `userId`'s. Looks at their list first (throttled), so the answer is current.
+ * counts when it's `userId`'s. Looks at their list first (throttled), so the answer is current,
+ * unless `fetch: false` (the caller brought it up to date with `syncDevices`).
  */
 export async function kemKeysOf(
   userId: string,
+  { fetch = true }: { fetch?: boolean } = {},
 ): Promise<{ deviceId: string; kemPublicKey: Uint8Array }[]> {
   if (!owner) return [];
-  await refresh(userId).catch(() => undefined);
+  if (fetch) await refresh(userId).catch(() => undefined);
   const own = getDevice();
   const out = new Map<string, Uint8Array>();
   for (const [deviceId, entry] of Object.entries((await store()).people[userId] ?? {}))
@@ -371,6 +376,43 @@ export async function kemKeysOf(
   if (own?.userId === userId && own.kemPublicKey && own.kemPublished)
     out.set(own.deviceId, own.kemPublicKey);
   return [...out].map(([deviceId, kemPublicKey]) => ({ deviceId, kemPublicKey }));
+}
+
+/**
+ * Brings this browser's view of some people's devices up to date before a send, from the server's
+ * list of their devices that could be recipients now (ids only, from `myKeyEpoch`). Someone is
+ * fetched only when that list names a device this browser doesn't hold a KEM key for, or leaves out
+ * one it still counts: a send in a steady chat fetches nobody, and a device added or removed
+ * anywhere is seen on the very next send, with no throttle. A list that still differs after a
+ * fetch (a KEM key whose signature failed, say) isn't fetched again until it changes.
+ */
+export async function syncDevices(lists: { userId: string; deviceIds: string[] }[]): Promise<void> {
+  if (!owner) return;
+  const ownId = getDevice()?.deviceId;
+  const people = (await store()).people;
+  await Promise.all(
+    lists.map(async ({ userId, deviceIds }) => {
+      const listed = deviceIds
+        .filter((id) => id !== ownId)
+        .sort()
+        .join(',');
+      if (synced.get(userId) === listed) return;
+      const known = people[userId];
+      const held = Object.entries(known ?? {})
+        .filter(([id, e]) => id !== ownId && !e.removed && e.kemPublicKey)
+        .map(([id]) => id)
+        .sort()
+        .join(',');
+      if (!known || held !== listed) {
+        try {
+          await refresh(userId, { force: true });
+        } catch {
+          return; // not marked synced: the next send asks again
+        }
+      }
+      synced.set(userId, listed);
+    }),
+  );
 }
 
 /** Whether a transfer with that device may go ahead (the same rule as `keyFor`). */

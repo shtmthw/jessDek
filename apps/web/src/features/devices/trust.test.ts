@@ -27,6 +27,7 @@ import {
   setStrict,
   startTrust,
   stopTrust,
+  syncDevices,
   verify,
 } from './trust';
 
@@ -348,6 +349,65 @@ describe('the trust store', () => {
     listed = listed.filter((d) => d.id !== 'b1');
     await refresh('bob', { force: true });
     expect(await ids()).toEqual([]);
+  });
+
+  it('syncDevices: fetches only people whose server list differs from what this browser holds', async () => {
+    const ids = async (u: string) =>
+      (await kemKeysOf(u, { fetch: false })).map((d) => d.deviceId).sort();
+    listed = [withKem('bob', 'b1', 1, 101), withKem('carol', 'c1', 3, 103)];
+    const lists = () =>
+      ['bob', 'carol'].map((userId) => ({
+        userId,
+        deviceIds: listed.filter((d) => d.userId === userId).map((d) => d.id),
+      }));
+
+    await syncDevices(lists()); // first look at both
+    expect(fetches.sort()).toEqual(['bob', 'carol']);
+    expect(await ids('bob')).toEqual(['b1']);
+
+    // A steady chat: send after send, nobody is fetched, throttle or not.
+    fetches = [];
+    vi.useFakeTimers({ now: Date.now() + REFRESH_MIN_MS * 10, toFake: ['Date'] });
+    try {
+      for (let i = 0; i < 5; i++) await syncDevices(lists());
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fetches).toEqual([]);
+
+    // Bob's device signs out: seen on the very next send, within the throttle, and only Bob fetched.
+    listed = listed.filter((d) => d.id !== 'b1');
+    await syncDevices(lists());
+    expect(fetches).toEqual(['bob']);
+    expect(await ids('bob')).toEqual([]);
+
+    // Carol adds one: fetched once; it waits for approval like any new device.
+    fetches = [];
+    listed.push(withKem('carol', 'c2', 4, 104, { createdAt: '2026-12-05T11:00:00Z' }));
+    await syncDevices(lists());
+    expect(fetches).toEqual(['carol']);
+    expect(await ids('carol')).toEqual(['c1']);
+    // Still pending, so still not held as a recipient: not fetched again for the same list.
+    await syncDevices(lists());
+    expect(fetches).toEqual(['carol']);
+  });
+
+  it('syncDevices: a KEM key that fails its check isn’t fetched on every send', async () => {
+    listed = [withKem('bob', 'b1', 1, 101), withKem('bob', 'b2', 2, 102, { signedBy: 7 })];
+    const lists = [{ userId: 'bob', deviceIds: ['b1', 'b2'] }];
+    await syncDevices(lists);
+    await syncDevices(lists);
+    await syncDevices(lists);
+    expect(fetches).toEqual(['bob']);
+    expect((await kemKeysOf('bob', { fetch: false })).map((d) => d.deviceId)).toEqual(['b1']);
+  });
+
+  it('fails: syncDevices trusts nothing the server lists that this browser hasn’t checked', async () => {
+    listed = [withKem('bob', 'b1', 1, 101)];
+    await syncDevices([{ userId: 'bob', deviceIds: ['b1'] }]);
+    // The id list names a device the devices query doesn't back up: nothing new is sealed to.
+    await syncDevices([{ userId: 'bob', deviceIds: ['b1', 'b9'] }]);
+    expect((await kemKeysOf('bob', { fetch: false })).map((d) => d.deviceId)).toEqual(['b1']);
   });
 
   it('historyKeyFor: a removed device that was trusted still checks its old messages', async () => {

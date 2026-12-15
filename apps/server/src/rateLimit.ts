@@ -7,22 +7,22 @@ export class RateLimiter {
     private readonly windowMs: number,
   ) {}
 
-  /** Returns false when `key` is over its limit. */
-  allow(key: string): boolean {
+  /** Returns false when `cost` more hits would take `key` over its limit. */
+  allow(key: string, cost = 1): boolean {
     const now = Date.now();
     if (this.hits.size > 10_000) this.prune(now);
     const entry = this.hits.get(key);
-    return !entry || entry.resetAt <= now || entry.count < this.max;
+    return !entry || entry.resetAt <= now || entry.count + cost <= this.max;
   }
 
-  /** Record one hit for `key`. */
-  hit(key: string): void {
+  /** Record `cost` hits (one by default) for `key`. */
+  hit(key: string, cost = 1): void {
     const now = Date.now();
     const entry = this.hits.get(key);
     if (!entry || entry.resetAt <= now) {
-      this.hits.set(key, { count: 1, resetAt: now + this.windowMs });
+      this.hits.set(key, { count: cost, resetAt: now + this.windowMs });
     } else {
-      entry.count += 1;
+      entry.count += cost;
     }
   }
 

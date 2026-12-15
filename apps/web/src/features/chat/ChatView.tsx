@@ -30,6 +30,7 @@ import { Button, buttonClass } from '@/components/Button';
 import { Menu, MenuItem, MenuSeparator } from '@/components/Menu';
 import { Skeleton } from '@/components/Skeleton';
 import { refreshDevices } from '@/features/devices';
+import { DeviceError } from '@/features/devices/api';
 import { DeviceNotices } from '@/features/devices/DeviceNotices';
 import { useMediaConfig } from '@/features/media/config';
 import { PrepareError, type PreparedAttachment } from '@/features/media/prepare';
@@ -449,8 +450,12 @@ function ChatScreen({ id }: { id: string }) {
       applyMessage(client, viewer.id, sent.sendMessage);
       if (prepared) await keepFiles(prepared, id);
     } catch (err) {
+      // Keys that can't be made (too many devices in the chat, or too many new keys for now) say
+      // why; other key errors aren't worded for people.
       const message =
-        err instanceof PrepareError
+        err instanceof PrepareError ||
+        (err instanceof DeviceError &&
+          (err.code === 'TOO_MANY_DEVICES' || err.code === 'RATE_LIMITED'))
           ? err.message
           : (err as { graphQLErrors?: Array<{ message: string }> }).graphQLErrors?.[0]?.message;
       if (message) toast.error(message);

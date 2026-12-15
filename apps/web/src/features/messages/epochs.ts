@@ -7,6 +7,7 @@ import {
   onDeviceChange,
   onTrustChange,
   signMessage,
+  syncDevices,
 } from '@/features/devices';
 import {
   ADD_KEY_ENVELOPES,
@@ -14,6 +15,7 @@ import {
   KEY_EPOCH,
   MY_KEY_EPOCH,
   type KeyEpochData,
+  type MyKeyEpochData,
 } from '@/lib/gql';
 import { onSignOut } from '@/lib/sessionHooks';
 import type { AnnouncedRecipient, EpochPlace, Recipient } from './epochKeys';
@@ -159,14 +161,20 @@ export function epochKey(
 
 /**
  * Every device this browser would seal to in a chat: members' trusted devices with KEM keys.
- * `memberIds` comes from the server at the moment of sending (`myKeyEpoch`), never a cached list.
+ * `mine` is the server's answer at the moment of sending (`myKeyEpoch`), never a cached list: its
+ * members, and their device ids, which say whose devices to fetch again (only those that changed).
  */
-async function recipientsFor(memberIds: string[]): Promise<Recipient[]> {
+async function recipientsFor(
+  mine: Pick<MyKeyEpochData, 'members' | 'devices'>,
+): Promise<Recipient[]> {
   const device = me();
-  const people = [...new Set([device.userId, ...memberIds])];
+  await syncDevices(mine.devices);
+  const people = [...new Set([device.userId, ...mine.members])];
   const lists = await Promise.all(
     people.map(async (userId) =>
-      (await kemKeysOf(userId)).map((d) => ({ userId, ...d }) satisfies Recipient),
+      (await kemKeysOf(userId, { fetch: false })).map(
+        (d) => ({ userId, ...d }) satisfies Recipient,
+      ),
     ),
   );
   const recipients = lists.flat();
@@ -190,7 +198,13 @@ async function create(
   recipients: Recipient[],
 ): Promise<OpenedEpoch> {
   const device = me();
-  const { makeEpoch } = await import('./epochKeys');
+  const { makeEpoch, MAX_RECIPIENTS } = await import('./epochKeys');
+  if (recipients.length > MAX_RECIPIENTS)
+    throw new DeviceError(
+      `This chat has ${recipients.length} devices, and a key can reach at most ${MAX_RECIPIENTS}. ` +
+        'Ask people to sign out of browsers they no longer use.',
+      'TOO_MANY_DEVICES',
+    );
   const place: EpochPlace = {
     conversationId,
     ownerId: device.userId,
@@ -257,7 +271,7 @@ export function sendingEpoch(
         ? await (opened.get(id(conversationId, device.userId, latest.number)) ??
             open(conversationId, device.userId, latest.number, latest).catch(() => null))
         : null;
-      const recipients = await recipientsFor(mine.members);
+      const recipients = await recipientsFor(mine);
       if (current && stillCurrent(current, recipients, mine.sent, after)) return current;
       try {
         return await create(conversationId, mine.next, recipients);
