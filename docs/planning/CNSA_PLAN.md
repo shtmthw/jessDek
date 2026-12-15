@@ -42,6 +42,7 @@
 | CI on Dev (report question 10) | **No**: Dev gets lots of commits, and CI runs on master pushes and pull requests; confirmed 2026-12-06 |
 | A tab on an old handshake version (report question 9) | **"Please reload"**: a version notice tells the out-of-date side, which shows a banner with Reload; still a failed handshake, no downgrade, handshake version unchanged (4); confirmed 2026-12-06 |
 | Crypto canaries in CI (report question 11) | **Yes, before the tests**: CI runs every deliberate break first and only then the test suite; about 24 minutes (23.7 measured locally for all 60 breaks, time-capped runs only); confirmed 2026-12-06 |
+| Shape of the message keys | **One epoch key per user per chat, shared by all of that user's trusted devices**, not one per device. It changes whenever that user adds or removes a device (and in a group when someone leaves); the device stays named by the AAD and the signature (CRYPTO.md §3); decided 2026-12-16 |
 | The device key's seed in IndexedDB (report question 8) | **Accepted until WebCrypto has ML-DSA**, same path as question 7; then a non-extractable key. Future agents check WebCrypto for ML-KEM-1024 and ML-DSA-87 at the start of crypto work (CLAUDE.md, CRYPTO.md §1); confirmed 2026-12-06 |
 
 **Consequence to know:** with "ask" plus "delete on sign-out", each time someone signs out and back

@@ -149,13 +149,19 @@ export type MessageField = 'body' | 'attachment' | 'envelope' | 'reaction' | 'ed
 export interface MessagePlace {
   conversationId: string;
   messageId: string;
-  /** The sending user, and which of their devices sealed it. */
+  /**
+   * The sending user, and which of their devices sealed it. All of a user's trusted devices share
+   * one key per chat (CRYPTO.md §3), so the key doesn't tell them apart: this does.
+   */
   senderId: string;
   deviceId: string;
   field: MessageField;
   /** Which attachment, from 0. Always 0 for the body. */
   position: number;
-  /** The generation of the key it's sealed under. */
+  /**
+   * The generation of the sender's key for this chat. It goes up whenever the sender adds or removes
+   * a device, and in a group whenever someone leaves.
+   */
   epoch: number;
 }
 
@@ -202,7 +208,9 @@ export interface MessageAead {
  * message code encrypts with this, never with `aes256gcm` directly, under a key from
  * `kdf('message', …)`.
  *
- * The caller still owns the nonce: the same key must never see the same one twice.
+ * The caller still owns the nonce: the same key must never see the same one twice. The key is shared
+ * by all of the sender's devices, so the nonce is never a counter: use 12 random bytes per message, or
+ * a key for each message (CRYPTO.md §3).
  */
 export async function messageCipher(key: Uint8Array, native?: boolean): Promise<MessageAead> {
   const aead = await aes256gcm(key, native);

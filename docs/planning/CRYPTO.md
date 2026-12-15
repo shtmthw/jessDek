@@ -185,6 +185,19 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   a message can't equal one derived for a transfer, even from the same secret. Each message is signed
   by the sending device with ML-DSA-87 (the device keys from phase C), so the server can't alter or
   forge one.
+- **One key per user per chat, shared by all of that user's trusted devices** (the user's decision,
+  2026-12-16: not one key per device). Each member of a chat sends under their own epoch key for
+  that chat, and every trusted device of theirs holds the same one. It reaches each device, the
+  member's own and every recipient's, by the KEM to that device's published key. A device never makes
+  a key of its own for a chat.
+  - **The key changes, as a new epoch, whenever its user adds or removes a device**, and in a group
+    whenever someone leaves or is removed (below). The new key goes only to the devices trusted at
+    that moment.
+  - **The device is still named**, because the key no longer says which device sealed a message:
+    the device id is in the AAD, and the device's ML-DSA-87 key signs the message.
+  - **The nonce is never a counter.** Devices that share a key can't share a counter, so two of
+    them would repeat a nonce under one key. Use 12 random bytes from the secure generator for each
+    message, or derive a key for each message from the epoch key and the message's place.
 - **Every encryption carries AAD, on top of the ciphertext.** Each AES-256-GCM call for a message
   passes additional authenticated data (bytes GCM checks but doesn't encrypt) that names its
   context, so a ciphertext moved anywhere else fails to decrypt, even though the server stores and
@@ -218,7 +231,7 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   `test/messageIds.attacks.test.ts`). Once messages are sealed, "the same" must compare the sealed
   bytes.
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
-  what comes after.
+  what comes after: every remaining member's key changes, since the one who left held them all.
 - **Server features that read message text move into the browser** (chat-list previews, request
   previews, anything else that reads a body today).
 
