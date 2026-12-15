@@ -36,6 +36,7 @@ const message: Message = {
   epoch: 1,
   sealedBody: 'c2VhbGVk',
   signature: 'c2lnbmVk',
+  replyToId: null,
   createdAt: '2026-11-19T10:00:00.000Z',
   sender: bob,
   attachments: [],

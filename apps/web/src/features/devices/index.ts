@@ -13,6 +13,7 @@ export {
   deviceIdForConnection,
   getDevice,
   kemDecapsulate,
+  nextMessageSeq,
   onConnectionAck,
   onDeviceChange,
   retireDevice,
@@ -22,6 +23,8 @@ export {
   approve,
   devicesFor,
   fingerprintFor,
+  historyKeyFor,
+  isPending,
   isStrict,
   isTrusted,
   kemKeyFor,
@@ -48,6 +51,12 @@ export function startDevices(userId: string): void {
   const ready = startDevice(userId);
   if (started === userId) return;
   started = userId;
+  // Right after sign-in, not on the first message: the suite and the worker that checks and opens
+  // messages load now, so the first chat doesn't wait for them (CRYPTO.md §3, step 6).
+  void import('@/features/messages/open').then(
+    (m) => m.preload(),
+    () => undefined,
+  );
   // This browser sees its own account first, now: the devices you have at sign-in are trusted,
   // and one you add later (another browser signing in) is pending here until you approve it.
   void ready.then((device) => (device ? refresh(userId) : undefined)).catch(() => undefined);

@@ -49,7 +49,12 @@ WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.t
                     'src/features/media/serve.attacks.test.ts', 'src/features/devices/trust.test.ts',
                     'src/features/messages/epochKeys.attacks.test.ts',
                     'src/features/messages/epochs.attacks.test.ts',
-                    'src/features/messages/seal.attacks.test.ts'])
+                    'src/features/messages/seal.attacks.test.ts',
+                    'src/features/messages/open.attacks.test.ts',
+                    'src/features/messages/openWorker.test.ts',
+                    'src/features/messages/send.test.ts',
+                    'src/features/messages/files.test.ts',
+                    'src/features/messages/rules.test.ts'])
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
                           'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts',
                           'test/epochs.attacks.test.ts', 'test/messages.attacks.test.ts'])
@@ -76,6 +81,12 @@ EPOCHS = 'apps/web/src/features/messages/epochs.ts'
 SERVER_EPOCHS = 'apps/server/src/services/epochs.ts'
 SEAL = 'apps/web/src/features/messages/seal.ts'
 PAYLOAD = 'apps/web/src/features/messages/payload.ts'
+OPEN = 'apps/web/src/features/messages/open.ts'
+OPENER = 'apps/web/src/features/messages/opener.ts'
+OPEN_WORKER = 'apps/web/src/features/messages/openWorker.ts'
+FILES = 'apps/web/src/features/messages/files.ts'
+SEND = 'apps/web/src/features/messages/send.ts'
+RULES = 'apps/web/src/features/messages/rules.ts'
 
 MUTATIONS = [
     ('Encryption becomes a no-op (plaintext on the wire)', WEB, [
@@ -137,7 +148,11 @@ MUTATIONS = [
     ('The signatures and key leave out the request id', WEB, [
         (SECURE, "'jessdek media handshake v4',\n    requestId,", "'jessdek media handshake v4',\n    (void requestId, 'any'),")]),
     ('A pending (unapproved) device is trusted', WEB, [
-        (TRUST, "entry.state === 'trusted'", "entry.state !== 'rejected'")]),
+        (TRUST, "entry !== undefined && entry.state === 'trusted'",
+         "entry !== undefined && entry.state !== 'rejected'")]),
+    ('History: a pending (unapproved) sender device is trusted to open messages', WEB, [
+        (TRUST, "entry && entry.state === 'trusted' && !entry.keyChanged ?",
+         "entry && entry.state !== 'rejected' && !entry.keyChanged ?")]),
     ('A changed key under a known device id replaces the old one', WEB, [
         (TRUST, '    const first = !entry.keyChanged;\n    entry.keyChanged = true;',
          '    const first = !entry.keyChanged;\n    entry.publicKey = key;')]),
@@ -337,7 +352,7 @@ MUTATIONS = [
     ('Epoch keys: an envelope’s binding leaves out the recipient device', WEB, [
         (EPOCH_KEYS, '    userId,\n    deviceId,\n  );', "    userId,\n    (void deviceId, ''),\n  );")]),
     ('Epochs: the maker is looked up under the owner the server claims', WEB, [
-        (EPOCHS, '    await keyFor(ownerId, row.creatorDeviceId),', '    await keyFor(row.userId, row.creatorDeviceId),')]),
+        (EPOCHS, '    await historyKeyFor(ownerId, row.creatorDeviceId),', '    await historyKeyFor(row.userId, row.creatorDeviceId),')]),
     ('Epochs: an epoch is sent under whatever devices it was sealed to', WEB, [
         (EPOCHS, 'if (current && sameRecipients(current.recipients, recipients)) return current;',
          'if (current) return (void sameRecipients, current);')]),
@@ -406,6 +421,74 @@ MUTATIONS = [
         (APP, '      validate: limitedValidate,\n', '')]),
     ('WebSocket: no cap on sockets per account', SERVER, [
         (APP, 'if (open >= MAX_SOCKETS_PER_USER) {', 'if (false as boolean) {')]),
+    # Opening a stored message (message encryption step 6): open.attacks.test.ts, openWorker.test.ts,
+    # rules.test.ts, send.test.ts, files.test.ts and the trust store's tests.
+    ('Open: the signature isn’t checked before a message is opened', WEB, [
+        (OPEN, '    await opener.verify(where, stored, senderKey);', '    void opener.verify;')]),
+    ('Open: the worker doesn’t check the signature', WEB, [
+        (OPEN_WORKER, '      verifyMessage(job.where, job.stored, job.senderKey);', '      void verifyMessage;')]),
+    ('Open: the same code on the main thread doesn’t check the signature', WEB, [
+        (OPENER, "    if (job.op === 'verify') return void verifyMessage(job.where, job.stored, job.senderKey);",
+         "    if (job.op === 'verify') return void verifyMessage;")]),
+    ('Open: the worker keeps the epoch key it was given', WEB, [
+        (OPEN_WORKER, '        job.epochKey.fill(0);\n', '')]),
+    ('Open: a device’s messages stay hidden after it is approved', WEB, [
+        (OPEN, "const maySettle = (s: Shown) => !s.ok && s.reason !== 'UNSHOWABLE';",
+         'const maySettle = (_s: Shown) => false;')]),
+    ('Open: a message that can never be valid is looked at again', WEB, [
+        (OPEN, "const maySettle = (s: Shown) => !s.ok && s.reason !== 'UNSHOWABLE';",
+         'const maySettle = (s: Shown) => !s.ok;')]),
+    ('Open: a kept answer is used for a row with another reply link', WEB, [
+        (OPEN, "    m.replyToId ?? '',\n", '')]),
+    ('Open: a kept answer is used for a row with other sealed bytes', WEB, [
+        (OPEN, '    m.signature,\n    m.sealedBody,\n', '')]),
+    ('Open: what was opened is kept after sign-out', WEB, [
+        (OPEN, 'onSignOut(() => {\n  entries.clear();\n', 'onSignOut(() => {\n')]),
+    ('Open: decrypted text isn’t checked', WEB, [
+        (OPEN, '    const body = checkBody(opened.body);', '    const body = opened.body;')]),
+    ('Open: decrypted file details aren’t checked', WEB, [
+        (OPEN, '        ...checkAttachment(kind, details),', '        ...details,')]),
+    ('Open: a message that opens to nothing is shown', WEB, [
+        (OPEN, "    if (!body.text && list.length === 0) return refused('UNSHOWABLE');\n", '')]),
+    ('History: any known device checks old messages', WEB, [
+        (TRUST, "  return entry && entry.state === 'trusted' && !entry.keyChanged ? entry.publicKey : null;",
+         '  return entry ? entry.publicKey : null;')]),
+    ('History: a device whose key changed checks old messages', WEB, [
+        (TRUST, "  return entry && entry.state === 'trusted' && !entry.keyChanged ? entry.publicKey : null;",
+         "  return entry && entry.state === 'trusted' ? entry.publicKey : null;")]),
+    ('History: a removed contact’s old messages stop checking', WEB, [
+        (TRUST, "  return entry && entry.state === 'trusted' && !entry.keyChanged ? entry.publicKey : null;",
+         "  return entry && entry.state === 'trusted' && !entry.keyChanged && !entry.removed\n    ? entry.publicKey\n    : null;")]),
+    ('Rules: text of any length is shown', WEB, [
+        (RULES, "  if (text.length > MAX_TEXT) refuse('text too long');\n", '')]),
+    ('Rules: a file hash of any shape is accepted', WEB, [
+        (RULES, "  if (!DIGEST.test(a.digest)) refuse('file hash');\n", '')]),
+    ('Rules: a photo of any type is accepted', WEB, [
+        (RULES, "    if (!IMAGE_TYPES.has(a.mimeType)) refuse('photo type');\n", '')]),
+    ('Rules: a photo can carry a video’s details', WEB, [
+        (RULES, "    if (a.durationMs !== null || a.posterDigest !== null || a.posterMime !== null)\n      refuse('photo with a video’s details');\n", '')]),
+    ('Rules: a video’s poster hash isn’t checked', WEB, [
+        (RULES, "  if (a.posterDigest === null || !DIGEST.test(a.posterDigest)) refuse('poster hash');\n", '')]),
+    ('Rules: a file name keeps any length', WEB, [
+        (RULES, '      .slice(0, MAX_NAME) || fallback', '      || fallback')]),
+    ('Send: a retry seals the message again', WEB, [
+        (SEND, '  if (done) return done.fields;\n', '')]),
+    ('Send: the text goes out in the clear', WEB, [
+        (SEND, '    sealedBody: toBase64(sealed.sealedBody),', '    sealedBody: toBase64(new TextEncoder().encode(text)),')]),
+    ('Send: a message is remembered as sent whatever the server stored', WEB, [
+        (SEND, '    stored.sealedBody !== own.fields.sealedBody ||\n    stored.signature !== own.fields.signature ||\n', '')]),
+    ('Media: a request is answered with a file of another chat (already opened)', WEB, [
+        (FILES, '  if (known) return known.conversationId === conversationId ? hashOf(known.file, part) : undefined;',
+         '  if (known) return hashOf(known.file, part);')]),
+    ('Media: a request is answered with a file of another chat (just fetched)', WEB, [
+        (FILES, '  return opened?.conversationId === conversationId ? hashOf(opened.file, part) : undefined;',
+         '  return opened && hashOf(opened.file, part);')]),
+    ('Media: a poster request is answered with the file’s hash', WEB, [
+        (FILES, "  part === 'POSTER' ? (file.posterDigest ?? undefined) : file.digest;",
+         '  file.digest;')]),
+    ('Messages: the message of any attachment is given to anyone', SERVER, [
+        (MESSAGES, '  await requireMember(userId, attachment.message.conversationId);\n  return prisma.message.findUniqueOrThrow({',
+         '  return prisma.message.findUniqueOrThrow({')]),
 ]
 
 

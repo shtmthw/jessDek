@@ -2,22 +2,25 @@ import { Image as ImageIcon, Video, X } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import { cn } from '@/lib/cn';
 import type { ReplyTo } from '@/lib/gql';
-import { detailsOf, textOf } from '@/features/messages/unopened';
+import type { ShownFile } from '@/features/messages/open';
+import { useShown } from '@/features/messages/useShown';
 import { blurDataUrl, useMediaUrl } from '../media/MediaTile';
 import { describeQuote, readableColor } from './quote';
 
 /** A small square of the quoted photo or video: the real picture if it's here, else its blur. */
 function Thumb({
   media,
+  file,
   className,
 }: {
   media: ReplyTo['attachments'][number];
+  /** What opening the quote found about it: its hashes are sealed, so none until then. */
+  file: ShownFile | null;
   className?: string;
 }) {
-  const details = detailsOf(media); // sealed until step 6 opens it
-  const digest = media.kind === 'VIDEO' ? (details.posterDigest ?? undefined) : details.digest;
+  const digest = media.kind === 'VIDEO' ? (file?.posterDigest ?? undefined) : file?.digest;
   // Only ever reads a file already on this device; a quote never starts a download.
-  const url = useMediaUrl(digest, null, true) ?? blurDataUrl(details.thumbhash);
+  const url = useMediaUrl(digest, null, true) ?? blurDataUrl(file?.thumbhash ?? null);
   return (
     <span
       aria-hidden
@@ -46,19 +49,23 @@ function KindIcon({ kind }: { kind: 'IMAGE' | 'VIDEO' }) {
  */
 export function ReplyQuote({
   quote,
+  conversationId,
   viewerId,
   mine,
   onJump,
   className,
 }: {
   quote: ReplyTo;
+  /** The chat the quote is shown in: the place its message is checked and opened for. */
+  conversationId: string;
   viewerId: string;
   /** The reply bubble is yours (accent coloured). */
   mine: boolean;
   onJump?: () => void;
   className?: string;
 }) {
-  const { name, text, media } = describeQuote(quote, viewerId);
+  const shown = useShown(conversationId, quote);
+  const { name, text, caption, media, file } = describeQuote(quote, viewerId, shown);
   const color = readableColor(quote.sender.avatarColor);
   return (
     <button
@@ -103,12 +110,12 @@ export function ReplyQuote({
             mine ? 'text-mine-foreground/85' : 'text-muted-foreground',
           )}
         >
-          {media && !textOf(quote).trim() ? <KindIcon kind={media.kind} /> : null}
+          {media && !caption ? <KindIcon kind={media.kind} /> : null}
           {text}
         </span>
       </span>
       {media ? (
-        <Thumb media={media} className="m-1 size-10 self-center rounded-lg" />
+        <Thumb media={media} file={file} className="m-1 size-10 self-center rounded-lg" />
       ) : (
         <span className="w-1.5 shrink-0" />
       )}
@@ -119,14 +126,17 @@ export function ReplyQuote({
 /** "Replying to Bob" above the message box, with a way out. */
 export function ReplyBar({
   quote,
+  conversationId,
   viewerId,
   onCancel,
 }: {
   quote: ReplyTo;
+  conversationId: string;
   viewerId: string;
   onCancel: () => void;
 }) {
-  const { name, text, media } = describeQuote(quote, viewerId);
+  const shown = useShown(conversationId, quote);
+  const { name, text, caption, media, file } = describeQuote(quote, viewerId, shown);
   return (
     <div className="flex items-stretch gap-2 px-1.5 pt-1.5" data-reply-bar>
       <div className="flex min-w-0 flex-1 items-stretch gap-2.5 overflow-hidden rounded-2xl bg-muted/70 dark:bg-muted">
@@ -146,11 +156,13 @@ export function ReplyBar({
             </span>
           </p>
           <p className="truncate text-[13px] leading-[18px] text-foreground/80">
-            {media && !textOf(quote).trim() ? <KindIcon kind={media.kind} /> : null}
+            {media && !caption ? <KindIcon kind={media.kind} /> : null}
             {text}
           </p>
         </div>
-        {media ? <Thumb media={media} className="my-1 size-9 self-center rounded-lg" /> : null}
+        {media ? (
+          <Thumb media={media} file={file} className="my-1 size-9 self-center rounded-lg" />
+        ) : null}
       </div>
       <button
         type="button"

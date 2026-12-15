@@ -33,7 +33,9 @@ import { refreshDevices } from '@/features/devices';
 import { DeviceNotices } from '@/features/devices/DeviceNotices';
 import { useMediaConfig } from '@/features/media/config';
 import { PrepareError, type PreparedAttachment } from '@/features/media/prepare';
-import { notSealedYet, textOf } from '@/features/messages/unopened';
+import type { Shown } from '@/features/messages/open';
+import { forgetSealed, sealOutgoing, sentAs as rememberSent } from '@/features/messages/send';
+import { useShownMap } from '@/features/messages/useShown';
 import * as mediaStore from '@/features/media/store';
 import { addFiles, trackUnsent, type TrayItem } from '@/features/media/trayStore';
 import { cn } from '@/lib/cn';
@@ -94,6 +96,8 @@ const PAGE_SIZE = 30;
 const JUMP_PAGES = 20;
 const JUMP_PAGE_SIZE = 50;
 const TYPING_THROTTLE_MS = 2500;
+/** The longest the first page waits for its messages to open before showing what it has. */
+const FIRST_OPEN_MAX_MS = 2000;
 
 interface PendingMessage {
   /** Made here (`newMessageId`) and kept by the stored message, so a retry never sends it twice. */
@@ -111,21 +115,28 @@ interface PendingMessage {
 
 /** A real message as the timeline draws it (server attachments become tiles). */
 /*
- * Cached per message object: Apollo keeps an unchanged message's object across updates, so it keeps
- * its display object too, and its memoised row in the list doesn't re-render.
+ * Cached per message object and answer: Apollo keeps an unchanged message's object across updates,
+ * so it keeps its display object too, and its memoised row in the list doesn't re-render. What
+ * opening found (`shown`, features/messages/open.ts) is what the screen shows: nothing until it's
+ * known, a reason when the message can't be shown.
  */
-const displayed = new WeakMap<Message, DisplayMessage>();
-const toDisplay = (m: Message): DisplayMessage => {
-  let d = displayed.get(m);
-  if (!d) {
-    d = {
-      ...m,
-      body: textOf(m),
-      attachments: m.attachments.length ? m.attachments.map(fromAttachment) : undefined,
-    };
-    displayed.set(m, d);
-  }
-  return d;
+const displayed = new WeakMap<Message, { shown: Shown | undefined; display: DisplayMessage }>();
+const toDisplay = (m: Message, shown: Shown | undefined): DisplayMessage => {
+  const known = displayed.get(m);
+  if (known && known.shown === shown) return known.display;
+  const display: DisplayMessage = {
+    ...m,
+    body: shown?.ok ? shown.text : '',
+    // A file's real shape is sealed with it: a blank 4:3 tile until the message is opened.
+    attachments:
+      m.attachments.length && (shown === undefined || shown.ok)
+        ? m.attachments.map((a, i) => fromAttachment(a, shown?.ok ? shown.files[i] : undefined))
+        : undefined,
+    opening: shown === undefined ? true : undefined,
+    unreadable: shown && !shown.ok ? shown.reason : undefined,
+  };
+  displayed.set(m, { shown, display });
+  return display;
 };
 /** A message you sent from this view. Cached like `toDisplay`. */
 const sentAs = new WeakMap<DisplayMessage, DisplayMessage>();
@@ -319,6 +330,17 @@ function ChatScreen({ id }: { id: string }) {
 
   const messages = useMemo(() => data?.messages.messages ?? [], [data]);
   const hasMore = data?.messages.hasMore ?? false;
+  // What each stored message says, once checked and opened (features/messages/open.ts). The first
+  // page is shown all at once, when every message has an answer, so the list doesn't reflow as
+  // thirty messages fill in one by one; a slow answer doesn't hold it for more than a moment.
+  const answers = useShownMap(id, messages);
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (opened || !data) return;
+    if (messages.every((m) => answers.has(m.id))) return setOpened(true);
+    const t = setTimeout(() => setOpened(true), FIRST_OPEN_MAX_MS);
+    return () => clearTimeout(t);
+  }, [opened, data, messages, answers]);
 
   // Where the unread messages began when you opened the chat (fixed for the visit).
   const firstUnread = useRef<string | undefined | null>(null);
@@ -335,7 +357,7 @@ function ChatScreen({ id }: { id: string }) {
     /** Your sends from this view that are in the list. */
     const onScreen = new Set<string>();
     const out: DisplayMessage[] = messages.map((m) => {
-      const shown = toDisplay(m);
+      const shown = toDisplay(m, answers.get(m.id));
       if (!sentHere.current.has(m.id)) return shown;
       onScreen.add(m.id);
       return asSent(shown);
@@ -361,7 +383,7 @@ function ChatScreen({ id }: { id: string }) {
       });
     }
     return { display: out, onScreen };
-  }, [messages, pending, viewer]);
+  }, [messages, answers, pending, viewer]);
 
   // Forget pending entries once their real message is on screen. That can be the only sign that a
   // send worked (its answer was lost), so its files are kept from here too.
@@ -400,16 +422,23 @@ function ChatScreen({ id }: { id: string }) {
         holdForSharing(prepared);
         setPending((p) => p.map((x) => (x.id === messageId ? { ...x, prepared } : x)));
       }
+      // Sealed once under this id: a retry sends the same bytes (features/messages/send.ts).
+      const members = conversation?.members;
+      if (!members) throw new PrepareError('This chat isn’t loaded yet');
+      const sealed = await sealOutgoing({
+        id: messageId,
+        conversationId: id,
+        memberIds: members.map((m) => m.id),
+        text: body,
+        replyToId: replyTo?.id ?? null,
+        files: prepared ?? [],
+      });
       const { data: sent } = await sendMessage({
-        variables: {
-          id: messageId,
-          conversationId: id,
-          // Step 6 seals `body` and the prepared files here (unopened.ts); until then this throws.
-          ...notSealedYet(),
-          replyToId: replyTo?.id ?? null,
-        },
+        variables: { id: messageId, conversationId: id, ...sealed, replyToId: replyTo?.id ?? null },
       });
       if (!sent) return;
+      rememberSent(id, sent.sendMessage);
+      forgetSealed(messageId);
       setPending((p) => p.map((x) => (x.id === messageId ? { ...x, status: 'sent' } : x)));
       applyMessage(client, viewer.id, sent.sendMessage);
       if (prepared) await keepFiles(prepared, id);
@@ -509,6 +538,7 @@ function ChatScreen({ id }: { id: string }) {
       if (a.kind === 'VIDEO') mediaStore.releaseMemory(a.poster.digest);
     }
     for (const i of item?.attachments ?? []) if (i.previewUrl) URL.revokeObjectURL(i.previewUrl);
+    forgetSealed(messageId);
     setPending((p) => p.filter((x) => x.id !== messageId));
   }
 
@@ -801,7 +831,7 @@ function ChatScreen({ id }: { id: string }) {
                 Try again
               </Button>
             </div>
-          ) : loading && !data ? (
+          ) : (loading && !data) || !opened ? (
             <MessagesSkeleton />
           ) : (
             <OpenMediaContext.Provider
@@ -862,6 +892,7 @@ function ChatScreen({ id }: { id: string }) {
               autoFocus
               onSend={sendFromComposer}
               replyTo={replyTo}
+              conversationId={id}
               viewerId={viewer.id}
               onCancelReply={() => setReply(id, null)}
               onTyping={typingPing}

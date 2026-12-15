@@ -4,7 +4,8 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Avatar } from '@/components/Avatar';
 import { Skeleton } from '@/components/Skeleton';
-import { textOf } from '@/features/messages/unopened';
+import { unreadableText } from '@/features/messages/unreadable';
+import { useShown } from '@/features/messages/useShown';
 import type { Conversation, GroupInvite } from '@/lib/gql';
 import { exit, spring } from '@/lib/motion';
 import { formatListTime } from '@/lib/time';
@@ -71,6 +72,7 @@ function InviteRow({ invite }: { invite: GroupInvite }) {
 
 function RequestRow({ conversation: c }: { conversation: Conversation }) {
   const peer = c.peer;
+  const shown = useShown(c.id, c.lastMessage);
   return (
     <Row to={`/c/${c.id}`}>
       <Avatar name={c.title} color={peer?.avatarColor} avatar={peer?.avatar} />
@@ -87,7 +89,11 @@ function RequestRow({ conversation: c }: { conversation: Conversation }) {
           </span>
         </span>
         <span className="mt-0.5 block truncate text-sm text-foreground/80">
-          {c.lastMessage ? textOf(c.lastMessage).replace(/\s+/g, ' ') : ''}
+          {shown?.ok
+            ? shown.text.replace(/\s+/g, ' ')
+            : shown
+              ? unreadableText(shown.reason, firstName(peer?.displayName ?? c.title))
+              : ''}
         </span>
       </span>
     </Row>

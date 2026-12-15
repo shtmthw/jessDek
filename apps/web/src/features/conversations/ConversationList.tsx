@@ -16,7 +16,9 @@ import { Kbd } from '@/components/Kbd';
 import { Skeleton } from '@/components/Skeleton';
 import { cn } from '@/lib/cn';
 import { useTray } from '@/features/media/trayStore';
-import { textOf } from '@/features/messages/unopened';
+import type { Shown } from '@/features/messages/open';
+import { unreadableText } from '@/features/messages/unreadable';
+import { useShown } from '@/features/messages/useShown';
 import { useDraft } from '@/lib/drafts';
 import { CONVERSATIONS, type Conversation } from '@/lib/gql';
 import { SEARCH_ID } from '@/lib/keys';
@@ -53,12 +55,23 @@ function MediaPreview({
   );
 }
 
-function preview(c: Conversation, viewerId: string): React.ReactNode {
+/** What opening found for the two messages a preview can quote (undefined while unopened). */
+interface Opened {
+  last?: Shown;
+  reacted?: Shown;
+}
+
+function preview(c: Conversation, viewerId: string, opened: Opened): React.ReactNode {
   // A theme change newer than anything else takes the line (quietly, like reactions).
   const themed = themePreviewText(c, viewerId);
   if (themed) return themed;
   // A reaction by you or on your message, newer than the last message, takes the line (quietly).
-  const reacted = reactionPreviewText(c.lastReaction, c.lastMessage, viewerId);
+  const reacted = reactionPreviewText(
+    c.lastReaction,
+    c.lastMessage,
+    viewerId,
+    opened.reacted?.ok ? opened.reacted.text : undefined,
+  );
   if (reacted) return reacted;
   const m = c.lastMessage;
   // Your request, waiting or answered.
@@ -75,13 +88,20 @@ function preview(c: Conversation, viewerId: string): React.ReactNode {
       : c.type === 'GROUP'
         ? `${m.sender.displayName.split(' ')[0]}: `
         : '';
+  const shown = opened.last;
+  // Not opened yet: nothing but who sent it. Can't be shown: the reason, not a guess.
+  const text = shown?.ok ? shown.text : '';
   return (
     <>
       {who}
-      {m.attachments?.length ? (
-        <MediaPreview attachments={m.attachments} caption={textOf(m)} />
+      {shown && !shown.ok ? (
+        <span className="italic">
+          {unreadableText(shown.reason, m.sender.displayName.split(' ')[0] ?? '')}
+        </span>
+      ) : m.attachments?.length ? (
+        <MediaPreview attachments={m.attachments} caption={text} />
       ) : (
-        textOf(m).replace(/\s+/g, ' ')
+        text.replace(/\s+/g, ' ')
       )}
     </>
   );
@@ -99,7 +119,10 @@ function Preview({ c, active }: { c: Conversation; active: boolean }) {
   const unread = c.unreadCount > 0;
 
   let key = 'last';
-  let content: React.ReactNode = preview(c, viewer.id);
+  // The last message and the one a reaction was on are read through open.ts, like any message.
+  const last = useShown(c.id, c.lastMessage);
+  const reactedTo = useShown(c.id, c.lastReaction?.message);
+  let content: React.ReactNode = preview(c, viewer.id, { last, reacted: reactedTo });
   if (typing.length > 0) {
     key = 'typing';
     content = (

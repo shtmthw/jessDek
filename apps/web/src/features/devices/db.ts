@@ -69,6 +69,8 @@ export interface StoredTrust {
 interface DeviceDB extends DBSchema {
   identity: { key: string; value: StoredIdentity };
   trust: { key: string; value: StoredTrust };
+  /** How many messages this device has sent in a chat: `key` is `${userId}/${conversationId}`. */
+  seq: { key: string; value: { key: string; n: number } };
 }
 
 export const DB_NAME = 'jessdek-device';
@@ -76,13 +78,17 @@ let dbPromise: Promise<IDBPDatabase<DeviceDB> | null> | null = null;
 const memory = {
   identity: new Map<string, StoredIdentity>(),
   trust: new Map<string, StoredTrust>(),
+  seq: new Map<string, number>(),
 };
 
 function db(): Promise<IDBPDatabase<DeviceDB> | null> {
-  dbPromise ??= openDB<DeviceDB>(DB_NAME, 1, {
-    upgrade(d) {
-      d.createObjectStore('identity', { keyPath: 'userId' });
-      d.createObjectStore('trust', { keyPath: 'owner' });
+  dbPromise ??= openDB<DeviceDB>(DB_NAME, 2, {
+    upgrade(d, oldVersion) {
+      if (oldVersion < 1) {
+        d.createObjectStore('identity', { keyPath: 'userId' });
+        d.createObjectStore('trust', { keyPath: 'owner' });
+      }
+      if (oldVersion < 2) d.createObjectStore('seq', { keyPath: 'key' });
     },
   }).catch(() => null);
   return dbPromise;
@@ -110,16 +116,38 @@ export async function writeTrust(value: StoredTrust): Promise<void> {
   else memory.trust.set(value.owner, value);
 }
 
-/** Sign-out: this user's key and trust decisions go. */
+/**
+ * Counts one more message sent from this device in a chat, and returns the count (from 1). One
+ * transaction, so two tabs of one browser never get the same number.
+ */
+export async function bumpSeq(userId: string, conversationId: string): Promise<number> {
+  const key = `${userId}/${conversationId}`;
+  const d = await db();
+  if (!d) {
+    const n = (memory.seq.get(key) ?? 0) + 1;
+    memory.seq.set(key, n);
+    return n;
+  }
+  const tx = d.transaction('seq', 'readwrite');
+  const n = ((await tx.store.get(key))?.n ?? 0) + 1;
+  await tx.store.put({ key, n });
+  await tx.done;
+  return n;
+}
+
+/** Sign-out: this user's key, trust decisions and message counts go. */
 export async function forgetUser(userId: string): Promise<void> {
   memory.identity.delete(userId);
   memory.trust.delete(userId);
+  for (const key of [...memory.seq.keys()])
+    if (key.startsWith(`${userId}/`)) memory.seq.delete(key);
   const d = await db();
   if (!d) return;
-  const tx = d.transaction(['identity', 'trust'], 'readwrite');
+  const tx = d.transaction(['identity', 'trust', 'seq'], 'readwrite');
   await Promise.all([
     tx.objectStore('identity').delete(userId),
     tx.objectStore('trust').delete(userId),
+    tx.objectStore('seq').delete(IDBKeyRange.bound(`${userId}/`, `${userId}/\uffff`)),
     tx.done,
   ]);
 }
@@ -128,6 +156,7 @@ export async function forgetUser(userId: string): Promise<void> {
 export async function resetDeviceDb(): Promise<void> {
   memory.identity.clear();
   memory.trust.clear();
+  memory.seq.clear();
   const d = await db();
   d?.close();
   dbPromise = null;

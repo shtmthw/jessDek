@@ -10,6 +10,7 @@ const sealed = (attachments: ReactionPreview['message']['attachments'] = []) => 
   epoch: 1,
   sealedBody: 'AAAA',
   signature: 'AAAA',
+  replyToId: null,
   sender: { id: 'alice' },
   attachments,
 });

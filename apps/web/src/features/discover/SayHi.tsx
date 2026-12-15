@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { buttonClass } from '@/components/Button';
 import { Skeleton } from '@/components/Skeleton';
 import { upsertConversation } from '@/lib/cacheUpdates';
-import { notSealedYet } from '@/features/messages/unopened';
+import { forgetSealed, sealOutgoing, sentAs } from '@/features/messages/send';
 import { CONVERSATIONS, SEND_MESSAGE, START_DIRECT, type Card } from '@/lib/gql';
 import { cn } from '@/lib/cn';
 import { newMessageId } from '@/lib/messageId';
@@ -166,11 +166,24 @@ export function SayHi({ them, recipe }: { them: Card; recipe: CardRecipe }) {
       const convo = data.startDirect;
       upsertConversation(client, convo);
       if (attempt.current?.body !== body) attempt.current = { id: newMessageId(), body };
-      const { data: sent } = await sendMessage({
-        // Step 6 seals `body` here (features/messages/unopened.ts); until then this throws.
-        variables: { id: attempt.current.id, conversationId: convo.id, ...notSealedYet() },
+      const messageId = attempt.current.id;
+      // Sealed once under this id: pressing Send again sends the same bytes (messages/send.ts).
+      const sealed = await sealOutgoing({
+        id: messageId,
+        conversationId: convo.id,
+        memberIds: convo.members.map((m) => m.id),
+        text: body,
+        replyToId: null,
+        files: [],
       });
-      if (sent) applyMessage(client, viewer.id, sent.sendMessage);
+      const { data: sent } = await sendMessage({
+        variables: { id: messageId, conversationId: convo.id, ...sealed },
+      });
+      if (sent) {
+        sentAs(convo.id, sent.sendMessage);
+        forgetSealed(messageId);
+        applyMessage(client, viewer.id, sent.sendMessage);
+      }
       navigate(`/c/${convo.id}`);
     } catch (err) {
       toast.error(messageOf(err));

@@ -1,6 +1,6 @@
 import { PUBLISH_KEM_KEY, REGISTER_DEVICE, REMOVE_DEVICE } from '@/lib/gql';
 import { call, DeviceError, toBase64 } from './api';
-import { forgetUser, readIdentity, writeIdentity, type StoredIdentity } from './db';
+import { bumpSeq, forgetUser, readIdentity, writeIdentity, type StoredIdentity } from './db';
 
 /**
  * This browser's device keys (CNSA_PLAN.md phase C1): per signed-in user per browser profile, one
@@ -198,6 +198,17 @@ export async function signMessage(message: Uint8Array): Promise<Uint8Array> {
   const { sign } = await import('@/lib/pqc');
   if (current !== identity || !secretKey) secretKey = sign.keygen(identity.seed).secretKey;
   return sign.sign('message', message, secretKey);
+}
+
+/**
+ * The number of the next message this device sends in a chat, from 1 (kept across reloads, and
+ * gone with the device at sign-out). It goes into each sealed body, so a receiver can tell when one
+ * from this device never arrived. Asked once per message: a retry reuses the sealed bytes.
+ */
+export async function nextMessageSeq(conversationId: string): Promise<number> {
+  const identity = current ?? (await active?.ready) ?? null;
+  if (!identity) throw new DeviceError('This device has no key', 'NO_DEVICE');
+  return bumpSeq(identity.userId, conversationId);
 }
 
 /**

@@ -68,6 +68,8 @@ export interface Message {
   attachments: Attachment[];
   /** The message this one replies to; null when it isn't a reply. */
   replyTo: ReplyTo | null;
+  /** The id of that message: signed with this one, so a receiver needs it to check the signature. */
+  replyToId: string | null;
   /** One per person, in the order they first reacted. */
   reactions: Reaction[];
 }
@@ -79,6 +81,8 @@ export interface ReplyTo {
   epoch: number;
   sealedBody: string;
   signature: string;
+  /** What the quoted message itself replied to (its own signed reply link). */
+  replyToId: string | null;
   createdAt: string;
   sender: Pick<User, 'id' | 'displayName' | 'avatarColor'> & { __typename?: 'User' };
   attachments: Attachment[];
@@ -105,6 +109,7 @@ export interface ReactionPreview {
     epoch: number;
     sealedBody: string;
     signature: string;
+    replyToId: string | null;
     sender: { __typename?: 'User'; id: string };
     attachments: Attachment[];
   };
@@ -330,6 +335,7 @@ export const MESSAGE_FIELDS = gql`
     epoch
     sealedBody
     signature
+    replyToId
     createdAt
     sender {
       ...UserFields
@@ -343,6 +349,7 @@ export const MESSAGE_FIELDS = gql`
       epoch
       sealedBody
       signature
+      replyToId
       createdAt
       sender {
         id
@@ -426,6 +433,7 @@ export const CONVERSATION_FIELDS = gql`
         epoch
         sealedBody
         signature
+        replyToId
         sender {
           id
         }
@@ -479,6 +487,19 @@ export const MESSAGES: Doc<
       messages {
         ...MessageFields
       }
+    }
+  }
+  ${MESSAGE_FIELDS}
+`;
+
+/** The message that holds an attachment: a holder asked for a file reads its sealed details from it. */
+export const MESSAGE_OF_ATTACHMENT: Doc<
+  { messageOfAttachment: Message },
+  { attachmentId: string }
+> = gql`
+  query MessageOfAttachment($attachmentId: ID!) {
+    messageOfAttachment(attachmentId: $attachmentId) {
+      ...MessageFields
     }
   }
   ${MESSAGE_FIELDS}

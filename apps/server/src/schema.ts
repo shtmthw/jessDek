@@ -8,6 +8,8 @@ export const typeDefs = /* GraphQL */ `
     conversation(id: ID!): Conversation
     "Messages are returned oldest → newest. Pass the id of the oldest loaded message as \`before\` to page back."
     messages(conversationId: ID!, before: ID, limit: Int = 30): MessagePage!
+    "The message that holds an attachment, for a member of its chat (a missing attachment and a non-member look the same). A device asked for a file reads its sealed details from it."
+    messageOfAttachment(attachmentId: ID!): Message!
     searchUsers(query: String!): [User!]!
     "Limits and connection settings for photos and videos. Requires sign-in."
     mediaConfig: MediaConfig!
@@ -394,6 +396,8 @@ export const typeDefs = /* GraphQL */ `
     createdAt: String!
     "The message this one replies to. Null when it isn't a reply."
     replyTo: Message
+    "Its id, for checking the signature, which covers it. Present on a quoted message too, whose own replyTo isn't loaded."
+    replyToId: ID
     "Who reacted with what, one per person, in the order they first reacted."
     reactions: [Reaction!]!
   }

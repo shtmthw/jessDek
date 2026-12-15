@@ -48,6 +48,8 @@ export const resolvers = {
       args: { conversationId: string; before?: string | null; limit?: number | null },
       ctx: Context,
     ) => messages.listMessages(requireUser(ctx), args.conversationId, args.before, args.limit),
+    messageOfAttachment: (_: unknown, { attachmentId }: { attachmentId: string }, ctx: Context) =>
+      messages.messageOfAttachment(requireUser(ctx), attachmentId),
     searchUsers: (_: unknown, { query }: { query: string }, ctx: Context) =>
       users.searchUsers(requireUser(ctx), query),
     mediaConfig: (_: unknown, __: unknown, ctx: Context) => (requireUser(ctx), { ...config.media }),

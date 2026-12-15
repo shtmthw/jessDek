@@ -184,20 +184,32 @@ export async function sealMessage(
 }
 
 /**
- * Checks and opens a stored message. `where` is the place the receiver checked (the chat it asked
- * for, the row's id, sender and device, the epoch `epochKey` belongs to), never bytes that came
- * with the message; `senderKey` is the trust store's key for that device (null when it isn't
- * trusted). Throws an `OpenError` naming the first check that failed.
+ * The first two checks of opening a stored message, on their own so a forgery is stopped before
+ * anything is fetched or decrypted for it: the sending device is trusted (`senderKey` is the trust
+ * store's key for it, null when it isn't) and the signature checks out against that key, over the
+ * `where` the receiver checked. Throws an `OpenError` naming the check that failed.
  */
-export async function openMessage(
+export function verifyMessage(
   where: MessageWhere,
   stored: SealedMessage,
   senderKey: Uint8Array | null,
-  epochKey: Uint8Array,
-): Promise<OpenedMessage> {
+): void {
   if (!senderKey) throw new OpenError('UNTRUSTED');
   if (!sign.verify('message', stored.signature, signedBytes(where, stored), senderKey))
     throw new OpenError('SIGNATURE');
+}
+
+/**
+ * Opens a message `verifyMessage` has accepted. `where` is the place the receiver checked (the chat
+ * it asked for, the row's id, sender and device, the epoch `epochKey` belongs to), never bytes that
+ * came with the message. Throws `OpenError('OPEN')` when a part doesn't open under that place and
+ * `OpenError('MALFORMED')` when it opens to something that isn't a message.
+ */
+export async function openVerified(
+  where: MessageWhere,
+  stored: SealedMessage,
+  epochKey: Uint8Array,
+): Promise<OpenedMessage> {
   const key = messageKey(epochKey, where);
   try {
     const body = await openPart(key, where, 'body', 0, stored.sealedBody);
@@ -220,4 +232,18 @@ export async function openMessage(
   } finally {
     key.fill(0);
   }
+}
+
+/**
+ * Checks and opens a stored message in one go: `verifyMessage`, then `openVerified`. Throws an
+ * `OpenError` naming the first check that failed.
+ */
+export async function openMessage(
+  where: MessageWhere,
+  stored: SealedMessage,
+  senderKey: Uint8Array | null,
+  epochKey: Uint8Array,
+): Promise<OpenedMessage> {
+  verifyMessage(where, stored, senderKey);
+  return openVerified(where, stored, epochKey);
 }

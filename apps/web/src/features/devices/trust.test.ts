@@ -8,6 +8,8 @@ import {
   approve,
   devicesFor,
   fingerprintFor,
+  historyKeyFor,
+  isPending,
   isStrict,
   kemKeyFor,
   keyFor,
@@ -322,6 +324,42 @@ describe('the trust store', () => {
     startTrust('alice');
     expect(await kemKeyFor('bob', 'b2')).toEqual(kemKey(102));
     expect(fetches).toHaveLength(before);
+  });
+
+  it('historyKeyFor: a removed device that was trusted still checks its old messages', async () => {
+    listed = [withKem('bob', 'b1', 1, 101)];
+    expect(await keyFor('bob', 'b1')).toEqual(signer(1).publicKey);
+    await onDeviceRemoved('bob', 'b1');
+    expect(await keyFor('bob', 'b1')).toBeNull(); // never used for anything new
+    expect(await historyKeyFor('bob', 'b1')).toEqual(signer(1).publicKey);
+    // Kept across restarts, without asking the server again.
+    stopTrust();
+    startTrust('alice');
+    listed = [];
+    expect(await historyKeyFor('bob', 'b1')).toEqual(signer(1).publicKey);
+  });
+
+  it('fails: historyKeyFor answers for a pending, rejected, unknown or changed device', async () => {
+    listed = [withKem('bob', 'b1', 1, 101)];
+    await keyFor('bob', 'b1');
+    listed.push(withKem('bob', 'b2', 2, 102, { createdAt: '2026-12-05T11:00:00Z' }));
+    await refresh('bob', { force: true });
+    expect(await historyKeyFor('bob', 'b2')).toBeNull(); // pending
+    expect(await isPending('bob', 'b2')).toBe(true);
+    expect(await approve('bob', 'b2')).toBe(true);
+    expect(await historyKeyFor('bob', 'b2')).toEqual(signer(2).publicKey);
+    expect(await isPending('bob', 'b2')).toBe(false);
+    await reject('bob', 'b2');
+    expect(await historyKeyFor('bob', 'b2')).toBeNull(); // rejected, removed or not
+    expect(await isPending('bob', 'b2')).toBe(false);
+    expect(await historyKeyFor('bob', 'ghost')).toBeNull(); // unknown
+    expect(await isPending('bob', 'ghost')).toBe(false);
+    // A device whose key the server changed is refused for good, even for what it sent before.
+    listed = [{ ...withKem('bob', 'b1', 1, 101), publicKey: b64(signer(9).publicKey) }];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await refresh('bob', { force: true });
+    warn.mockRestore();
+    expect(await historyKeyFor('bob', 'b1')).toBeNull();
   });
 
   it('fails: kemKeyFor hands out a KEM key the device didn’t sign', async () => {

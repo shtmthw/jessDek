@@ -5,6 +5,9 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+  // Workers are created as module workers, and the one that opens messages loads the suite (which
+  // splits its AES fallback into its own chunk), which the default `iife` format can't do.
+  worker: { format: 'es' },
   plugins: [react(), tailwindcss()],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   server: {

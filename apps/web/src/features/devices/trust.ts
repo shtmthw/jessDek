@@ -309,6 +309,33 @@ export async function keyFor(userId: string, deviceId: string): Promise<Uint8Arr
 }
 
 /**
+ * The public key to check a *stored* message from `userId`'s device `deviceId` against (CRYPTO.md §3,
+ * message encryption step 6). Unlike `keyFor`, a device that was trusted and has since been removed
+ * still answers: a contact who signed out has no listed devices, but what they sent while trusted is
+ * still theirs, and without this their whole history would stop verifying. It never answers for a
+ * device that is pending, rejected, unknown, or whose key changed, and a removed device is never
+ * used for anything new (`keyFor` and `kemKeyFor` still refuse it).
+ */
+export async function historyKeyFor(userId: string, deviceId: string): Promise<Uint8Array | null> {
+  const own = getDevice();
+  if (own && own.userId === userId && own.deviceId === deviceId) return own.publicKey;
+  if (!owner) return null;
+  const entry = await lookup(userId, deviceId);
+  return entry && entry.state === 'trusted' && !entry.keyChanged ? entry.publicKey : null;
+}
+
+/**
+ * Whether `userId`'s device `deviceId` is waiting for this browser's approval: its messages are
+ * held back, and shown as soon as it is approved. False for one that is rejected, unknown or whose
+ * key changed (those are never shown).
+ */
+export async function isPending(userId: string, deviceId: string): Promise<boolean> {
+  if (!owner) return false;
+  const entry = await lookup(userId, deviceId);
+  return entry !== undefined && entry.state === 'pending' && !entry.keyChanged;
+}
+
+/**
  * The KEM key to encrypt to `userId`'s device `deviceId`: only one whose signature checked out
  * against the signing key kept for that device, and only while that device is trusted (the same
  * rule as `keyFor`). Null otherwise, or while the device hasn't published one: a trusted device

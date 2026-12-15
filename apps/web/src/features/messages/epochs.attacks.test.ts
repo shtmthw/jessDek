@@ -53,6 +53,12 @@ vi.mock('@/features/devices', () => ({
     const own = state.me?.deviceId === deviceId;
     return d && (own || state.trusted.has(deviceId)) ? d.signing.publicKey : null;
   },
+  // What a stored epoch is checked against: the same devices (a removed one is the other test's).
+  historyKeyFor: async (userId: string, deviceId: string) => {
+    const d = all.find((x) => x.userId === userId && x.deviceId === deviceId);
+    const own = state.me?.deviceId === deviceId;
+    return d && (own || state.trusted.has(deviceId)) ? d.signing.publicKey : null;
+  },
   kemKeysOf: async (userId: string) =>
     all
       .filter(

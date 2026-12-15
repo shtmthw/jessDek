@@ -397,3 +397,43 @@ describe('what the chat’s rules still hold for a sealed message', () => {
     expect(await count()).toBe(1);
   });
 });
+
+describe('the message that holds an attachment (a device asked for a file it has no message for)', () => {
+  const ASK = `query($a: ID!) { messageOfAttachment(attachmentId: $a) { id conversationId replyToId sealedBody signature attachments { id sealed } } }`;
+
+  it('gives a member the whole sealed message, with its reply link', async () => {
+    const { alice, bob, chat } = await quiet();
+    await readyEpoch(alice, chat);
+    const first = sentOk(await alice.send(chat));
+    const sent = await alice.send(chat, { attachments: [photoFile()], replyToId: first.id });
+    const stored = sentOk(sent);
+    const attachmentId = (sent.data!.sendMessage as { attachments: { id: string }[] })
+      .attachments[0]!.id;
+    for (const member of [alice, bob]) {
+      const res = await member.gql(ASK, { a: attachmentId });
+      expect(res.errors).toBeUndefined();
+      expect(res.data!.messageOfAttachment).toMatchObject({
+        id: stored.id,
+        conversationId: chat,
+        replyToId: first.id,
+        attachments: [{ id: attachmentId }],
+      });
+    }
+  });
+
+  it('fails: someone outside the chat, in the same words as for an id that doesn’t exist', async () => {
+    const { alice, chat } = await quiet();
+    await readyEpoch(alice, chat);
+    const sent = await alice.send(chat, { attachments: [photoFile()] });
+    sentOk(sent);
+    const attachmentId = (sent.data!.sendMessage as { attachments: { id: string }[] })
+      .attachments[0]!.id;
+    const eve = new Client(app);
+    await signUp(eve, 'eve');
+    const outsider = await eve.gql(ASK, { a: attachmentId });
+    const missing = await eve.gql(ASK, { a: 'no-such-attachment' });
+    expect(code(outsider)).toBe('NOT_FOUND');
+    expect(outsider.errors![0]!.message).toBe(missing.errors![0]!.message);
+    expect(outsider.data).toBeNull();
+  });
+});

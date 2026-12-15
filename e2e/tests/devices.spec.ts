@@ -161,12 +161,19 @@ test('a new device gets no photos until it is approved in the banner, and a remo
   );
   await expect.poll(() => trustOf(a.page, bobId)).toMatchObject({ [second]: 'pending' });
   await bob2.page.waitForTimeout(4_000);
-  await expect(tile(bob2.page)).not.toHaveAttribute('data-phase', 'ready');
+  // Messages are sealed to the devices there were when they were sent: the earlier photo is not
+  // for this one, approved or not, so there is no tile at all.
+  await expect(tile(bob2.page)).toHaveCount(0);
+  await expect(
+    log(bob2.page).getByText('Sent before this device was set up').first(),
+  ).toBeVisible();
 
-  // Approved in the banner: the photo arrives.
+  // Approved in the banner: a photo sent now arrives.
   await banner(a.page).getByRole('button', { name: 'Approve' }).click();
   await expect(banner(a.page)).toHaveCount(0);
   await expect.poll(() => trustOf(a.page, bobId)).toMatchObject({ [second]: 'trusted' });
+  await attach(a.page, PHOTO);
+  await sendNow(a.page);
   await bob2.page.reload();
   await conversationLink(bob2.page, new RegExp(a.username)).click();
   await expect(tile(bob2.page)).toHaveAttribute('data-phase', 'ready', { timeout: 30_000 });
@@ -200,17 +207,24 @@ test('a new device gets no photos until it is approved in the banner, and a remo
     });
   await expect(banner(a.page)).toContainText(`${b.username} has a new device`);
 
-  // A video sent now: its poster doesn't reach the new device until it's approved.
+  // A video sent now: this device can't read it (it's pending), so nothing of it is shown.
   await attach(a.page, CLIP);
   await expect(a.page.getByRole('list', { name: 'Attachments' }).getByText('0:02')).toBeVisible();
   await sendNow(a.page);
-  await expect(log(bob2.page).getByText('0:02')).toBeVisible({ timeout: 20_000 });
+  await expect(log(a.page).getByText('Sent').last()).toBeVisible();
   const pictures = log(bob2.page).locator('img[src^="blob:"]');
   await bob2.page.waitForTimeout(4_000);
-  // None: signing that browser out wiped the photo it had, and Alice serves the new device nothing.
+  // None: signing that browser out wiped the photo it had, and nothing sent now is for it yet.
   await expect(pictures).toHaveCount(0);
+  await expect(log(bob2.page).getByText('0:02')).toHaveCount(0);
   await banner(a.page).getByRole('button', { name: 'Approve' }).click();
   await expect(banner(a.page)).toHaveCount(0);
+  // Once approved, a photo and a video sent after it arrive, with the video's poster.
+  await attach(a.page, PHOTO);
+  await sendNow(a.page);
+  await attach(a.page, CLIP);
+  await expect(a.page.getByRole('list', { name: 'Attachments' }).getByText('0:02')).toBeVisible();
+  await sendNow(a.page);
   await bob2.page.reload();
   await conversationLink(bob2.page, new RegExp(a.username)).click();
   await expect(pictures).toHaveCount(2, { timeout: 30_000 });
@@ -218,7 +232,7 @@ test('a new device gets no photos until it is approved in the banner, and a remo
   await bob2.context.close();
 });
 
-test('a new device on the other side: compare codes, the tile says why, and approving brings the photo', async ({
+test('a new device on the other side: compare codes, the photo says why it waits, and approving brings it', async ({
   browser,
 }) => {
   test.setTimeout(150_000);
@@ -239,10 +253,11 @@ test('a new device on the other side: compare codes, the tile says why, and appr
   await conversationLink(b.page, new RegExp(a.username)).click();
   await expect(banner(b.page)).toContainText(`${a.username} has a new device`);
   await expect(banner(b.page)).toContainText(/added (just now|\d+ min ago)/);
+  // Until then the photo can't be read at all: it says whose device to approve, and shows no tile.
+  await expect(tile(b.page)).toHaveCount(0);
   await expect(
-    b.page.getByRole('button', { name: /Approve .+ new device to get this/ }),
-  ).toBeVisible({ timeout: 30_000 });
-  await expect(tile(b.page)).toHaveAttribute('data-phase', 'unavailable');
+    log(b.page).getByText(`Approve ${a.username}’s new device to read this`),
+  ).toBeVisible();
 
   // Compare code: both codes, and the new device's is what Alice's own Settings shows for it.
   await banner(b.page).getByRole('button', { name: 'Compare code' }).click();
@@ -353,7 +368,7 @@ test('a device whose key changed is blocked, with a warning and no way to approv
   await expect(log(a.page).getByText('Sent')).toBeVisible();
   await conversationLink(b.page, new RegExp(a.username)).click();
   await b.page.waitForTimeout(5_000);
-  await expect(tile(b.page)).not.toHaveAttribute('data-phase', 'ready');
+  await expect(tile(b.page)).toHaveCount(0);
   await a.context.close();
   await b.context.close();
 });

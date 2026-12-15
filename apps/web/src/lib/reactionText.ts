@@ -1,11 +1,10 @@
-import { textOf } from '@/features/messages/unopened';
 import type { ReactionPreview } from './gql';
 
 const EXCERPT_MAX = 40;
 
 /** “see you at 7”, or "a photo" / "a video" / "a message" when there's no text to quote. */
 function excerpt(message: ReactionPreview['message'], opened?: string): string {
-  const text = (opened ?? textOf(message)).replace(/\s+/g, ' ').trim();
+  const text = (opened ?? '').replace(/\s+/g, ' ').trim();
   if (text) {
     let cut = text;
     if (text.length > EXCERPT_MAX) {
@@ -29,7 +28,7 @@ export function reactionPreviewText(
   reaction: ReactionPreview | null | undefined,
   lastMessage: { createdAt: string } | null | undefined,
   viewerId: string,
-  /** The reacted-to message's text, once it's been opened (step 6); empty until then. */
+  /** The reacted-to message's text, once it has been opened (features/messages/open.ts). */
   opened?: string,
 ): string | null {
   if (!reaction) return null;

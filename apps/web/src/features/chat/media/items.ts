@@ -2,28 +2,30 @@ import type { Attachment } from '@/lib/gql';
 import type { MediaItem } from '@/lib/messages';
 import type { MediaRef } from '@/features/media/downloads';
 import type { PreparedAttachment } from '@/features/media/prepare';
-import { detailsOf } from '@/features/messages/unopened';
+import type { ShownFile } from '@/features/messages/open';
 import type { TrayItem } from '@/features/media/trayStore';
 
-/** A server attachment as the timeline draws it. */
-export function fromAttachment(a: Attachment): MediaItem {
-  // The name, type, size in pixels and hashes are sealed in `a.sealed`: nothing opens it yet (step 6).
-  const d = detailsOf(a);
+/**
+ * A server attachment as the timeline draws it. Its name, type, size in pixels and hashes are
+ * sealed with it: `file` is what opening the message found (features/messages/open.ts). Until then
+ * it is drawn as a blank 4:3 tile, which the real shape replaces.
+ */
+export function fromAttachment(a: Attachment, file?: ShownFile): MediaItem {
   return {
     key: a.id,
     kind: a.kind,
-    width: d.width,
-    height: d.height,
-    durationMs: d.durationMs,
-    mimeType: d.mimeType,
-    name: d.name,
+    width: file?.width ?? 4,
+    height: file?.height ?? 3,
+    durationMs: file?.durationMs ?? null,
+    mimeType: file?.mimeType ?? '',
+    name: file?.name ?? '',
     size: a.size,
-    thumbhash: d.thumbhash,
+    thumbhash: file?.thumbhash ?? null,
     attachmentId: a.id,
-    digest: d.digest,
-    posterDigest: d.posterDigest,
+    digest: file?.digest,
+    posterDigest: file?.posterDigest ?? null,
     posterSize: a.posterSize,
-    posterMime: d.posterMime,
+    posterMime: file?.posterMime ?? null,
   };
 }
 

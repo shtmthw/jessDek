@@ -34,6 +34,7 @@ export function Composer({
   draftKey,
   autoFocus,
   replyTo,
+  conversationId,
   viewerId,
   onCancelReply,
   onWallpaper,
@@ -49,6 +50,8 @@ export function Composer({
   autoFocus?: boolean;
   /** The message being replied to, shown above the text field. */
   replyTo?: ReplyTo | null;
+  /** The chat the message box is for (the place a quoted message is opened for). */
+  conversationId?: string;
   viewerId?: string;
   onCancelReply?: () => void;
   /** The chat has a wallpaper: let it show around the message box. */
@@ -168,6 +171,7 @@ export function Composer({
               >
                 <ReplyBar
                   quote={replyTo}
+                  conversationId={conversationId ?? draftKey ?? ''}
                   viewerId={viewerId}
                   onCancel={() => {
                     onCancelReply();

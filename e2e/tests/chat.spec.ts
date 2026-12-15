@@ -112,8 +112,11 @@ test('a message whose answer is lost is stored and shown once, also after Retry'
   const a = await newUser(browser, unique('alice'));
   const b = await newUser(browser, unique('bob'));
   await startDirect(a, b);
-  const bobsChat = b.page.getByRole('navigation', { name: 'Conversations' }).getByRole('link');
-  await bobsChat.first().click();
+  // Alice's row by name: the first link in the list can still be Requests for a moment.
+  const bobsChat = b.page
+    .getByRole('navigation', { name: 'Conversations' })
+    .getByRole('link', { name: new RegExp(a.username) });
+  await bobsChat.click();
 
   // The message reaches the server, but its answer never comes back. Alice's live connection is
   // cut too, so nothing tells her it worked: she sees "Not sent".

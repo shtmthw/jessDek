@@ -1,0 +1,11 @@
+import type { Unreadable } from './open';
+
+/** What a bubble or a preview says in place of a message this browser can't show. */
+export const unreadableText = (reason: Unreadable, name: string): string =>
+  reason === 'PENDING'
+    ? `Approve ${name}’s new device to read this`
+    : reason === 'EARLIER'
+      ? 'Sent before this device was set up'
+      : reason === 'UNSHOWABLE'
+        ? 'Couldn’t be shown'
+        : 'Couldn’t be verified';

@@ -1,5 +1,5 @@
 import { isTrusted, ownParty, refreshDevices } from '@/features/devices';
-import { attachmentDigest } from '@/features/messages/unopened';
+import { attachmentDigest } from '@/features/messages/files';
 import type { MediaRequestedEvent, MediaSignalEvent } from '@/lib/gql';
 import * as peer from './peer';
 import { getPref } from './prefs';
@@ -81,8 +81,8 @@ export const forgetRequest = (requestId: string) => collected.delete(requestId);
 export async function handleMediaRequested(event: MediaRequestedEvent): Promise<void> {
   if (!ownParty()) return;
   // The request names the attachment, not its hash: the server doesn't have the hash any more (it's
-  // sealed with the file's details). The holder reads it from its own opened copy (step 6).
-  const digest = await attachmentDigest(event.attachmentId);
+  // sealed with the file's details). The holder reads it from its own opened copy of the message.
+  const digest = await attachmentDigest(event.conversationId, event.attachmentId, event.part);
   if (!digest || !(await store.hasAsync(digest, event.conversationId))) return;
   if (!(await isTrusted(event.fromUserId, event.fromDeviceId).catch(() => false))) {
     // Most likely a new device of theirs: make sure it's listed, so it can be approved.

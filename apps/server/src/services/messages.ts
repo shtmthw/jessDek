@@ -133,6 +133,27 @@ export async function listMessages(
   return { messages: rows.slice(0, take).reverse(), hasMore };
 }
 
+/**
+ * The message that holds an attachment, for a member of its chat: a device asked for a file it
+ * hasn't opened the chat of yet reads the file's sealed details from it (the server no longer has
+ * the file's hash). A missing attachment and a non-member look identical, so ids can't be probed.
+ */
+export async function messageOfAttachment(
+  userId: string,
+  attachmentId: string,
+): Promise<MessageWithSender> {
+  const attachment = await prisma.attachment.findUnique({
+    where: { id: String(attachmentId) },
+    select: { message: { select: { id: true, conversationId: true } } },
+  });
+  if (!attachment) throw fail('NOT_FOUND', 'Conversation not found');
+  await requireMember(userId, attachment.message.conversationId);
+  return prisma.message.findUniqueOrThrow({
+    where: { id: attachment.message.id },
+    include: messageInclude,
+  });
+}
+
 /** What the sender chose: if all of this matches, a second send is the same message again. */
 interface Sent {
   conversationId: string;

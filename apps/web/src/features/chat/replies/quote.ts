@@ -1,5 +1,5 @@
 import type { Message, ReplyTo } from '@/lib/gql';
-import { textOf } from '@/features/messages/unopened';
+import type { Shown, ShownFile } from '@/features/messages/open';
 import { mediaSummary } from '@/lib/mediaText';
 
 /** Just what a quote needs from a full message. */
@@ -10,6 +10,7 @@ export const toReplyTo = (m: Message): ReplyTo => ({
   epoch: m.epoch,
   sealedBody: m.sealedBody,
   signature: m.signature,
+  replyToId: m.replyToId,
   createdAt: m.createdAt,
   sender: {
     __typename: 'User',
@@ -25,17 +26,27 @@ export interface QuoteDescription {
   name: string;
   /** The text to show: the message, or "Photo" / "3 photos" / "Video" when there's no caption. */
   text: string;
+  /** Whether `text` is what the sender wrote (not a stand-in for a file or an unreadable message). */
+  caption: boolean;
   /** The first photo or video, for a thumbnail. */
   media: ReplyTo['attachments'][number] | null;
+  /** What opening the quote found about that first file (its picture's hash and preview). */
+  file: ShownFile | null;
 }
 
-export function describeQuote(quote: ReplyTo, viewerId: string): QuoteDescription {
-  const caption = textOf(quote).replace(/\s+/g, ' ').trim();
+/**
+ * What a quote says. `shown` is the quoted message once opened (features/messages/open.ts): until
+ * then, and when it can't be shown, a quote says "Message" or what kind of files it had.
+ */
+export function describeQuote(quote: ReplyTo, viewerId: string, shown?: Shown): QuoteDescription {
+  const caption = (shown?.ok ? shown.text : '').replace(/\s+/g, ' ').trim();
   const media = quote.attachments[0] ?? null;
   return {
     name: quote.sender.id === viewerId ? 'You' : quote.sender.displayName,
     text: caption || mediaSummary(quote.attachments)?.text || 'Message',
+    caption: caption !== '',
     media,
+    file: (shown?.ok ? shown.files[0] : null) ?? null,
   };
 }
 

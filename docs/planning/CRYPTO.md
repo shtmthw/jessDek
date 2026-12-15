@@ -3,8 +3,8 @@
 > **The rule:** every cryptographic job in jessDek is post-quantum and uses **one shared suite**,
 > `apps/web/src/lib/pqc.ts`: a **CNSA 1.0 + 2.0 hybrid** of the NSA's algorithm suites (ML-KEM-1024
 > and ML-DSA-87 from CNSA 2.0, P-384 from CNSA 1.0, AES-256 and SHA-384 from both). Nothing picks
-> its own algorithm or library. That includes **chat-message encryption, which is not built yet**:
-> when it is, it must follow §3.
+> its own algorithm or library. That includes **chat-message encryption, which is being built in steps
+> (§3 says which are done)**: it follows §3.
 
 ## 1. The suite
 
@@ -296,8 +296,7 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     against the trust store's key for the sending device, then opens each part under the AAD
     rebuilt from the place the receiver checked, then decodes; each failure has its own code.
   - Tests: `features/messages/seal.attacks.test.ts`, and 8 canaries.
-- **What the server stores and checks, as built (step 5; nothing seals or opens messages in the
-  browser yet, step 6 does, so the web app can't send or read until then):**
+- **What the server stores and checks, as built (step 5):**
   - **A message row** keeps routing data in the clear: id, chat, sender, time, the reply link
     (`replyToId`, the user's decision), the **sending device** (`senderDeviceId`, stamped from the
     session via `sessionDevice`, never read from the request: the schema has no argument for it)
@@ -323,12 +322,13 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     length (4000) and emptiness, file-name cleaning, the MIME allow-lists, digest format (SHA-384
     only for new files), size in pixels, duration and thumbhash. They're kept as exported zod
     schemas in `apps/server/src/services/messageRules.ts`, with their cases in
-    `test/messageRules.test.ts`, for the port (the web app has no zod). Nothing on the server calls
-    them.
+    `test/messageRules.test.ts`, which `apps/web/src/features/messages/rules.ts` ports (the web
+    app has no zod). Nothing on the server calls them.
   - **`MediaRequested` has no `digest`**: the server no longer has it. The holder finds the file by
-    attachment id from its own opened copy of the message, and the requester checks the hash from its
-    own copy, as now. Until step 6 the browser's `attachmentDigest` (`unopened.ts`) knows none, so
-    nobody answers a request. The relay's budget uses the plain `size` and `posterSize`.
+    attachment id from its own opened copy of the message (step 6: `messages/files.ts`), and the
+    requester checks the hash from its own copy, as now. The relay's budget uses the plain `size`
+    and `posterSize`. A request carries the part wanted (`FILE` or `POSTER`), and the holder answers
+    a `POSTER` request with the video's poster hash, never the file's (a canary breaks this).
   - **The migration deletes every existing message** (and with them their attachments' details and
     reactions), because a plaintext row can't be sealed by a server that holds no keys and the new
     columns are NOT NULL. It also reopens any message request whose one message it deleted, so the
@@ -336,16 +336,71 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     (plan decision 2, "delete them in the migration"). The demo seed (`prisma/seed.ts`) stores
     random bytes of a valid shape under stand-in devices and keys: its chats, order, replies and
     reactions are real, its text isn't there to read.
-  - **Placeholders until step 6** (`apps/web/src/features/messages/unopened.ts`; search for
-    `unopened`): screens that read text or file details read empty values, and `notSealedYet()`
-    throws where a message would be sent, so no plaintext leaves the browser. `lib/gql.ts` already
-    has the new shapes.
   - Tests: `test/messages.attacks.test.ts` (the checks above), `messageIds.attacks.test.ts` (the
     same-message rule over every stored field), `api.test.ts` ("never stores media bytes" lists
     the Bytes columns by name, now including `Message.sealedBody`, `Message.signature` and
     `Attachment.sealed`), and 22 canaries ("Message ids:" and "Messages:" on the server). Every
     server test that sends a message sends a stand-in sealed one through `Client.send` in
     `test/helpers.ts` (a device with a KEM key and a ready epoch, made on the first send).
+- **Opening and sending, as built (step 6):**
+  - **One way to read a message.** `apps/web/src/features/messages/open.ts` (`openStored`, the
+    `useShown` hooks) is the only code that turns a stored message into text or file details; the
+    chat, the chat list, request previews, quotes, the reply bar, reaction previews and media
+    requests all read through it. A message goes through five checks in this order and stops at the
+    first that fails: **(1)** its sending device is one this browser trusts (`historyKeyFor`);
+    **(2)** its signature is right for the place this browser asked for, **before** any key is
+    fetched or anything decrypted, so a forgery stops there; **(3)** this device has the epoch key
+    (`epochKey`: its envelope, checked against the announcement); **(4)** it opens under the AAD
+    rebuilt from that place (the chat the caller asked for, the row's id, sender, device and epoch,
+    never bytes that came with the message); **(5)** what came out passes the rules the server used
+    to apply (`rules.ts`: text at most 4000 characters, a file's hash, type, size in pixels,
+    duration and preview; names made safe), because a sender can seal anything. A photo that carries
+    a duration or a poster, and a message with no text and no files, are refused as well.
+  - **What a person sees instead of a message** it can't show: *Approve Bob's new device to read
+    this* (the sender's device, or the one that made its key, waits for approval; shown the moment it
+    is approved: refusals that can pass are forgotten when trust changes), *Sent before this device
+    was set up* (no envelope was ever sealed to this device), *Couldn't be verified* (no trusted key,
+    bad signature, no epoch key, doesn't open) and *Couldn't be shown* (it checked out but isn't a
+    valid message; never looked at again). Results are kept in memory per page load, keyed by
+    everything the row says (so a row changed under the same id is checked again), and forgotten at
+    sign-out. A message this browser sealed itself is remembered as sent, but only when the server
+    stored exactly the bytes it made.
+  - **`historyKeyFor`** (trust store) answers for a device this browser **trusted**, **even after it
+    was removed**: a contact who signs out has no listed devices, and without this their whole history
+    would stop verifying. It never answers for a device that is pending, rejected, unknown or whose
+    key changed, and a removed device is still refused for everything new (`keyFor`, `kemKeyFor`).
+    Epochs are checked the same way (`epochs.ts` uses it), since the device that made an epoch may
+    be gone. A device whose browser never saw it before it was removed has no kept key here, so its
+    messages read *Couldn't be verified* (the cost of a new browser).
+  - **Off the main thread.** Checking the signature (about 3 ms) and opening run in a module worker
+    (`openWorker.ts`, `opener.ts`), which gets the stored bytes, the place and the keys in each
+    request, keeps nothing and clears the epoch key it was handed; without Worker support it is the
+    same code on the main thread. The suite and the worker load right after sign-in (`startDevices`),
+    never at first paint. The first page of a chat is drawn once every message on it has an answer
+    (or after 2 s), so the list doesn't reflow as thirty messages fill in.
+  - **Sending** (`messages/send.ts`): the browser makes this user's key for the chat (`sendingEpoch`),
+    the next number for this device in this chat (`nextMessageSeq`, kept in IndexedDB beside the
+    device key, gone at sign-out), seals the body and each file, signs, and sends base64. **A message
+    is sealed once**: the bytes are kept under its id, and Retry or pressing Send again sends those
+    same bytes, so no (key, nonce) pair is used twice and the server's "same message again" rule
+    (which compares sealed bytes) answers with the stored one. Nothing in a request is plaintext.
+  - **Media requests**: the holder reads the hash from its opened copy of the message; for a message
+    it hasn't opened it fetches it with `messageOfAttachment(attachmentId)` (members only, and a
+    missing attachment answers like a non-member), opens it for the chat the request names, and
+    answers only if the file is a file of *that* chat.
+  - **The quoted message and the reaction preview** carry `replyToId` too (`Message.replyToId`,
+    plain routing data like the reply link), because the signature covers it and a quote can't be
+    checked without it.
+  - **Not done here:** reactions are still plain (step 8); a new epoch only when the set of recipient
+    devices changes (step 7 adds the time and count limits and answers the open question about a
+    recipient removing a device); old devices' history (step 11).
+  - Tests: `features/messages/open.attacks.test.ts` (a device that isn't trusted or is waiting for
+    approval; a forged or altered message, with no key fetched; a message moved to another chat, id,
+    sender, device or epoch; a changed reply link; a replay under a new id; no envelope; content
+    that breaks the rules; the kept answers), `openWorker.test.ts`, `rules.test.ts`, `send.test.ts`,
+    `files.test.ts`, `trust.test.ts` (`historyKeyFor`), the server's `messageOfAttachment` tests, the
+    browser tests in `e2e/tests` (every chat test now sends and opens real sealed messages), and 27
+    canaries ("Open:", "History:", "Rules:", "Send:", "Media:", "Messages: the message of any…").
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
   what comes after: every remaining member's key changes, since the one who left held them all.
 - **Server features that read message text move into the browser** (chat-list previews, request

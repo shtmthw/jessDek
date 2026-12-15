@@ -16,6 +16,8 @@ import {
 } from 'react';
 import { Avatar } from '@/components/Avatar';
 import { useSharingSummary } from '@/features/media/transfers';
+import type { Unreadable } from '@/features/messages/open';
+import { unreadableText } from '@/features/messages/unreadable';
 import { cn } from '@/lib/cn';
 import type { Reaction, User } from '@/lib/gql';
 import { prefersReducedMotion } from '@/lib/media';
@@ -44,6 +46,10 @@ export interface DisplayMessage extends ChatMessage {
   status?: 'sending' | 'failed' | 'sent';
   /** Your own photos and videos are still being resized and hashed before they can be sent. */
   preparing?: boolean;
+  /** Stored and sealed, and not opened yet (features/messages/open.ts): draw it blank. */
+  opening?: boolean;
+  /** Stored, but this browser can't show it: why (features/messages/open.ts). */
+  unreadable?: Unreadable;
 }
 
 /** The id to reply to or react to: confirmed messages only (null while sending or failed). */
@@ -65,6 +71,7 @@ function Bubble({
   status,
   quote,
   flash,
+  muted,
   onClick,
 }: {
   text: string;
@@ -75,6 +82,8 @@ function Bubble({
   /** The quoted message, when this is a reply. */
   quote?: ReactNode;
   flash?: boolean;
+  /** Something other than a message (why it can't be shown): quiet, and not yours to copy. */
+  muted?: boolean;
   onClick: (e: MouseEvent<HTMLDivElement>) => void;
 }) {
   return (
@@ -88,7 +97,11 @@ function Bubble({
         'pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]',
         quote && 'pt-1.5 md:pt-1.5',
         flash && 'message-flash',
-        mine ? 'bg-mine text-mine-foreground' : 'bg-bubble text-bubble-foreground',
+        muted
+          ? 'bg-muted/60 italic text-muted-foreground'
+          : mine
+            ? 'bg-mine text-mine-foreground'
+            : 'bg-bubble text-bubble-foreground',
         bubbleCorners(mine, first, last),
         status === 'sending' && 'opacity-70',
         status === 'failed' && 'opacity-60',
@@ -321,7 +334,7 @@ const MessageRow = memo(function MessageRow({
   );
   const wrap = useRef<HTMLDivElement>(null);
   const serverId = serverIdOf(message);
-  const actionable = actions.canAct && serverId !== null;
+  const actionable = actions.canAct && serverId !== null && !message.unreadable && !message.opening;
   const bubbleEl = () => wrap.current?.querySelector<HTMLElement>('[data-bubble]') ?? wrap.current!;
   const openMenu = (mode: MenuRequest['mode'], returnFocus: HTMLElement | null) =>
     actions.onMenu(message, { bubble: bubbleEl(), mode, touch: false, returnFocus });
@@ -344,6 +357,7 @@ const MessageRow = memo(function MessageRow({
   const quote = replyTo ? (
     <ReplyQuote
       quote={replyTo}
+      conversationId={conversationId}
       viewerId={actions.viewerId}
       mine={mine}
       onJump={() => actions.onJump(replyTo.id)}
@@ -404,7 +418,15 @@ const MessageRow = memo(function MessageRow({
               />
             ) : (
               <Bubble
-                text={message.body}
+                text={
+                  message.unreadable
+                    ? unreadableText(
+                        message.unreadable,
+                        message.sender.displayName.split(' ')[0] ?? '',
+                      )
+                    : message.body
+                }
+                muted={Boolean(message.unreadable)}
                 mine={mine}
                 first={first}
                 last={last}

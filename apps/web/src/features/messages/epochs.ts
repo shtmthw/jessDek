@@ -3,7 +3,7 @@ import {
   getDevice,
   kemDecapsulate,
   kemKeysOf,
-  keyFor,
+  historyKeyFor,
   onDeviceChange,
   onTrustChange,
   signMessage,
@@ -93,7 +93,10 @@ async function open(
       signature: fromBase64(row.signature),
       envelope: row.envelope ? fromBase64(row.envelope) : null,
     },
-    await keyFor(ownerId, row.creatorDeviceId),
+    // Not `keyFor`: the device that made an epoch may have been removed since (it signed out), and
+    // what it made while trusted must stay readable. A removed device makes no new epochs: the
+    // server refuses its session, and nobody seals to a device this browser no longer trusts.
+    await historyKeyFor(ownerId, row.creatorDeviceId),
     { userId: device.userId, deviceId: device.deviceId },
     kemDecapsulate,
   );
