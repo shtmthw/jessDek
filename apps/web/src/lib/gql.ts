@@ -747,6 +747,8 @@ export const LEAVE_GROUP: Doc<{ leaveGroup: boolean }, { conversationId: string 
 export const SEND_MESSAGE: Doc<
   { sendMessage: Message },
   {
+    /** From `newMessageId()`; the same one for every attempt to send this message. */
+    id: string;
     conversationId: string;
     body: string;
     attachments?: AttachmentInput[];
@@ -755,12 +757,14 @@ export const SEND_MESSAGE: Doc<
   }
 > = gql`
   mutation SendMessage(
+    $id: ID!
     $conversationId: ID!
     $body: String!
     $attachments: [AttachmentInput!]
     $replyToId: ID
   ) {
     sendMessage(
+      id: $id
       conversationId: $conversationId
       body: $body
       attachments: $attachments

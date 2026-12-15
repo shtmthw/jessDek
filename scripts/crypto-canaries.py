@@ -47,7 +47,7 @@ else:
 WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts',
                     'src/features/media/serve.attacks.test.ts', 'src/features/devices/trust.test.ts'])
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
-                          'test/abuse.test.ts', 'test/relay.attacks.test.ts'])
+                          'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts'])
 
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
@@ -64,18 +64,33 @@ LIMITS = 'apps/server/src/limits.ts'
 USERS = 'apps/server/src/services/users.ts'
 RELAY = 'apps/server/src/relay.ts'
 MEDIA = 'apps/server/src/services/media.ts'
+MESSAGES = 'apps/server/src/services/messages.ts'
 
 MUTATIONS = [
     ('Encryption becomes a no-op (plaintext on the wire)', WEB, [
-        (PQC, 'new Uint8Array(await crypto.subtle.encrypt(params(iv), k, plain as BufferSource)),',
-         '(void params(iv), void k, plain.slice()),'),
-        (PQC, 'new Uint8Array(await crypto.subtle.decrypt(params(iv), k, sealed as BufferSource)),',
-         '(void params(iv), void k, sealed.slice()),')]),
+        (PQC, 'new Uint8Array(await crypto.subtle.encrypt(params(iv, aad), k, plain as BufferSource)),',
+         '(void params(iv, aad), void k, plain.slice()),'),
+        (PQC, 'new Uint8Array(await crypto.subtle.decrypt(params(iv, aad), k, sealed as BufferSource)),',
+         '(void params(iv, aad), void k, sealed.slice()),')]),
     ('Encryption becomes a no-op on plain HTTP (the JavaScript cipher)', WEB, [
-        (PQC, 'seal: async (iv, plain) => gcm(k, iv).encrypt(plain),',
-         'seal: async (iv, plain) => (void gcm(k, iv), plain.slice()),'),
-        (PQC, 'open: async (iv, sealed) => gcm(k, iv).decrypt(sealed),',
-         'open: async (iv, sealed) => (void gcm(k, iv), sealed.slice()),')]),
+        (PQC, 'seal: async (iv, plain, aad) => gcm(k, iv, aad).encrypt(plain),',
+         'seal: async (iv, plain, aad) => (void gcm(k, iv, aad), plain.slice()),'),
+        (PQC, 'open: async (iv, sealed, aad) => gcm(k, iv, aad).decrypt(sealed),',
+         'open: async (iv, sealed, aad) => (void gcm(k, iv, aad), sealed.slice()),')]),
+    # Message encryption (CRYPTO.md §3): where a ciphertext belongs.
+    ('The AAD is ignored (WebCrypto)', WEB, [
+        (PQC, '...(aad && { additionalData: aad as BufferSource }),', '...(void aad, {}),')]),
+    ('The AAD is ignored on plain HTTP (the JavaScript cipher)', WEB, [
+        (PQC, 'gcm(k, iv, aad).encrypt(plain)', '(void aad, gcm(k, iv)).encrypt(plain)'),
+        (PQC, 'gcm(k, iv, aad).decrypt(sealed)', '(void aad, gcm(k, iv)).decrypt(sealed)')]),
+    ('Message encryption accepts an empty AAD', WEB, [
+        (PQC, "if (!aad?.length) throw new TypeError('Message encryption needs AAD');", '')]),
+    ('A message’s AAD leaves out the message id', WEB, [
+        (PQC, '    conversationId,\n    messageId,\n    senderId,\n    deviceId,\n    field,\n    uint32(',
+         '    conversationId,\n    senderId,\n    deviceId,\n    field,\n    uint32(')]),
+    ('A message’s AAD lets a key generation wrap round to another', WEB, [
+        (PQC, "if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new RangeError(`Invalid ${what}`);",
+         'void what;')]),
     ('Both directions share one nonce space', WEB, [
         (SECURE, "const out = role === 'requester' ? FROM_REQUESTER : FROM_HOLDER;", 'const out = FROM_REQUESTER;'),
         (SECURE, "const into = role === 'requester' ? FROM_HOLDER : FROM_REQUESTER;", 'const into = FROM_REQUESTER;')]),
@@ -233,6 +248,20 @@ MUTATIONS = [
     ('Relay: no cap on relays at once', SERVER, [
         (MEDIA, 'relayCountFor(userId) >= MAX_CONCURRENT_RELAYS',
          '(void relayCountFor, void MAX_CONCURRENT_RELAYS, false)')]),
+    # Message ids made by the browser (test/messageIds.attacks.test.ts).
+    ('Message ids: any text is accepted', SERVER, [
+        (MESSAGES, "z.string().regex(/^m_[A-Za-z0-9_-]{21}[AQgw]$/, 'Invalid message id')", 'z.string()')]),
+    ('Message ids: a taken id answers with the stored message, whatever was sent', SERVER, [
+        (MESSAGES, "  if (!same) throw fail('CONFLICT', 'This message id is already in use', { field: 'id' });\n",
+         '  void same;\n')]),
+    ('Message ids: another person’s message is returned for its id and text', SERVER, [
+        (MESSAGES, '    stored.senderId === sent.senderId &&\n', '')]),
+    ('Message ids: an id from another chat can be reused', SERVER, [
+        (MESSAGES, '    stored.conversationId === sent.conversationId &&\n', '')]),
+    ('Message ids: the attachments may differ', SERVER, [
+        (MESSAGES, "stored.attachments[i]![k as keyof typeof row] === v", "(void [stored.attachments[i]![k as keyof typeof row], v], true)")]),
+    ('Message ids: of two sends at once, one gets an error', SERVER, [
+        (MESSAGES, '    if (winner) return winner;\n', '    void winner;\n')]),
     # Abuse (HARDENING.md §2–3).
     ('Any client may set its address with X-Forwarded-For', SERVER, [
         (CONFIG, "z.string().default('loopback,linklocal,uniquelocal')", "z.string().default('true')")]),

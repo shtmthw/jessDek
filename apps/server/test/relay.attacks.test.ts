@@ -39,7 +39,7 @@ afterEach(async () => {
 
 const REQUEST_MEDIA = `mutation($a: ID!) { requestMedia(attachmentId: $a, part: FILE) { requestId candidates } }`;
 const OPEN_RELAY = `mutation($r: ID!, $h: ID!) { openRelay(requestId: $r, holderPeerId: $h) }`;
-const SEND_PHOTO = `mutation($c: ID!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
+const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
 
 /** A browser tab: a live connection with a peer id and a registered device, as the app makes. */
 function tab(cookie: string, peerId = randomUUID()) {

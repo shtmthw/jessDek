@@ -11,9 +11,12 @@ import {
   fingerprint,
   kdf,
   kem,
+  messageAad,
+  messageCipher,
   sign,
   signKemKey,
   transcriptHash,
+  type MessagePlace,
 } from './pqc';
 import cfrgFile from './vectors/cfrg/mlkem1024_p384.json';
 
@@ -163,6 +166,123 @@ describe('attack: open sealed data without the right key, nonce or bytes', () =>
       await expect(aead.open(iv, frame.subarray(0, 16))).rejects.toThrow();
       await expect(aead.open(iv, concatBytes(frame, new Uint8Array(1)))).rejects.toThrow();
     });
+  });
+});
+
+describe('attack: move a sealed message somewhere else', () => {
+  const secret = new Uint8Array(32).fill(5);
+  const key = kdf('message', secret, utf8ToBytes('chat, epoch, message'));
+  const nonce = new Uint8Array(12).fill(1);
+  const plain = utf8ToBytes('the vault opens at nine');
+  const place: MessagePlace = {
+    conversationId: 'chat-1',
+    messageId: 'm_AAAAAAAAAAAAAAAAAAAAAA',
+    senderId: 'alice',
+    deviceId: 'alice-phone',
+    field: 'body',
+    position: 0,
+    epoch: 1,
+  };
+  /** Every way to move it: one part of its place changed, the rest (and the key) the same. */
+  const moves: [string, Partial<MessagePlace>][] = [
+    ['another conversation', { conversationId: 'chat-2' }],
+    ['another message id (a replay)', { messageId: 'm_BBBBBBBBBBBBBBBBBBBBBA' }],
+    ['another sender', { senderId: 'mallory' }],
+    ['another of the sender’s devices', { deviceId: 'alice-laptop' }],
+    ['another field', { field: 'reaction' }],
+    ['another position', { position: 1 }],
+    ['another epoch', { epoch: 2 }],
+  ];
+
+  describe.each([
+    ['WebCrypto', true],
+    ['the plain-HTTP fallback', false],
+  ] as const)('with %s', (_name, native) => {
+    const seal = async () =>
+      (await messageCipher(key, native)).seal(nonce, plain, messageAad(place));
+
+    it('control: in its own place it opens', async () => {
+      const cipher = await messageCipher(key, native);
+      // The receiver's own copy of the place, not the sender's object.
+      expect(await cipher.open(nonce, await seal(), messageAad({ ...place }))).toEqual(plain);
+    });
+
+    it.each(moves)('fails: moved to %s', async (_where, change) => {
+      const cipher = await messageCipher(key, native);
+      const moved = messageAad({ ...place, ...change });
+      await expect(cipher.open(nonce, await seal(), moved)).rejects.toThrow();
+    });
+
+    it('fails: sealed without AAD, or opened without it', async () => {
+      const raw = await aes256gcm(key, native);
+      const cipher = await messageCipher(key, native);
+      const bare = await raw.seal(nonce, plain);
+      await expect(cipher.open(nonce, bare, messageAad(place))).rejects.toThrow();
+      await expect(raw.open(nonce, await seal())).rejects.toThrow();
+      expect(await raw.open(nonce, bare)).toEqual(plain); // control: the attack's own sealing works
+    });
+
+    it('fails: sealed in the media context (its key, or its label in the AAD)', async () => {
+      const cipher = await messageCipher(key, native);
+      const aad = messageAad(place);
+      const mediaKey = kdf('media', secret, utf8ToBytes('chat, epoch, message'));
+      const underMediaKey = await (await messageCipher(mediaKey, native)).seal(nonce, plain, aad);
+      await expect(cipher.open(nonce, underMediaKey, aad)).rejects.toThrow();
+      const label = utf8ToBytes('jessdek/v1/media');
+      const mediaAad = concatBytes(
+        encodeFields(label),
+        aad.subarray(4 + 'jessdek/v1/message'.length),
+      );
+      const underMediaLabel = await cipher.seal(nonce, plain, mediaAad);
+      await expect(cipher.open(nonce, underMediaLabel, aad)).rejects.toThrow();
+    });
+
+    it('fails: message code that forgets the AAD gets an error, both ways', async () => {
+      const cipher = await messageCipher(key, native);
+      const bare = await (await aes256gcm(key, native)).seal(nonce, plain);
+      for (const none of [new Uint8Array(0), undefined as unknown as Uint8Array]) {
+        await expect(cipher.seal(nonce, plain, none)).rejects.toThrow('needs AAD');
+        await expect(cipher.open(nonce, bare, none)).rejects.toThrow('needs AAD');
+      }
+    });
+  });
+
+  it('fails: text shifted from one part of the place into the next', () => {
+    const a = messageAad({ ...place, senderId: 'alice', deviceId: 'phone' });
+    const b = messageAad({ ...place, senderId: 'alicep', deviceId: 'hone' });
+    expect(bytesToHex(a)).not.toBe(bytesToHex(b));
+  });
+
+  it('fails: a position or epoch that would wrap round to another one', () => {
+    for (const n of [2 ** 32, -1, 0.5, NaN, undefined as unknown as number]) {
+      expect(() => messageAad({ ...place, position: n })).toThrow('Invalid position');
+      expect(() => messageAad({ ...place, epoch: n })).toThrow('Invalid epoch');
+    }
+    expect(() => messageAad({ ...place, epoch: 2 ** 32 - 1 })).not.toThrow(); // control
+  });
+
+  it('fails: a place with a part missing', () => {
+    for (const part of ['conversationId', 'messageId', 'senderId', 'deviceId', 'field'] as const)
+      expect(() => messageAad({ ...place, [part]: '' }), part).toThrow('whole place');
+  });
+
+  it('the AAD is exactly the documented bytes', () => {
+    // Written out by hand, so a change to the layout (which would orphan stored messages) shows.
+    const field = (b: Uint8Array) => concatBytes(new Uint8Array([0, 0, 0, b.length]), b);
+    expect(bytesToHex(messageAad({ ...place, position: 2, epoch: 258 }))).toBe(
+      bytesToHex(
+        concatBytes(
+          field(utf8ToBytes('jessdek/v1/message')),
+          field(utf8ToBytes('chat-1')),
+          field(utf8ToBytes('m_AAAAAAAAAAAAAAAAAAAAAA')),
+          field(utf8ToBytes('alice')),
+          field(utf8ToBytes('alice-phone')),
+          field(utf8ToBytes('body')),
+          field(new Uint8Array([0, 0, 0, 2])),
+          field(new Uint8Array([0, 0, 1, 2])),
+        ),
+      ),
+    );
   });
 });
 

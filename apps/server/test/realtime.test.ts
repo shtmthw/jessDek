@@ -132,9 +132,12 @@ describe('realtime events', () => {
     const aliceTab = listen(a.cookie);
     await settle();
 
-    await a.gql(`mutation($c: ID!) { sendMessage(conversationId: $c, body: "hello bob") { id } }`, {
-      c: dm.id,
-    });
+    await a.gql(
+      `mutation($id: ID!, $c: ID!) { sendMessage(id: $id, conversationId: $c, body: "hello bob") { id } }`,
+      {
+        c: dm.id,
+      },
+    );
 
     await until(() => bob.events.some((e) => e.__typename === 'MessageAdded'));
     const received = bob.events.find((e) => e.__typename === 'MessageAdded');
@@ -150,9 +153,12 @@ describe('realtime events', () => {
     const spy = listen(eve.cookie);
     await settle();
 
-    await a.gql(`mutation($c: ID!) { sendMessage(conversationId: $c, body: "private") { id } }`, {
-      c: dm.id,
-    });
+    await a.gql(
+      `mutation($id: ID!, $c: ID!) { sendMessage(id: $id, conversationId: $c, body: "private") { id } }`,
+      {
+        c: dm.id,
+      },
+    );
     await a.gql(`mutation($c: ID!) { setTyping(conversationId: $c) }`, { c: dm.id });
     await settle(600);
 
@@ -275,9 +281,12 @@ describe('realtime events', () => {
     await signUp(carol, 'carol');
     const g = await groupWith(a, 'Trip', [b, carol]);
     const msg = (
-      await a.gql(`mutation($c: ID!) { sendMessage(conversationId: $c, body: "7pm?") { id } }`, {
-        c: g.id,
-      })
+      await a.gql(
+        `mutation($id: ID!, $c: ID!) { sendMessage(id: $id, conversationId: $c, body: "7pm?") { id } }`,
+        {
+          c: g.id,
+        },
+      )
     ).data!.sendMessage;
     const alice = listen(a.cookie);
     const bob = listen(b.cookie);
@@ -359,7 +368,7 @@ describe('realtime events', () => {
 describe('media signaling', () => {
   const REQUEST_MEDIA = `mutation($a: ID!, $p: MediaPart!) { requestMedia(attachmentId: $a, part: $p) { requestId candidates } }`;
   const SEND_SIGNAL = `mutation($i: SignalInput!) { sendSignal(input: $i) }`;
-  const SEND_PHOTO = `mutation($c: ID!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: "", attachments: $a) { attachments { id digest } } }`;
+  const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id digest } } }`;
   const DIGEST = 'd'.repeat(96);
   const photo = {
     kind: 'IMAGE',
@@ -625,7 +634,7 @@ describe('media signaling', () => {
 describe('media relay', () => {
   const REQUEST_MEDIA = `mutation($a: ID!) { requestMedia(attachmentId: $a, part: FILE) { requestId candidates } }`;
   const OPEN_RELAY = `mutation($r: ID!, $h: ID!) { openRelay(requestId: $r, holderPeerId: $h) }`;
-  const SEND_PHOTO = `mutation($c: ID!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
+  const SEND_PHOTO = `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id } } }`;
   const raw: WebSocket[] = [];
   afterEach(() => raw.splice(0).forEach((w) => w.terminate()));
 
@@ -798,7 +807,7 @@ describe('blocks in realtime', () => {
     // Bob's request for Alice's photo is only offered to Eve's device, never Alice's.
     const att = (
       await a.gql(
-        `mutation($c: ID!, $a: [AttachmentInput!]) { sendMessage(conversationId: $c, body: "", attachments: $a) { attachments { id } } }`,
+        `mutation($id: ID!, $c: ID!, $a: [AttachmentInput!]) { sendMessage(id: $id, conversationId: $c, body: "", attachments: $a) { attachments { id } } }`,
         {
           c: group.id,
           a: [

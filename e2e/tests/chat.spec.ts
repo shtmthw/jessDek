@@ -106,6 +106,66 @@ test('history survives a reload and pages in earlier messages', async ({ browser
   await b.context.close();
 });
 
+test('a message whose answer is lost is stored and shown once, also after Retry', async ({
+  browser,
+}) => {
+  const a = await newUser(browser, unique('alice'));
+  const b = await newUser(browser, unique('bob'));
+  await startDirect(a, b);
+  const bobsChat = b.page.getByRole('navigation', { name: 'Conversations' }).getByRole('link');
+  await bobsChat.first().click();
+
+  // The message reaches the server, but its answer never comes back. Alice's live connection is
+  // cut too, so nothing tells her it worked: she sees "Not sent".
+  let lost = 0;
+  const ids: string[] = [];
+  await a.page.route('**/graphql', async (route) => {
+    const { operationName, variables } = route.request().postDataJSON() ?? {};
+    if (operationName !== 'SendMessage') return route.continue();
+    ids.push(variables.id);
+    if (lost++) return route.continue();
+    await route.fetch();
+    await route.abort();
+  });
+  await a.page.evaluate(() => {
+    // Drop the live echo: the page hears nothing on its socket from here on.
+    const own = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data')!;
+    Object.defineProperty(MessageEvent.prototype, 'data', {
+      ...own,
+      get(this: MessageEvent) {
+        const data = own.get!.call(this);
+        return this.target instanceof WebSocket && String(data).includes('MessageAdded')
+          ? '{"type":"pong"}'
+          : data;
+      },
+    });
+  });
+
+  await send(a.page, 'only once please');
+  const atAlice = a.page.getByRole('log', { name: 'Messages' });
+  const atBob = b.page.getByRole('log', { name: 'Messages' });
+  await expect(atBob.getByText('only once please')).toBeVisible();
+  await expect(atAlice.getByText('Not sent')).toBeVisible();
+
+  await atAlice.getByRole('button', { name: 'Retry' }).click();
+  await expect(atAlice.getByText('Not sent')).toHaveCount(0);
+  await expect(atAlice.getByText('only once please')).toHaveCount(1);
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toMatch(/^m_[\w-]{22}$/);
+  expect(ids[1]).toBe(ids[0]);
+
+  // A later message proves both lists are up to date, and there's still only one.
+  await send(a.page, 'and one more');
+  await expect(atBob.getByText('and one more')).toBeVisible();
+  await expect(atBob.getByText('only once please')).toHaveCount(1);
+  await a.page.reload();
+  await expect(atAlice.getByText('and one more')).toBeVisible();
+  await expect(atAlice.getByText('only once please')).toHaveCount(1);
+
+  await a.context.close();
+  await b.context.close();
+});
+
 for (const [label, viewport] of [
   ['desktop', { width: 1100, height: 760 }],
   ['phone', { width: 390, height: 844 }],

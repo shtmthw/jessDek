@@ -39,19 +39,16 @@ import { ReplyQuote } from './replies/ReplyQuote';
 import { TypingBubble } from './TypingBubble';
 import { useOpenCard } from '../card/CardDialogProvider';
 
-/** A message as shown on screen. `id` is a stable key: a sent message keeps the key it had while pending. */
+/** A message as shown on screen. Your own has the same `id` while it's sending and once it's sent. */
 export interface DisplayMessage extends ChatMessage {
   status?: 'sending' | 'failed' | 'sent';
-  tempId?: string;
   /** Your own photos and videos are still being resized and hashed before they can be sent. */
   preparing?: boolean;
-  /** The server's id, when `id` is the key it was shown under while sending. */
-  serverId?: string;
 }
 
 /** The id to reply to or react to: confirmed messages only (null while sending or failed). */
 export const serverIdOf = (m: DisplayMessage): string | null =>
-  m.status === 'sending' || m.status === 'failed' ? null : (m.serverId ?? m.id);
+  m.status === 'sending' || m.status === 'failed' ? null : m.id;
 
 type Run = Extract<TimelineItem<DisplayMessage>, { kind: 'run' }>;
 
@@ -117,10 +114,10 @@ function StatusLine({
   showDelivery: boolean;
   /** "Sharing with Bob · 45%" while someone is downloading your photos from this tab. */
   sharingText?: string | null;
-  onRetry: (tempId: string) => void;
-  onDiscard: (tempId: string) => void;
+  onRetry: (messageId: string) => void;
+  onDiscard: (messageId: string) => void;
 }) {
-  const { status, tempId } = message;
+  const { status } = message;
   // "Sending…" is only worth showing when a send takes a noticeable moment.
   const [slow, setSlow] = useState(false);
   useEffect(() => {
@@ -153,7 +150,7 @@ function StatusLine({
   return (
     <div className="grid justify-items-end">
       <AnimatePresence initial={false} custom={key} mode="wait">
-        {key === 'failed' && tempId ? (
+        {key === 'failed' ? (
           <motion.div
             key="failed"
             role="alert"
@@ -167,13 +164,13 @@ function StatusLine({
           >
             Not sent
             <button
-              onClick={() => onRetry(tempId)}
+              onClick={() => onRetry(message.id)}
               className="ml-1 inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium hover:bg-danger/10"
             >
               <RotateCcw className="size-3" /> Retry
             </button>
             <button
-              onClick={() => onDiscard(tempId)}
+              onClick={() => onDiscard(message.id)}
               aria-label="Discard message"
               className="rounded-md p-1 hover:bg-danger/10"
             >
@@ -305,8 +302,8 @@ const MessageRow = memo(function MessageRow({
   isGroup: boolean;
   memberName: (userId: string) => string | undefined;
   onOpenMedia: (messageId: string, index: number) => void;
-  onRetry: (tempId: string) => void;
-  onDiscard: (tempId: string) => void;
+  onRetry: (messageId: string) => void;
+  onDiscard: (messageId: string) => void;
   actions: RowActions;
   /** Ring the bubble briefly: a quote just jumped here. */
   flash: boolean;
@@ -552,8 +549,8 @@ export function MessageList({
   hasMore: boolean;
   loadingMore: boolean;
   onLoadMore: () => void;
-  onRetry: (tempId: string) => void;
-  onDiscard: (tempId: string) => void;
+  onRetry: (messageId: string) => void;
+  onDiscard: (messageId: string) => void;
   /** People typing right now. */
   typing: Typer[];
   firstUnreadId?: string;
@@ -928,7 +925,7 @@ export function MessageList({
               onRetry={rowRetry}
               onDiscard={rowDiscard}
               actions={rowActions}
-              flash={flashId !== null && (m.serverId ?? m.id) === flashId}
+              flash={m.id === flashId}
               tabbable={m.id === tabKey}
               menuOpen={menu?.key === m.id}
             />

@@ -27,6 +27,7 @@ import {
   settle,
   signIn,
   signUp,
+  withMessageId,
   types,
   until,
 } from './helpers.js';
@@ -57,7 +58,7 @@ afterEach(async () => {
 });
 
 const ME = `{ me { id } }`;
-const SEND = `mutation($c: ID!, $b: String!) { sendMessage(conversationId: $c, body: $b) { id } }`;
+const SEND = `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id } }`;
 const EVENTS = `subscription { events { __typename ... on DeviceRemoved { userId deviceId } } }`;
 
 /** A copy of someone's cookie, used from another machine. */
@@ -317,7 +318,7 @@ describe('a session that ends while its socket is open', () => {
         JSON.stringify({
           id,
           type: 'subscribe',
-          payload: { query: SEND, variables: { c: chat, b: body } },
+          payload: { query: SEND, variables: withMessageId(SEND, { c: chat, b: body }) },
         }),
       );
     send('1', 'before');

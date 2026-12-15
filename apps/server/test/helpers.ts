@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { prisma } from '../src/db.js';
@@ -60,6 +61,18 @@ function nextAddress(): string {
   return `10.${(clients >> 16) & 255}.${(clients >> 8) & 255}.${clients & 255}`;
 }
 
+/** A message id the way the browser makes one (apps/web/src/lib/messageId.ts). */
+export const newMessageId = () => `m_${randomBytes(16).toString('base64url')}`;
+
+/**
+ * Like the browser, names each message a test sends: a `sendMessage(id: $id, …)` whose test gives no
+ * `id` gets a new one. Tests about the ids themselves pass their own.
+ */
+export const withMessageId = (query: string, variables: Record<string, unknown>) =>
+  query.includes('sendMessage(id: $id') && !('id' in variables)
+    ? { ...variables, id: newMessageId() }
+    : variables;
+
 /**
  * A tiny GraphQL client that keeps its own cookie jar, like a browser tab. Each one also has its
  * own network address, like a separate device: the server's per-IP limit (600 a minute) is meant
@@ -82,7 +95,7 @@ export class Client {
         'content-type': 'application/json',
         ...(this.cookie ? { cookie: this.cookie } : {}),
       },
-      payload: { query, variables },
+      payload: { query, variables: withMessageId(query, variables) },
     });
     const setCookie = res.headers['set-cookie'];
     for (const header of [setCookie].flat()) {
@@ -164,7 +177,7 @@ export async function connect(a: Client, b: Client, intro = 'hi'): Promise<{ id:
   );
   must(
     await a.gql(
-      `mutation($c: ID!, $b: String!) { sendMessage(conversationId: $c, body: $b) { id } }`,
+      `mutation($id: ID!, $c: ID!, $b: String!) { sendMessage(id: $id, conversationId: $c, body: $b) { id } }`,
       {
         c: id,
         b: intro,

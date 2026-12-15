@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | Key exchange | **ML-KEM-1024** (FIPS 203, CNSA 2.0) **+ ECDH P-384** (CNSA 1.0), as the CFRG's MLKEM1024-P384 hybrid; breaking it takes breaking both | `kem` |
 | Key derivation | **HKDF-SHA-384** (RFC 5869), separated by job: `kdf(context, secret, extra)` with the info `jessdek/v1/<context>` ‖ 0x00 ‖ `extra`, where the context is `'media'` or `'message'` | `kdf`, `transcriptHash` |
-| Encryption | **AES-256-GCM** (WebCrypto; the same cipher in JavaScript on plain-HTTP pages) | `aes256gcm` |
+| Encryption | **AES-256-GCM** (WebCrypto; the same cipher in JavaScript on plain-HTTP pages). Messages go through `messageCipher`, which refuses to work without the AAD that `messageAad` builds (§3) | `aes256gcm`, `messageCipher`, `messageAad` |
 | Hashing | **SHA-384** (file hashes; `digest.ts` below) | `fileHash`, re-exported from `lib/digest.ts` |
 | Signatures | **ML-DSA-87** (FIPS 204, CNSA 2.0): each device's key ([CNSA_PLAN.md](CNSA_PLAN.md) phase C1), separated by job like `kdf` (the FIPS 204 context string is `jessdek/v1/<context>`, where the context is `'media'`, `'message'` or `'kem-key'`) | `sign` |
 | Device KEM keys | Each device's **MLKEM1024-P384** public key, signed by its ML-DSA-87 key in the `'kem-key'` context over `encodeFields(userId, signing key, KEM key)`; receivers check it against the signing key they already hold | `signKemKey`, `checkKemKey` |
@@ -52,7 +52,7 @@ included), so a handshake altered in transit, or one meant for another request o
 two different keys.
 
 **Known-answer tests** run the primitives against third-party vectors (`apps/web/src/lib/vectors/`,
-with their sources in its README): Wycheproof's AES-GCM vectors against both `aes256gcm` backends,
+with their sources in its README): Wycheproof's AES-GCM vectors, with and without AAD, against both `aes256gcm` backends,
 NIST ACVP's ML-KEM-1024 encapsulation and decapsulation vectors against `ml_kem1024`, and the CFRG
 concrete hybrid KEMs draft's MLKEM1024-P384 vectors against the suite's own `kem` (so the step that
 combines the two secrets is checked too), and NIST ACVP's ML-DSA-87 key generation and signature
@@ -60,15 +60,16 @@ verification vectors (the external, pure interface with context strings, which `
 
 **Attack tests** play an attacker against each job, and every attack must fail:
 `apps/web/src/lib/pqc.attacks.test.ts` (the primitives, including a quantum computer breaking either
-half of the key exchange, forged ML-DSA signatures, and a swapped or moved device KEM key), `apps/web/src/features/media/attacks.test.ts`
+half of the key exchange, a sealed message moved somewhere else, forged ML-DSA signatures, and a swapped or moved device KEM key), `apps/web/src/features/media/attacks.test.ts`
 (eavesdroppers, an active pipe, handshake downgrades, a malicious holder, a holder stalling a
 download, the man-in-the-middle by an active relay, forged and replayed signatures, unapproved
 devices, a key changing under a known device id),
 `apps/web/src/features/media/serve.attacks.test.ts` (a requester stalling a holder),
 `apps/server/test/attacks.test.ts` (session tokens and passwords, the pepper included, and timing
-sign-in to learn which accounts exist) and
+sign-in to learn which accounts exist),
 `apps/server/test/relay.attacks.test.ts` (the relay itself, through the real server: who may join,
-how much each side may send, idle and sign-out). The end-to-end tests run the encryption, device
+how much each side may send, idle and sign-out) and
+`apps/server/test/messageIds.attacks.test.ts` (a malformed message id, or one that's taken). The end-to-end tests run the encryption, device
 and media specs in both Chromium and Firefox. The man-in-the-middle used to succeed and was marked
 KNOWN GAP; since phase C1 it fails, and its control shows the same attack *with* both devices'
 private keys succeeds, so the signatures are what stop it. `scripts/crypto-canaries.py` breaks the
@@ -206,6 +207,16 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   - Media has none: each transfer's key is already bound to its whole context (§1) and the nonce to
     direction and frame position (`apps/web/src/features/media/secure.ts`), so there is nothing for
     AAD to add there.
+  - **As built (the suite only; nothing seals messages yet):** `aes256gcm` takes an optional AAD,
+    `messageCipher` a required one, and `messageAad(place)` builds it as `encodeFields(label,
+    conversation, message, sender, device, field, position, epoch)`. Position (which attachment) and
+    epoch (the key's generation, for every chat, not only groups) are 4 bytes, big-endian.
+- **The browser makes the message's id**, so it can be in the AAD and the signature before the
+  server sees the message: `m_` and 16 random bytes in base64url (`apps/web/src/lib/messageId.ts`).
+  The server checks the format, returns the stored message when the same one is sent again under its
+  id, and refuses a taken id for anything else (`apps/server/src/services/messages.ts`,
+  `test/messageIds.attacks.test.ts`). Once messages are sealed, "the same" must compare the sealed
+  bytes.
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
   what comes after.
 - **Server features that read message text move into the browser** (chat-list previews, request
