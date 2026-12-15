@@ -14,7 +14,7 @@ export function ownDeviceNotice(
   return {
     title: 'New device on your account',
     description:
-      'If it wasn’t you, remove it in Settings. Photos and videos won’t go to or from it until you approve it.',
+      'If it wasn’t you, remove it in Settings. Messages, photos and videos won’t go to it until you approve it.',
     action: 'Review',
   };
 }

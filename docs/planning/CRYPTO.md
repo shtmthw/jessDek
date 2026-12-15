@@ -155,7 +155,7 @@ only, behind `dom.webcrypto.encapsulation.enabled` (off by default), and no ML-D
   five (SHA-384 of the user id, device id and key). A device's code is on its owner's card and in
   Group info (**Device codes**), and your own devices' codes are in **Settings → Your devices**.
 - **The screens.** A chat with someone who has a new device shows a banner: *"Bob has a new device ·
-  added 2 min ago. Photos and videos won't go to or from it until you approve."* with **Compare
+  added 2 min ago. Messages, photos and videos won't go to it until you approve."* (wording from step 7) with **Compare
   code** (their code and your device's), **Approve**, **Not now** (until the page is reloaded) and
   **Reject** in its menu. A device whose key changed gets a warning with nothing to approve. A photo
   or video waiting on a device says so on its tile ("Approve Bob's new device to get this"). When a

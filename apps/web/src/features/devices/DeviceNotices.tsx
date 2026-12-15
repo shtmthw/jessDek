@@ -63,8 +63,8 @@ function KeyChanged({ name }: { name: string }) {
           A device of {name}’s changed its key
         </p>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          That can’t happen on its own, so photos and videos never go to or from it. Check with{' '}
-          {name}, and don’t trust it.
+          That can’t happen on its own, so messages, photos and videos never go to or from it. Check
+          with {name}, and don’t trust it.
         </p>
       </div>
     </section>

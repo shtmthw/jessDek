@@ -12,7 +12,7 @@ What jessDek protects, and how. The full detail is in [CRYPTO.md](../planning/CR
 
 ## Devices you trust
 
-Every browser you sign in on has its own ML-DSA-87 device key. When someone you chat with gets a new device, the chat asks you to approve it before photos and videos go to or from it, and you can compare its code with them first. **Settings → Your devices** lists your own and lets you remove any of them, and you get a notice when your account signs in somewhere new. See [Features](../features/README.md#devices-you-trust).
+Every browser you sign in on has its own ML-DSA-87 device key. When someone you chat with gets a new device, the chat asks you to approve it before messages, photos and videos go to it, and you can compare its code with them first. **Settings → Your devices** lists your own and lets you remove any of them, and you get a notice when your account signs in somewhere new. See [Features](../features/README.md#devices-you-trust).
 
 ## Photos and videos
 

@@ -97,7 +97,8 @@ function DeviceList({
       }
       await removeDevice({ variables: { id: device.id } });
       toast.success('Device removed', {
-        description: 'It has to be approved again before photos and videos go to or from it.',
+        description:
+          'It has to be approved again before messages, photos and videos go to or from it.',
       });
     } catch {
       toast.error('Couldn’t remove that device. Try again.');

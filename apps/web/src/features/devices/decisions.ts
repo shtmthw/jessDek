@@ -58,7 +58,7 @@ export async function rejectDevice(
   const ok = await reject(userId, deviceId).catch(() => false);
   if (ok)
     toast(`Rejected ${label}`, {
-      description: 'Photos and videos never go to or from it.',
+      description: 'Messages, photos and videos never go to or from it.',
     });
   else toast.error('Couldn’t reject that device');
   return ok;

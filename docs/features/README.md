@@ -81,7 +81,7 @@ Nobody lands in your chats uninvited. A chat with someone new starts as a **requ
 
 ## Devices you trust
 
-Every browser you sign in on has its own key. When someone you chat with gets a new device, the chat asks you to approve it before photos and videos go to or from it: compare its code with them first if you like, then approve, put it off, or reject it.
+Every browser you sign in on has its own key. When someone you chat with gets a new device, the chat asks you to approve it before messages, photos and videos go to it: compare its code with them first if you like, then approve, put it off, or reject it.
 
 - Codes are on people's cards and in **Group info**.
 - **Settings → Your devices** lists your own (when each was added and last seen, which one you're on) and lets you remove any of them. Removing one signs that browser out.
