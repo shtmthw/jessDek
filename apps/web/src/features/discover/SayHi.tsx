@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { buttonClass } from '@/components/Button';
 import { Skeleton } from '@/components/Skeleton';
 import { upsertConversation } from '@/lib/cacheUpdates';
-import { forgetSealed, sealOutgoing, sentAs } from '@/features/messages/send';
+import { forgetSealed, sendSealed, sentAs } from '@/features/messages/send';
 import { CONVERSATIONS, SEND_MESSAGE, START_DIRECT, type Card } from '@/lib/gql';
 import { cn } from '@/lib/cn';
 import { newMessageId } from '@/lib/messageId';
@@ -168,17 +168,11 @@ export function SayHi({ them, recipe }: { them: Card; recipe: CardRecipe }) {
       if (attempt.current?.body !== body) attempt.current = { id: newMessageId(), body };
       const messageId = attempt.current.id;
       // Sealed once under this id: pressing Send again sends the same bytes (messages/send.ts).
-      const sealed = await sealOutgoing({
-        id: messageId,
-        conversationId: convo.id,
-        memberIds: convo.members.map((m) => m.id),
-        text: body,
-        replyToId: null,
-        files: [],
-      });
-      const { data: sent } = await sendMessage({
-        variables: { id: messageId, conversationId: convo.id, ...sealed },
-      });
+      const { data: sent } = await sendSealed(
+        { id: messageId, conversationId: convo.id, text: body, replyToId: null, files: [] },
+        (sealed) =>
+          sendMessage({ variables: { id: messageId, conversationId: convo.id, ...sealed } }),
+      );
       if (sent) {
         sentAs(convo.id, sent.sendMessage);
         forgetSealed(messageId);

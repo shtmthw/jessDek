@@ -232,6 +232,72 @@ describe('attack: a message under the wrong key', () => {
   });
 });
 
+describe('attack: a message under an older key (step 7)', () => {
+  /** Alice's laptop (`alice`) and phone; the phone makes her key 2 for the chat, sealed to both. */
+  async function rotated() {
+    const { alice, bob, chat } = await quiet();
+    const laptop = await ensureDevice(alice);
+    expect(await makeEpoch(alice, chat, 1)).toBe(1);
+    const phone = new Client(app);
+    await signIn(phone, 'alice');
+    const phoneDevice = await ensureDevice(phone);
+    const made = await phone.gql(
+      `mutation($c: ID!, $a: String!, $s: String!, $r: [ID!]!) {
+        createKeyEpoch(conversationId: $c, number: 2, announcement: $a, signature: $s, recipientDeviceIds: $r) { id }
+      }`,
+      { c: chat, a: b64(300), s: fakeSignature(), r: [phoneDevice, laptop] },
+    );
+    const fill = () =>
+      phone.gql(
+        `mutation($e: ID!, $l: [KeyEnvelopeInput!]!) { addKeyEnvelopes(epochId: $e, envelopes: $l) { ready } }`,
+        {
+          e: made.data!.createKeyEpoch.id,
+          l: [phoneDevice, laptop].map((d) => ({ deviceId: d, envelope: b64(1725) })),
+        },
+      );
+    return { alice, bob, chat, fill };
+  }
+
+  it('fails: once a newer key is ready, nothing more goes under the old one', async () => {
+    const { alice, chat, fill } = await rotated();
+    // Key 2 isn't ready yet (its envelopes are still on the way): key 1 is still the one to use.
+    expect(code(await alice.send(chat, { epoch: 1 }))).toBeUndefined();
+    await fill();
+    const res = await alice.send(chat, { epoch: 1 });
+    expect(code(res)).toBe('CONFLICT');
+    expect(field(res)).toBe('epoch');
+    expect(res.errors![0]!.extensions!.reason).toBe('STALE_EPOCH');
+    expect(await count()).toBe(1);
+    expect(code(await alice.send(chat, { epoch: 2 }))).toBeUndefined(); // control
+    expect(await count()).toBe(2);
+  });
+
+  it('a message already stored under the old key, sent again, still gets the stored one', async () => {
+    const { alice, chat, fill } = await rotated();
+    const again = {
+      epoch: 1,
+      id: newMessageId(),
+      sealedBody: fakeSealed(),
+      signature: fakeSignature(),
+    };
+    const first = sentOk(await alice.send(chat, again));
+    await fill();
+    // A retry after a lost answer: the same bytes, so the same message, not a refusal.
+    expect(sentOk(await alice.send(chat, again)).id).toBe(first.id);
+    expect(await count()).toBe(1);
+  });
+
+  it('another member’s newer key doesn’t make the sender’s own stale', async () => {
+    const { alice, bob, chat, fill } = await rotated();
+    await fill();
+    expect(await makeEpoch(bob, chat, 1)).toBe(1);
+    expect(await makeEpoch(bob, chat, 2)).toBe(2);
+    expect(await makeEpoch(bob, chat, 3)).toBe(3);
+    expect(code(await alice.send(chat, { epoch: 2 }))).toBeUndefined();
+    expect(code(await bob.send(chat, { epoch: 3 }))).toBeUndefined();
+  });
+});
+
 describe('attack: a signature or ciphertext of the wrong shape', () => {
   it('fails: a signature that isn’t exactly 4627 bytes, or isn’t canonical base64', async () => {
     const { alice, chat } = await quiet();

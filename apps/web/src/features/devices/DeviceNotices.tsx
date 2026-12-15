@@ -107,7 +107,7 @@ function NewDevice({ device, name, more }: { device: DeviceEntry; name: string; 
           </span>
         </p>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          Photos and videos won’t go to or from it until you approve.
+          Messages, photos and videos won’t go to it until you approve.
           {more > 0 ? ` ${more} more waiting after this.` : ''}
         </p>
       </div>

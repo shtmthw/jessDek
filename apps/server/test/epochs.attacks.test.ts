@@ -343,21 +343,33 @@ describe('envelopes', () => {
 });
 
 describe('reading epochs', () => {
-  it('members only: someone who left, or was never in, gets nothing', async () => {
+  it('members only: someone who left, was removed, or was never in, gets nothing', async () => {
     const alice = await person('alice');
     const bob = await person('bob');
     const carol = await person('carol');
+    const dave = await person('dave');
     const mallory = await person('mallory');
-    const group = await groupWith(alice.client, 'g', [bob.client, carol.client]);
-    const epoch = await made(alice, group.id, 1, [alice.deviceId, bob.deviceId, carol.deviceId]);
+    const group = await groupWith(alice.client, 'g', [bob.client, carol.client, dave.client]);
+    const them = [alice, bob, carol, dave];
+    const epoch = await made(
+      alice,
+      group.id,
+      1,
+      them.map((p) => p.deviceId),
+    );
     await alice.client.gql(ADD, {
       e: epoch.id,
-      l: [alice, bob, carol].map((p) => ({ deviceId: p.deviceId, envelope: envelope() })),
+      l: them.map((p) => ({ deviceId: p.deviceId, envelope: envelope() })),
     });
     await carol.client.gql(`mutation($c: ID!) { leaveGroup(conversationId: $c) }`, {
       c: group.id,
     });
-    for (const p of [carol, mallory]) {
+    const removed = await alice.client.gql(
+      `mutation($c: ID!, $u: ID!) { removeMember(conversationId: $c, userId: $u) { id } }`,
+      { c: group.id, u: dave.id },
+    );
+    expect(removed.errors).toBeUndefined();
+    for (const p of [carol, dave, mallory]) {
       const res = await p.client.gql(GET, { c: group.id, u: alice.id, n: 1 });
       expect(code(res)).toBe('NOT_FOUND');
       expect(code(await p.client.gql(MINE, { c: group.id }))).toBe('NOT_FOUND');
@@ -378,6 +390,58 @@ describe('reading epochs', () => {
     const later = await secondBrowser(bob, 'bob');
     const res = await later.client.gql(GET, { c: chat.id, u: alice.id, n: 1 });
     expect(res.data!.keyEpoch.envelope).toBeNull();
+  });
+
+  it('a removed device, or one whose session ended, gets no envelope, even for an epoch sealed to it', async () => {
+    const alice = await person('alice');
+    const bob = await person('bob');
+    const chat = await quiet(alice, bob);
+    const epoch = await made(alice, chat.id, 1, [alice.deviceId, bob.deviceId]);
+    await alice.client.gql(ADD, {
+      e: epoch.id,
+      l: [alice, bob].map((p) => ({ deviceId: p.deviceId, envelope: envelope() })),
+    });
+    const mine = () => bob.client.gql(GET, { c: chat.id, u: alice.id, n: 1 });
+    expect((await mine()).data!.keyEpoch.envelope).not.toBeNull(); // control
+    await prisma.device.update({ where: { id: bob.deviceId }, data: { removedAt: new Date() } });
+    expect((await mine()).data!.keyEpoch.envelope).toBeNull();
+    await prisma.device.update({ where: { id: bob.deviceId }, data: { removedAt: null } });
+    expect((await mine()).data!.keyEpoch.envelope).not.toBeNull();
+    const session = await prisma.device.findUniqueOrThrow({ where: { id: bob.deviceId } });
+    await prisma.session.update({
+      where: { id: session.sessionId! },
+      data: { revokedAt: new Date() },
+    });
+    const ended = await mine();
+    expect(ended.data?.keyEpoch?.envelope ?? null).toBeNull();
+  });
+
+  it('myKeyEpoch gives who is in the chat now, and how many messages went under the latest key', async () => {
+    const alice = await person('alice');
+    const bob = await person('bob');
+    const carol = await person('carol');
+    const group = await groupWith(alice.client, 'g', [bob.client, carol.client]);
+    const one = await made(alice, group.id, 1, [alice.deviceId]);
+    await alice.client.gql(ADD, {
+      e: one.id,
+      l: [{ deviceId: alice.deviceId, envelope: envelope() }],
+    });
+    const MORE = `query($c: ID!) { myKeyEpoch(conversationId: $c) { sent members latest { number } } }`;
+    const look = async () => (await alice.client.gql(MORE, { c: group.id })).data!.myKeyEpoch;
+    expect((await look()).members.sort()).toEqual([alice.id, bob.id, carol.id].sort());
+    expect((await look()).sent).toBe(0);
+    for (let i = 0; i < 3; i++)
+      expect(code(await alice.client.send(group.id, { epoch: 1 }))).toBeUndefined();
+    expect((await look()).sent).toBe(3);
+    await carol.client.gql(`mutation($c: ID!) { leaveGroup(conversationId: $c) }`, { c: group.id });
+    expect((await look()).members.sort()).toEqual([alice.id, bob.id].sort());
+    // A new key starts its own count.
+    const two = await made(alice, group.id, 2, [alice.deviceId]);
+    await alice.client.gql(ADD, {
+      e: two.id,
+      l: [{ deviceId: alice.deviceId, envelope: envelope() }],
+    });
+    expect(await look()).toMatchObject({ sent: 0, latest: { number: 2 } });
   });
 
   it('myKeyEpoch gives the latest ready epoch, and the next number', async () => {

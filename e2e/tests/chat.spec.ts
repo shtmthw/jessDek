@@ -151,9 +151,11 @@ test('a message whose answer is lost is stored and shown once, also after Retry'
   await expect(atAlice.getByText('Not sent')).toBeVisible();
 
   await atAlice.getByRole('button', { name: 'Retry' }).click();
+  // A retry brings Alice's key for the chat up to date before it sends the kept bytes (step 7), so
+  // the second SendMessage follows a moment after "Not sent" goes.
+  await expect.poll(() => ids.length).toBe(2);
   await expect(atAlice.getByText('Not sent')).toHaveCount(0);
   await expect(atAlice.getByText('only once please')).toHaveCount(1);
-  expect(ids).toHaveLength(2);
   expect(ids[0]).toMatch(/^m_[\w-]{22}$/);
   expect(ids[1]).toBe(ids[0]);
 

@@ -8,7 +8,9 @@ import { openMessage, type MessageWhere } from './seal';
  * Sealing a message to send (send.ts). Real sealing and signing; the epoch, the device and the
  * counter are fakes. What must hold: nothing in the clear leaves, a message is sealed once (a retry
  * sends the same bytes, never a second sealing under the same key), and a sent message is only
- * remembered as sent when the server stored exactly the bytes this browser made.
+ * remembered as sent when the server stored exactly the bytes this browser made. Step 7: every
+ * attempt brings the key up to date first, and a message the server refused because its key was
+ * replaced is sealed again under a newer one, never sent under the old one again.
  */
 
 const phone = sign.keygen(crypto.getRandomValues(new Uint8Array(32)));
@@ -16,6 +18,9 @@ const KEY = new Uint8Array(32).fill(3);
 const world = vi.hoisted(() => ({
   device: null as null | { userId: string; deviceId: string },
   epochCalls: 0,
+  /** This user's latest epoch, as the fake `sendingEpoch` hands it out. */
+  latest: 4,
+  afters: [] as number[],
   seqs: 0,
   remembered: [] as { conversationId: string; id: string; shown: Shown }[],
 }));
@@ -27,9 +32,14 @@ vi.mock('@/features/devices', () => ({
   signMessage: async (bytes: Uint8Array) => sign.sign('message', bytes, secretKey),
 }));
 vi.mock('./epochs', () => ({
-  sendingEpoch: async () => {
+  sendingEpoch: async (_chat: string, { after = 0 }: { after?: number } = {}) => {
     world.epochCalls++;
-    return { key: KEY, epoch: 4 };
+    world.afters.push(after);
+    world.latest = Math.max(world.latest, after + 1);
+    return {
+      key: world.latest === 4 ? KEY : new Uint8Array(32).fill(world.latest),
+      epoch: world.latest,
+    };
   },
 }));
 vi.mock('./open', () => ({
@@ -37,13 +47,12 @@ vi.mock('./open', () => ({
     world.remembered.push({ conversationId, id: m.id, shown }),
 }));
 
-const { sealOutgoing, sentAs, forgetSealed } = await import('./send');
+const { sealOutgoing, sendSealed, sentAs, forgetSealed } = await import('./send');
 const { fromBase64 } = await import('@/features/devices/api');
 
 const out = (over: Record<string, unknown> = {}) => ({
   id: 'm_1',
   conversationId: 'chat',
-  memberIds: ['alice', 'bob'],
   text: '  the launch code is 4821  ',
   replyToId: null,
   files: [] as PreparedAttachment[],
@@ -63,6 +72,8 @@ const photo = {
 beforeEach(() => {
   world.device = { userId: 'alice', deviceId: 'alice-phone' };
   world.epochCalls = 0;
+  world.latest = 4;
+  world.afters = [];
   world.seqs = 0;
   world.remembered = [];
   forgetSealed('m_1');
@@ -104,12 +115,20 @@ describe('sealing a message to send', () => {
     expect(opened.attachments[0]).toMatchObject({ name: 'beach.webp', size: 1234 });
   });
 
-  it('seals a message once: a retry sends the same bytes, and asks for no new key or number', async () => {
+  it('seals a message once: a retry sends the same bytes, and takes no new number', async () => {
     const first = await sealOutgoing(out());
     const again = await sealOutgoing(out());
     expect(again).toBe(first);
-    expect(world.epochCalls).toBe(1);
     expect(world.seqs).toBe(1);
+  });
+
+  it('a retry brings the key up to date before sending the kept bytes (step 7)', async () => {
+    const first = await sealOutgoing(out());
+    // Bob was removed since: the retry makes the new epoch first, so the server, which takes only the
+    // latest key, refuses the kept bytes unless the first try was stored.
+    world.latest = 5;
+    expect(await sealOutgoing(out())).toBe(first);
+    expect(world.epochCalls).toBe(2);
   });
 
   it('two messages with the same text are different bytes, and count up', async () => {
@@ -163,5 +182,80 @@ describe('a message the server stored', () => {
     sentAs('chat', stored(fields, { signature: Buffer.alloc(4627).toString('base64') }));
     sentAs('chat', stored(fields, { id: 'm_other' }));
     expect(world.remembered).toEqual([]);
+  });
+});
+
+describe('a key replaced between sealing and sending (step 7)', () => {
+  const stale = () =>
+    Object.assign(new Error('There’s a newer key for this chat. Try again'), {
+      graphQLErrors: [{ extensions: { code: 'CONFLICT', field: 'epoch', reason: 'STALE_EPOCH' } }],
+    });
+
+  it('is sealed again under the newer key, as the same message (id, time, number), and sent', async () => {
+    const tries: Awaited<ReturnType<typeof sealOutgoing>>[] = [];
+    const sent = await sendSealed(out(), async (fields) => {
+      tries.push(fields);
+      if (tries.length === 1) {
+        world.latest = 5; // another of Alice's devices made epoch 5 meanwhile
+        throw stale();
+      }
+      return 'stored';
+    });
+    expect(sent).toBe('stored');
+    expect(tries.map((t) => t.epoch)).toEqual([4, 5]);
+    expect(world.afters).toEqual([0, 4]); // the second sealing asked for a key newer than 4
+    expect(tries[1]!.sealedBody).not.toBe(tries[0]!.sealedBody);
+    expect(world.seqs).toBe(1);
+    // It opens under the new key, with the first sealing's time and number.
+    const opened = await openMessage(
+      {
+        conversationId: 'chat',
+        messageId: 'm_1',
+        senderId: 'alice',
+        deviceId: 'alice-phone',
+        epoch: 5,
+      },
+      {
+        replyToId: null,
+        sealedBody: fromBase64(tries[1]!.sealedBody),
+        signature: fromBase64(tries[1]!.signature),
+        attachments: [],
+      },
+      phone.publicKey,
+      new Uint8Array(32).fill(5),
+    );
+    expect(opened.body).toMatchObject({ text: 'the launch code is 4821', seq: 1 });
+    // And a retry after that sends the new bytes, not the refused ones.
+    expect(await sealOutgoing(out())).toBe(tries[1]);
+  });
+
+  it('fails: the refused bytes are never sent again, even when the server serves the old key as the latest', async () => {
+    const tries: number[] = [];
+    await sendSealed(out(), async (fields) => {
+      tries.push(fields.epoch);
+      if (tries.length === 1) throw stale();
+      return 'stored';
+    });
+    expect(tries).toEqual([4, 5]);
+  });
+
+  it('gives up after two more sealings, and other errors are never sealed again', async () => {
+    let calls = 0;
+    await expect(
+      sendSealed(out(), async () => {
+        calls++;
+        throw stale();
+      }),
+    ).rejects.toThrow('newer key');
+    expect(calls).toBe(3);
+    forgetSealed('m_1');
+    calls = 0;
+    await expect(
+      sendSealed(out(), async () => {
+        calls++;
+        throw new Error('You’re sending messages too fast');
+      }),
+    ).rejects.toThrow('too fast');
+    expect(calls).toBe(1);
   });
 });

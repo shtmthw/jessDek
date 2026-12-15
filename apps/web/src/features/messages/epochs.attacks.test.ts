@@ -11,7 +11,8 @@ import { EpochError } from './epochErrors';
  * out what an attacker would. The trust store is a fake too: which devices this browser trusts is
  * the test's to say. What must hold: an epoch is believed only on the word of a device this browser
  * trusts as the owner's own, and sending reuses an epoch only while it was sealed to exactly the
- * devices this browser would seal to now.
+ * devices this browser would seal to now, among the people in the chat now, and is under a week old
+ * with fewer than 1000 messages (step 7: rotation).
  */
 
 interface TestDevice {
@@ -31,7 +32,19 @@ const aliceLaptop = device('alice', 'alice-laptop');
 const bobPhone = device('bob', 'bob-phone');
 const bobLaptop = device('bob', 'bob-laptop');
 const mallory = device('mallory', 'mallory-phone');
-const all = [alicePhone, aliceLaptop, bobPhone, bobLaptop, mallory];
+const caraPhone = device('cara', 'cara-phone');
+const caraLaptop = device('cara', 'cara-laptop');
+const davePhone = device('dave', 'dave-phone');
+const all = [
+  alicePhone,
+  aliceLaptop,
+  bobPhone,
+  bobLaptop,
+  mallory,
+  caraPhone,
+  caraLaptop,
+  davePhone,
+];
 
 // ---- This browser: which device it is, and whom it trusts ----
 const state = vi.hoisted(() => ({
@@ -85,6 +98,10 @@ interface Row extends KeyEpochData {
 const server = vi.hoisted(() => ({
   rows: [] as Row[],
   creates: 0,
+  /** Who is in the chat, as the server says at each send. */
+  members: [] as string[],
+  /** Messages stored under each epoch (by row id). */
+  sent: new Map<string, number>(),
   /** An attacker's hand in what's served: replaces the row the server would send. */
   serve: null as null | ((row: Row | undefined, asked: Record<string, unknown>) => unknown),
   /** Runs once, just before the next create is stored (another device getting there first). */
@@ -118,7 +135,9 @@ vi.mock('@/features/devices/api', async (importOriginal) => {
         return {
           myKeyEpoch: {
             latest: ready ? forDevice(ready) : null,
+            sent: ready ? (server.sent.get(ready.id) ?? 0) : 0,
             next: Math.max(0, ...mine.map((r) => r.number)) + 1,
+            members: server.members,
           },
         };
       }
@@ -171,7 +190,6 @@ async function as(d: TestDevice, trusts: TestDevice[]) {
   state.trusted = new Set(trusts.map((t) => t.deviceId));
 }
 const trustChanged = () => state.listeners.forEach((l) => l());
-const members = ['alice', 'bob'];
 
 async function refusal(p: Promise<unknown>) {
   try {
@@ -184,11 +202,18 @@ async function refusal(p: Promise<unknown>) {
 }
 
 /** An epoch put on the server by `maker`, in `ownerId`'s name, sealed to `to`. */
-async function plant(maker: TestDevice, ownerId: string, number: number, to: TestDevice[]) {
+async function plant(
+  maker: TestDevice,
+  ownerId: string,
+  number: number,
+  to: TestDevice[],
+  issuedAt = Date.now(),
+) {
   const made = await makeEpoch(
     { conversationId: 'chat', ownerId, epoch: number, creatorDeviceId: maker.deviceId },
     to,
     async (b) => sign.sign('message', b, maker.signing.secretKey),
+    issuedAt,
   );
   const row: Row = {
     id: `p${server.rows.length + 1}`,
@@ -210,6 +235,8 @@ async function plant(maker: TestDevice, ownerId: string, number: number, to: Tes
 beforeEach(() => {
   server.rows = [];
   server.creates = 0;
+  server.members = ['alice', 'bob'];
+  server.sent = new Map();
   server.serve = null;
   server.beforeCreate = null;
 });
@@ -217,7 +244,7 @@ beforeEach(() => {
 describe('sending', () => {
   it('makes one epoch, sealed to every trusted device, and every one of them opens it', async () => {
     await as(alicePhone, [aliceLaptop, bobPhone, bobLaptop]);
-    const first = await sendingEpoch('chat', members);
+    const first = await sendingEpoch('chat');
     expect(first.epoch).toBe(1);
     expect(first.recipients.map((r) => r.deviceId).sort()).toEqual([
       'alice-laptop',
@@ -225,7 +252,7 @@ describe('sending', () => {
       'bob-laptop',
       'bob-phone',
     ]);
-    expect(await sendingEpoch('chat', members)).toBe(first); // reused, not made again
+    expect(await sendingEpoch('chat')).toBe(first); // reused, not made again
     expect(server.creates).toBe(1);
 
     const key = first.key.slice(); // switching browsers signs out, which wipes the opened keys
@@ -238,9 +265,9 @@ describe('sending', () => {
 
   it('Alice’s laptop sends under the same key, while it would seal to the same devices', async () => {
     await as(alicePhone, [aliceLaptop, bobPhone]);
-    const phone = (await sendingEpoch('chat', members)).key.slice();
+    const phone = (await sendingEpoch('chat')).key.slice();
     await as(aliceLaptop, [alicePhone, bobPhone]);
-    const laptop = await sendingEpoch('chat', members);
+    const laptop = await sendingEpoch('chat');
     expect(laptop.epoch).toBe(1);
     expect(laptop.key).toEqual(phone);
     expect(server.creates).toBe(1);
@@ -248,14 +275,14 @@ describe('sending', () => {
 
   it('makes a new epoch when the devices change: added, approved here, or gone', async () => {
     await as(alicePhone, [bobPhone]);
-    const one = await sendingEpoch('chat', members);
+    const one = await sendingEpoch('chat');
     state.trusted.add('bob-laptop'); // Bob's new laptop, approved here
-    const two = await sendingEpoch('chat', members);
+    const two = await sendingEpoch('chat');
     expect(two.epoch).toBe(2);
     expect(two.recipients.map((r) => r.deviceId)).toContain('bob-laptop');
     expect(two.key).not.toEqual(one.key);
     state.trusted.delete('bob-laptop'); // rejected, or removed
-    const three = await sendingEpoch('chat', members);
+    const three = await sendingEpoch('chat');
     expect(three.epoch).toBe(3);
     expect(three.recipients.map((r) => r.deviceId)).not.toContain('bob-laptop');
   });
@@ -264,7 +291,7 @@ describe('sending', () => {
     // A device in Alice's name that this phone never approved made epoch 1, sealed to everyone.
     await plant(aliceLaptop, 'alice', 1, [alicePhone, aliceLaptop, bobPhone]);
     await as(alicePhone, [bobPhone]);
-    const mine = await sendingEpoch('chat', members);
+    const mine = await sendingEpoch('chat');
     expect(mine.epoch).toBe(2);
     expect(mine.recipients.map((r) => r.deviceId)).not.toContain('alice-laptop');
   });
@@ -275,7 +302,7 @@ describe('sending', () => {
     server.beforeCreate = async () => {
       await plant(aliceLaptop, 'alice', 1, [alicePhone, aliceLaptop, bobPhone]);
     };
-    const result = await sendingEpoch('chat', members);
+    const result = await sendingEpoch('chat');
     expect(server.creates).toBe(1); // the phone's one try, refused
     expect(result.creatorDeviceId).toBe('alice-laptop');
     expect(result.epoch).toBe(1);
@@ -286,7 +313,7 @@ describe('sending', () => {
     server.beforeCreate = async () => {
       await plant(aliceLaptop, 'alice', 1, [alicePhone, aliceLaptop, bobPhone]);
     };
-    const result = await sendingEpoch('chat', members);
+    const result = await sendingEpoch('chat');
     expect(result.epoch).toBe(2);
     expect(result.creatorDeviceId).toBe('alice-phone');
   });
@@ -329,5 +356,184 @@ describe('attack: the server lies about epochs', () => {
     await as(bobPhone, [alicePhone, aliceLaptop]);
     server.serve = (row) => ({ ...forDevice(row as Row), creatorDeviceId: 'alice-laptop' });
     expect(await refusal(epochKey('chat', 'alice', 1))).toBe('SIGNATURE');
+  });
+});
+
+const ids = (e: { recipients: { deviceId: string }[] }) =>
+  e.recipients.map((r) => r.deviceId).sort();
+const DAY = 24 * 60 * 60_000;
+
+describe('rotation (step 7): one epoch per exact set of recipient devices, checked at every send', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('a removed member’s devices find no envelope in any later epoch, from anyone in the chat', async () => {
+    server.members = ['alice', 'bob', 'cara'];
+    await as(caraPhone, [alicePhone, bobPhone, bobLaptop]);
+    expect(ids(await sendingEpoch('chat'))).toContain('bob-laptop');
+    await as(alicePhone, [bobPhone, bobLaptop, caraPhone]);
+    const one = await sendingEpoch('chat');
+    expect(ids(one)).toEqual(['alice-phone', 'bob-laptop', 'bob-phone', 'cara-phone']);
+    // Bob is removed. These browsers still trust his devices: only the chat's members changed, and
+    // the server's list at the moment of sending is what counts.
+    server.members = ['alice', 'cara'];
+    const two = await sendingEpoch('chat');
+    expect(two.epoch).toBe(2);
+    expect(ids(two)).toEqual(['alice-phone', 'cara-phone']);
+    state.trusted.add('cara-laptop'); // later changes still leave him out
+    const three = await sendingEpoch('chat');
+    expect(three.epoch).toBe(3);
+    expect(ids(three)).not.toContain('bob-phone');
+    // Every remaining member's key changes, since he held them all.
+    await as(caraPhone, [alicePhone, bobPhone, bobLaptop]);
+    expect(await sendingEpoch('chat')).toMatchObject({ epoch: 2 });
+    for (const d of [bobPhone, bobLaptop]) {
+      await as(d, [alicePhone, caraPhone]);
+      expect((await epochKey('chat', 'alice', 1)).epoch).toBe(1); // what he had while in the chat
+      for (const [owner, epoch] of [
+        ['alice', 2],
+        ['alice', 3],
+        ['cara', 2],
+      ] as const)
+        expect(await refusal(epochKey('chat', owner, epoch))).toBe('NO_ENVELOPE');
+    }
+  });
+
+  it('a new member’s device can’t open any epoch from before they joined', async () => {
+    await as(alicePhone, [bobPhone, davePhone]);
+    const before = await sendingEpoch('chat');
+    expect(ids(before)).not.toContain('dave-phone');
+    server.members = ['alice', 'bob', 'dave']; // Dave accepts an invite
+    const after = await sendingEpoch('chat');
+    expect(after.epoch).toBe(2);
+    expect(ids(after)).toContain('dave-phone');
+    await as(davePhone, [alicePhone]);
+    expect(await refusal(epochKey('chat', 'alice', 1))).toBe('NO_ENVELOPE');
+    expect((await epochKey('chat', 'alice', 2)).epoch).toBe(2);
+  });
+
+  it('a device rejected here gets no envelope for the next epoch', async () => {
+    await as(alicePhone, [bobPhone, bobLaptop]);
+    expect(ids(await sendingEpoch('chat'))).toContain('bob-laptop');
+    state.trusted.delete('bob-laptop'); // rejected (kemKeysOf leaves it out: trust.test.ts)
+    trustChanged();
+    const two = await sendingEpoch('chat');
+    expect(two.epoch).toBe(2);
+    expect(ids(two)).toEqual(['alice-phone', 'bob-phone']);
+    await as(bobLaptop, [alicePhone]);
+    expect(await refusal(epochKey('chat', 'alice', 2))).toBe('NO_ENVELOPE');
+  });
+
+  it('a recipient removing a device gives every sender in the chat a new epoch', async () => {
+    server.members = ['alice', 'bob', 'cara'];
+    await as(alicePhone, [bobPhone, caraPhone, caraLaptop]);
+    expect(ids(await sendingEpoch('chat'))).toContain('cara-laptop');
+    await as(bobPhone, [alicePhone, caraPhone, caraLaptop]);
+    expect(ids(await sendingEpoch('chat'))).toContain('cara-laptop');
+    // Cara removes her laptop: no browser seals to it any more (the trust store drops it).
+    for (const [d, trusts] of [
+      [alicePhone, [bobPhone, caraPhone]],
+      [bobPhone, [alicePhone, caraPhone]],
+    ] as const) {
+      await as(d, [...trusts]);
+      const next = await sendingEpoch('chat');
+      expect(next.epoch).toBe(2);
+      expect(ids(next)).not.toContain('cara-laptop');
+    }
+    await as(caraLaptop, [alicePhone, bobPhone]);
+    expect(await refusal(epochKey('chat', 'alice', 2))).toBe('NO_ENVELOPE');
+    expect(await refusal(epochKey('chat', 'bob', 2))).toBe('NO_ENVELOPE');
+  });
+
+  it('a new epoch after a week, with nobody changed; not before', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = new Date('2026-12-16T12:00:00Z').getTime();
+    vi.setSystemTime(start);
+    await as(alicePhone, [bobPhone]);
+    const one = await sendingEpoch('chat');
+    vi.setSystemTime(start + 7 * DAY - 60_000);
+    expect(await sendingEpoch('chat')).toBe(one);
+    vi.setSystemTime(start + 7 * DAY);
+    const two = await sendingEpoch('chat');
+    expect(two.epoch).toBe(2);
+    expect(two.key).not.toEqual(one.key);
+    expect(two.issuedAt).toBe(start + 7 * DAY);
+  });
+
+  it('fails: an epoch stamped a day or more ahead isn’t kept alive by its clock', async () => {
+    // Alice's laptop, its clock a few hours fast: fine, used.
+    await plant(
+      aliceLaptop,
+      'alice',
+      1,
+      [alicePhone, aliceLaptop, bobPhone],
+      Date.now() + 3 * 3600_000,
+    );
+    await as(alicePhone, [aliceLaptop, bobPhone]);
+    expect(await sendingEpoch('chat')).toMatchObject({ epoch: 1, creatorDeviceId: 'alice-laptop' });
+    // Dated next month (a clock that's wrong, or a time made up to keep one key for good): replaced.
+    await plant(
+      aliceLaptop,
+      'alice',
+      2,
+      [alicePhone, aliceLaptop, bobPhone],
+      Date.now() + 30 * DAY,
+    );
+    expect(await sendingEpoch('chat')).toMatchObject({ epoch: 3, creatorDeviceId: 'alice-phone' });
+  });
+
+  it('a new epoch after 1000 messages under one, from all of the user’s devices together', async () => {
+    await as(alicePhone, [bobPhone]);
+    const one = await sendingEpoch('chat');
+    const row = server.rows.find((r) => r.number === 1)!;
+    server.sent.set(row.id, 999);
+    expect(await sendingEpoch('chat')).toBe(one);
+    server.sent.set(row.id, 1000);
+    expect(await sendingEpoch('chat')).toMatchObject({ epoch: 2 });
+  });
+
+  it('after the server refused an epoch as replaced: the newer one, or a new one, never that one', async () => {
+    await as(alicePhone, [aliceLaptop, bobPhone]);
+    await sendingEpoch('chat');
+    // The laptop made epoch 2, to the same devices: taken, not made again.
+    await plant(aliceLaptop, 'alice', 2, [alicePhone, aliceLaptop, bobPhone]);
+    const creates = server.creates;
+    expect(await sendingEpoch('chat', { after: 1 })).toMatchObject({
+      epoch: 2,
+      creatorDeviceId: 'alice-laptop',
+    });
+    expect(server.creates).toBe(creates);
+    // Epoch 2 refused too, yet still served as the latest (a lagging or lying server): a new one.
+    expect(await sendingEpoch('chat', { after: 2 })).toMatchObject({ epoch: 3 });
+  });
+
+  it('two of Alice’s devices that trust differently trade new epochs: a cost in envelopes, never a lost message', async () => {
+    // The phone approved Bob's laptop; the laptop hasn't yet. Neither may seal to the other's view.
+    const phoneView = [aliceLaptop, bobPhone, bobLaptop];
+    const laptopView = [alicePhone, bobPhone];
+    const made: { epoch: number; key: Uint8Array; to: string[] }[] = [];
+    for (let turn = 0; turn < 4; turn++) {
+      const [d, view] = turn % 2 ? [aliceLaptop, laptopView] : [alicePhone, phoneView];
+      await as(d, view);
+      const e = await sendingEpoch('chat');
+      made.push({ epoch: e.epoch, key: e.key.slice(), to: ids(e) });
+    }
+    // Every turn is a new epoch (the accepted cost: no trust syncing between a user's devices)…
+    expect(made.map((m) => m.epoch)).toEqual([1, 2, 3, 4]);
+    expect(server.creates).toBe(4);
+    // …each sealed only to what its maker trusts…
+    expect(made[0]!.to).toContain('bob-laptop');
+    expect(made[1]!.to).not.toContain('bob-laptop');
+    // …and every one opens on every device it was sealed to.
+    for (const m of made)
+      for (const d of [alicePhone, aliceLaptop, bobPhone]) {
+        await as(d, [alicePhone, aliceLaptop]);
+        expect((await epochKey('chat', 'alice', m.epoch)).key).toEqual(m.key);
+      }
+    // Once the laptop approves Bob's laptop too, they agree and the trading stops.
+    await as(aliceLaptop, [alicePhone, bobPhone, bobLaptop]);
+    const agreed = await sendingEpoch('chat');
+    await as(alicePhone, phoneView);
+    expect(await sendingEpoch('chat')).toMatchObject({ epoch: agreed.epoch });
+    expect(server.creates).toBe(5);
   });
 });

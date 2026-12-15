@@ -14,6 +14,14 @@ import { sealMessage, type MessageWhere } from './seal';
  * **A message is sealed once.** The sealed bytes are kept under the message's id, and a retry sends
  * those same bytes, never a second sealing: the server then answers with the stored message if the
  * first try arrived (it compares the bytes), and no (key, nonce) pair is used twice.
+ *
+ * **Except under a key that's been replaced (step 7).** Every attempt first brings this user's key
+ * for the chat up to date (someone left since the last try, say: a new epoch is made then). The
+ * server takes a message only under the sender's latest ready key, so kept bytes under an older one
+ * are refused (`STALE_EPOCH`) unless the first try was stored; only then is the message sealed again,
+ * under the newer key, with the same id, time and number. A new key gives a new message key, so no
+ * (key, nonce) pair repeats, and a message sealed before someone was removed never goes out under
+ * the key they hold.
  */
 
 export interface SealedFields {
@@ -25,6 +33,8 @@ export interface SealedFields {
 
 interface Kept {
   fields: SealedFields;
+  /** The server refused `fields.epoch` as no longer this user's latest: seal again, newer. */
+  stale?: boolean;
   /** What it says, to show as sent without opening it again. */
   text: string;
   sentAt: number;
@@ -37,19 +47,19 @@ export interface Outgoing {
   /** `newMessageId()`: the same one for every attempt. */
   id: string;
   conversationId: string;
-  /** The chat's members (this user among them or not). */
-  memberIds: string[];
   text: string;
   replyToId: string | null;
   files: PreparedAttachment[];
 }
 
 export async function sealOutgoing(m: Outgoing): Promise<SealedFields> {
-  const done = kept.get(m.id);
-  if (done) return done.fields;
   const device = getDevice();
   if (!device) throw new DeviceError('This device has no key', 'NO_DEVICE');
-  const epoch = await sendingEpoch(m.conversationId, m.memberIds);
+  const done = kept.get(m.id);
+  const epoch = await sendingEpoch(m.conversationId, {
+    after: done?.stale ? done.fields.epoch : 0,
+  });
+  if (done && !done.stale) return done.fields;
   const where: MessageWhere = {
     conversationId: m.conversationId,
     messageId: m.id,
@@ -58,8 +68,9 @@ export async function sealOutgoing(m: Outgoing): Promise<SealedFields> {
     epoch: epoch.epoch,
   };
   const text = m.text.trim();
-  const sentAt = Date.now();
-  const seq = await nextMessageSeq(m.conversationId);
+  // Sealed again (a replaced key): still the same message, so the same time and number.
+  const sentAt = done?.sentAt ?? Date.now();
+  const seq = done?.seq ?? (await nextMessageSeq(m.conversationId));
   const files = m.files.map(toSealable);
   const sealed = await sealMessage(
     where,
@@ -111,6 +122,35 @@ export function sentAs(conversationId: string, stored: Openable): void {
     seq: own.seq,
     files: own.files.map((f, i) => ({ ...f, id: stored.attachments[i]!.id })),
   });
+}
+
+/** The server's answer to a message under a key that's no longer the sender's latest. */
+export const isStaleEpoch = (err: unknown): boolean =>
+  (
+    err as { graphQLErrors?: { extensions?: Record<string, unknown> }[] } | null
+  )?.graphQLErrors?.some((e) => e.extensions?.reason === 'STALE_EPOCH') ?? false;
+
+const RESEALS = 2;
+
+/**
+ * Seals `m` (once, see above) and sends it with `send`, the `sendMessage` call. If the server says
+ * the key it went under has been replaced, it stored nothing: the message is sealed again under the
+ * newer key and sent once more (at most twice: two of this user's devices may be trading keys).
+ */
+export async function sendSealed<T>(
+  m: Outgoing,
+  send: (fields: SealedFields) => Promise<T>,
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const fields = await sealOutgoing(m);
+    try {
+      return await send(fields);
+    } catch (err) {
+      const own = kept.get(m.id);
+      if (!isStaleEpoch(err) || !own || attempt >= RESEALS) throw err;
+      own.stale = true;
+    }
+  }
 }
 
 /** Drops the kept bytes of a message that won't be sent any more (discarded, or sent and shown). */

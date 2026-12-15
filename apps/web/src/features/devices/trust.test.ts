@@ -12,6 +12,7 @@ import {
   isPending,
   isStrict,
   kemKeyFor,
+  kemKeysOf,
   keyFor,
   mergeDevices,
   onDeviceAdded,
@@ -324,6 +325,29 @@ describe('the trust store', () => {
     startTrust('alice');
     expect(await kemKeyFor('bob', 'b2')).toEqual(kemKey(102));
     expect(fetches).toHaveLength(before);
+  });
+
+  it('kemKeysOf (whom the next epoch is sealed to): never a pending, rejected, changed or removed device', async () => {
+    const ids = async () => (await kemKeysOf('bob')).map((d) => d.deviceId).sort();
+    listed = [withKem('bob', 'b1', 1, 101), withKem('bob', 'b3', 3, 103)];
+    expect(await ids()).toEqual(['b1', 'b3']); // first look: what Bob has then
+    listed.push(withKem('bob', 'b2', 2, 102, { createdAt: '2026-12-05T11:00:00Z' }));
+    await refresh('bob', { force: true });
+    expect(await ids()).toEqual(['b1', 'b3']); // b2 waits for approval
+    await approve('bob', 'b2');
+    expect(await ids()).toEqual(['b1', 'b2', 'b3']);
+    await reject('bob', 'b2');
+    expect(await ids()).toEqual(['b1', 'b3']);
+    // b3 comes back under another signing key: never sealed to again.
+    listed = listed.map((d) => (d.id === 'b3' ? withKem('bob', 'b3', 9, 109) : d));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await refresh('bob', { force: true });
+    warn.mockRestore();
+    expect(await ids()).toEqual(['b1']);
+    // b1 signs out (the server stops listing it).
+    listed = listed.filter((d) => d.id !== 'b1');
+    await refresh('bob', { force: true });
+    expect(await ids()).toEqual([]);
   });
 
   it('historyKeyFor: a removed device that was trusted still checks its old messages', async () => {

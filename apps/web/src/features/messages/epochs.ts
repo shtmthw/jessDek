@@ -27,13 +27,20 @@ import { EpochError } from './epochErrors';
  *   this browser's own trust store. Opened keys are kept in memory for the page's life; a refusal is
  *   kept until trust changes here (an approval, say), so a pending device's messages open as soon
  *   as it's approved.
- * - **Sending:** `sendingEpoch(chat, members)` gives this user's current key for a chat. The latest
- *   one is used while it was sealed to exactly the devices this browser would seal to now (every
- *   member's trusted devices with KEM keys, this one included); otherwise a new epoch is made.
- *   Making one runs alone across this browser's tabs (Web Locks), and the server's unique number
- *   settles a race with the user's other devices: the loser takes the winner's epoch.
+ * - **Sending:** `sendingEpoch(chat)` gives this user's current key for a chat. The latest one is
+ *   used while it was sealed to exactly the devices this browser would seal to now (the chat's
+ *   members as the server lists them at this moment, each one's devices this browser trusts that
+ *   have KEM keys, this one included), is under a week old and has carried fewer than 1000
+ *   messages; otherwise a new epoch is made (step 7). Making one runs alone across this browser's
+ *   tabs (Web Locks), and the server's unique number settles a race with the user's other devices:
+ *   the loser takes the winner's epoch.
  *
- * Step 7 (rotation) refines when a new epoch is needed; this is the rule it builds on.
+ * **Rotation (step 7) is that one rule, applied lazily, on the next send.** Someone leaves or is
+ * removed, someone joins, a recipient's device is removed or its session ends, a device is approved,
+ * rejected or changes its key here: each changes the set, so the next message goes under a new key
+ * that only the devices in the new set can open. The time and count limits bound what one leaked
+ * key exposes. Two of this user's devices that trust different devices make new epochs by turns
+ * (each sees the other's as wrong): that costs envelopes, never a message (CRYPTO.md §3).
  */
 
 export interface OpenedEpoch extends EpochPlace {
@@ -44,6 +51,16 @@ export interface OpenedEpoch extends EpochPlace {
 
 const PER_CALL = 16; // envelopes per request (the server's limit: a body is at most 64 KiB)
 const ATTEMPTS = 3;
+
+/** A new epoch at least this often (the user's choice, 2026-12-16)… */
+export const EPOCH_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+/** …and after this many messages under one, from all of this user's devices together. */
+export const EPOCH_MAX_MESSAGES = 1000;
+/**
+ * An epoch stamped further ahead of this device's clock than this counts as used up, so a wrong
+ * clock (or a time a device made up) can't keep one key alive past the week.
+ */
+const CLOCK_SLACK_MS = 24 * 60 * 60_000;
 
 const opened = new Map<string, OpenedEpoch>();
 const opening = new Map<string, Promise<OpenedEpoch>>();
@@ -140,7 +157,10 @@ export function epochKey(
   return p;
 }
 
-/** Every device this browser would seal to in a chat: members' trusted devices with KEM keys. */
+/**
+ * Every device this browser would seal to in a chat: members' trusted devices with KEM keys.
+ * `memberIds` comes from the server at the moment of sending (`myKeyEpoch`), never a cached list.
+ */
 async function recipientsFor(memberIds: string[]): Promise<Recipient[]> {
   const device = me();
   const people = [...new Set([device.userId, ...memberIds])];
@@ -199,23 +219,48 @@ async function create(
 }
 
 /**
- * This user's key for a chat, to send under: the latest epoch while its recipients are exactly
- * the devices this browser would seal to now, otherwise a new one. `memberIds` are the chat's
- * members (this user among them or not).
+ * Whether this user's latest epoch may carry the next message: sealed to exactly the devices this
+ * browser would seal to now, younger than a week by its signed time, fewer than 1000 messages
+ * under it, and newer than one the server refused (`after`).
  */
-export function sendingEpoch(conversationId: string, memberIds: string[]): Promise<OpenedEpoch> {
+function stillCurrent(
+  epoch: OpenedEpoch,
+  recipients: Recipient[],
+  sent: number,
+  after: number,
+  now = Date.now(),
+): boolean {
+  return (
+    sameRecipients(epoch.recipients, recipients) &&
+    now - epoch.issuedAt < EPOCH_MAX_AGE_MS &&
+    epoch.issuedAt - now < CLOCK_SLACK_MS &&
+    sent < EPOCH_MAX_MESSAGES &&
+    epoch.epoch > after
+  );
+}
+
+/**
+ * This user's key for a chat, to send under: the latest epoch while it is still current (above),
+ * otherwise a new one, sealed to the devices of whoever is in the chat now. `after`: the number of
+ * an epoch the server refused as no longer the latest, so a newer one is needed.
+ */
+export function sendingEpoch(
+  conversationId: string,
+  { after = 0 }: { after?: number } = {},
+): Promise<OpenedEpoch> {
   const device = me();
   return exclusive(`jessdek-epoch:${device.userId}:${conversationId}`, async () => {
     for (let attempt = 0; ; attempt++) {
-      const recipients = await recipientsFor(memberIds);
-      const { latest, next } = (await call(MY_KEY_EPOCH, { conversationId })).myKeyEpoch;
-      if (latest) {
-        const current = await (opened.get(id(conversationId, device.userId, latest.number)) ??
-          open(conversationId, device.userId, latest.number, latest).catch(() => null));
-        if (current && sameRecipients(current.recipients, recipients)) return current;
-      }
+      const mine = (await call(MY_KEY_EPOCH, { conversationId })).myKeyEpoch;
+      const { latest } = mine;
+      const current = latest
+        ? await (opened.get(id(conversationId, device.userId, latest.number)) ??
+            open(conversationId, device.userId, latest.number, latest).catch(() => null))
+        : null;
+      const recipients = await recipientsFor(mine.members);
+      if (current && stillCurrent(current, recipients, mine.sent, after)) return current;
       try {
-        return await create(conversationId, next, recipients);
+        return await create(conversationId, mine.next, recipients);
       } catch (err) {
         // Another of this user's devices took the number: look again (and maybe use theirs).
         if (err instanceof DeviceError && err.code === 'CONFLICT' && attempt + 1 < ATTEMPTS)

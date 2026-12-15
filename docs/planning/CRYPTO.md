@@ -265,7 +265,7 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     devices this browser would seal to now, and otherwise makes the next one. That runs under a
     Web Lock per user and chat (two tabs are one device), and the server's unique (chat, member,
     number) makes a device that loses a race take the winner's epoch. Step 7 adds the remaining
-    rotation rules.
+    rotation rules (below).
   - **The server** (`apps/server/src/services/epochs.ts`; tables `KeyEpoch`, `KeyEnvelope`) stamps
     the maker as the session's own device, and checks membership, the next number, exact sizes
     (4627-byte signature, 1725-byte envelopes, an announcement of at most 40 KiB), and that every
@@ -314,7 +314,7 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     bytes; every sealed part is canonical base64 of 12 + 256·n + 16 bytes (284 or more; a body at
     most 16 KiB + 28, a file's details at most 4 KiB + 28); a video has a poster size within the
     limit and a photo has none; the kind, size and count limits are as before. It can't check a
-    signature or open anything. Not checked yet: that the epoch is the sender's *latest* (step 7).
+    signature or open anything. Step 7 adds: the epoch is the sender's *latest* ready one.
   - **"The same message again"** (retry, double tap) means the same chat, sender, device, epoch,
     sealed body, signature, reply link and files (kind, sizes, sealed bytes, in order); anything
     else under a taken id is refused with one answer that says nothing about whose it is.
@@ -391,9 +391,8 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   - **The quoted message and the reaction preview** carry `replyToId` too (`Message.replyToId`,
     plain routing data like the reply link), because the signature covers it and a quote can't be
     checked without it.
-  - **Not done here:** reactions are still plain (step 8); a new epoch only when the set of recipient
-    devices changes (step 7 adds the time and count limits and answers the open question about a
-    recipient removing a device); old devices' history (step 11).
+  - **Not done here:** reactions are still plain (step 8); old devices' history (step 11). Rotation
+    is step 7, below.
   - Tests: `features/messages/open.attacks.test.ts` (a device that isn't trusted or is waiting for
     approval; a forged or altered message, with no key fetched; a message moved to another chat, id,
     sender, device or epoch; a changed reply link; a replay under a new id; no envelope; content
@@ -403,6 +402,55 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     canaries ("Open:", "History:", "Rules:", "Send:", "Media:", "Messages: the message of any…").
 - **Groups get a new key whenever someone leaves or is removed**, so former members can't read
   what comes after: every remaining member's key changes, since the one who left held them all.
+- **Rotation, as built (step 7):**
+  - **One rule.** An epoch belongs to one exact set of recipient devices: the chat's members, each
+    one's devices that this browser trusts and that have a KEM key, this device included. Before
+    every send the sending device compares that set, as it is now, with its latest epoch's, and any
+    difference means a new epoch with the next number (`sendingEpoch` in `messages/epochs.ts`).
+    Rotation is lazy: it happens on the next send, so a quiet chat costs nothing. The one rule
+    covers: someone leaves or is removed; someone joins (they can't open anything from before:
+    no earlier epoch has an envelope for their devices); a recipient's device is removed or its
+    session ends; a device is approved here; a device is rejected here or its key changes
+    (`kemKeysOf` leaves out anything pending, rejected, changed or removed).
+  - **A recipient removing a device changes every sender's key** in that chat, on each sender's next
+    send (the user's decision, 2026-12-16): the removed device holds all their earlier keys, and it
+    is the same rule, since the recipient set changed.
+  - **The members come from the server at the moment of sending** (`myKeyEpoch.members`), never
+    the chat as the page last loaded it, so someone removed a moment ago is already left out. The
+    server is trusted for who is in a chat, as it is everywhere else.
+  - **Limits on one key** (the user's defaults, 2026-12-16): a new epoch once the latest is a week old
+    by its signed time (`issuedAt`), or once 1000 messages are stored under it from all of this
+    user's devices together (`myKeyEpoch.sent`, the server's count). An epoch stamped more than a
+    day ahead of this device's clock counts as used up, so a wrong clock or a made-up time can't
+    keep one key for good. These bound what one leaked epoch key exposes.
+  - **The server takes a message only under the sender's latest ready epoch.** Anything under an
+    older one is refused (`CONFLICT`, `reason: STALE_EPOCH`), except the same message again when it
+    was already stored (the "same message" rule runs first). The sending browser then seals the
+    message again under a newer key, with the same id, time and number (`sendSealed` in
+    `messages/send.ts`, at most twice), and never sends the refused bytes again. Every attempt,
+    retries included, first brings the key up to date, so a message sealed before someone was
+    removed and sent after goes under the new key, or not at all. A new key makes a new message key,
+    so no (key, nonce) pair repeats.
+  - **The server's part, besides:** only members read an epoch, and a removed device, or one whose
+    session ended, gets no envelope, even for an epoch that was sealed to it. The cryptography
+    doesn't rely on either: the browsers never seal to such devices.
+  - **Known cost: two of one user's devices can trade epochs.** Trust decisions aren't synced
+    between a user's devices, so the phone may have approved a device the laptop hasn't. Each then
+    sees the other's latest epoch as sealed to the wrong set, and each send from the other device
+    makes a new epoch. That costs envelopes (and counts against the 60 new epochs per 10 minutes),
+    never a message: every epoch opens on every device it was sealed to. It stops when both make
+    the same decisions. Accepted by the user (2026-12-16) rather than building trust syncing; a test
+    shows it (`epochs.attacks.test.ts`).
+  - **What a new device sees:** messages sent while it waits for approval aren't sealed to it, so it
+    shows *Sent before this device was set up* for them (step 11 fills that gap). The chat's
+    banner says so: "Messages, photos and videos won't go to it until you approve."
+  - **Clocks:** the week is measured on each device's own clock against the signed `issuedAt`. A
+    device whose clock is up to a day behind may use another device's key up to that much past the
+    week; a clock further off only makes new epochs sooner. Neither loses a message.
+  - Tests: `features/messages/epochs.attacks.test.ts` ("rotation"), `send.test.ts` (a replaced key),
+    `devices/trust.test.ts` (`kemKeysOf`), the server's `messages.attacks.test.ts` (an older key)
+    and `epochs.attacks.test.ts` (members, counts, a removed device), and 12 canaries
+    ("Rotation:").
 - **Server features that read message text move into the browser** (chat-list previews, request
   previews, anything else that reads a body today).
 

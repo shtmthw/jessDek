@@ -55,7 +55,9 @@ describe('DeviceNotices', () => {
     render(<DeviceNotices people={[bob]} />);
     const region = banner()!;
     expect(region).toHaveTextContent('Bob has a new device · added 2 min ago');
-    expect(region).toHaveTextContent('Photos and videos won’t go to or from it until you approve.');
+    expect(region).toHaveTextContent(
+      'Messages, photos and videos won’t go to it until you approve.',
+    );
     for (const name of ['Compare code', 'Not now', 'Approve'])
       expect(within(region).getByRole('button', { name })).toBeEnabled();
     expect(within(region).getByRole('button', { name: /^More for/ })).toBeInTheDocument();

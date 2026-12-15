@@ -20,7 +20,8 @@ import { sessionDevice } from './devices.js';
  *   message, no files, no reply), rate limits;
  * - the sending device is the session's own, stamped here, never named by the request;
  * - the epoch is this sender's own key for this chat, is ready (every recipient has its envelope),
- *   and lists the session's device among its recipients;
+ *   lists the session's device among its recipients, and is the sender's latest ready one (a retry
+ *   of a message already stored under an older one still gets the stored message);
  * - exact shapes: a 4627-byte signature, and sealed parts of 12 nonce bytes, a ciphertext padded
  *   to a multiple of 256 bytes, and a 16-byte tag (so 284 bytes or more, and 28 over a multiple of
  *   256), a body of at most 16 KiB, a file's details at most 4 KiB;
@@ -309,6 +310,18 @@ export async function sendMessage(
   if (!key.readyAt) throw fail('BAD_USER_INPUT', 'That key isn’t ready yet', { field: 'epoch' });
   if (!key.recipientDeviceIds.includes(deviceId))
     throw fail('BAD_USER_INPUT', 'This browser doesn’t have that key', { field: 'epoch' });
+  // Only the sender's latest ready key (step 7): once a newer one is ready (someone left, a device
+  // was removed, the old one ran out), nothing more goes under the old one, which a removed device
+  // may hold. The sending browser seals the message again under the newer key, under the same id.
+  const newer = await prisma.keyEpoch.findFirst({
+    where: { conversationId, userId, number: { gt: epoch }, readyAt: { not: null } },
+    select: { id: true },
+  });
+  if (newer)
+    throw fail('CONFLICT', 'There’s a newer key for this chat. Try again', {
+      field: 'epoch',
+      reason: 'STALE_EPOCH',
+    });
   if (!sendLimiter.allow(userId)) throw fail('RATE_LIMITED', 'You’re sending messages too fast');
   sendLimiter.hit(userId);
 

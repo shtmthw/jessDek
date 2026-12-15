@@ -61,7 +61,10 @@ export async function resetDb() {
 
 export interface GqlResult<T = Record<string, any>> {
   data?: T;
-  errors?: Array<{ message: string; extensions?: { code?: string; field?: string } }>;
+  errors?: Array<{
+    message: string;
+    extensions?: { code?: string; field?: string; reason?: string };
+  }>;
 }
 
 let clients = 0;

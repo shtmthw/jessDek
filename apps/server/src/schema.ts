@@ -56,8 +56,14 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type MyKeyEpoch {
+    "The latest epoch that every recipient has an envelope for. Messages can be sent under this one only."
     latest: KeyEpoch
+    "How many messages are stored under \`latest\` (0 without one). The browser starts a new epoch at 1000."
+    sent: Int!
+    "The number the next epoch must have."
     next: Int!
+    "Who is in the chat now: a new epoch is sealed to their devices."
+    members: [ID!]!
   }
 
   input KeyEnvelopeInput {
@@ -181,7 +187,7 @@ export const typeDefs = /* GraphQL */ `
     blockUser(userId: ID!): User!
     unblockUser(userId: ID!): Boolean!
 
-    "Stores a sealed message; the server can't read it. \`id\`: made by the sender: m_ and 16 random bytes in base64url (24 characters). Sending the same message again (same sealed bytes, signature, epoch, files and reply) under the same id returns the stored one; an id already used for anything else is refused. \`epoch\`: the number of the sender's own key for this chat, which must be ready and sealed to this browser's device. \`sealedBody\` (base64): nonce, ciphertext and tag, 284 to 16412 bytes, 28 over a multiple of 256. \`signature\` (base64, 4627 bytes): this device's ML-DSA-87 signature over the message. The sending device is the session's own. \`replyToId\`: a message in the same chat that this one replies to."
+    "Stores a sealed message; the server can't read it. \`id\`: made by the sender: m_ and 16 random bytes in base64url (24 characters). Sending the same message again (same sealed bytes, signature, epoch, files and reply) under the same id returns the stored one; an id already used for anything else is refused. \`epoch\`: the number of the sender's own key for this chat, which must be ready, sealed to this browser's device, and the sender's latest ready one (otherwise CONFLICT, reason STALE_EPOCH: seal it again under the newer key). \`sealedBody\` (base64): nonce, ciphertext and tag, 284 to 16412 bytes, 28 over a multiple of 256. \`signature\` (base64, 4627 bytes): this device's ML-DSA-87 signature over the message. The sending device is the session's own. \`replyToId\`: a message in the same chat that this one replies to."
     sendMessage(
       id: ID!
       conversationId: ID!

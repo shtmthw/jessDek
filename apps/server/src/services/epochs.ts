@@ -230,12 +230,17 @@ export async function keyEpoch(
   return epoch ? keyEpochFor(userId, sessionId, epoch.id) : null;
 }
 
-/** The session user's own key for a chat: the latest ready epoch, and the next epoch's number. */
+/**
+ * The session user's own key for a chat, as a browser needs it to send (message encryption step 7):
+ * the latest ready epoch, how many messages are stored under it, the next epoch's number, and who
+ * is in the chat now. The browser seals a new epoch to these members' devices, never to a member
+ * list it had cached: someone who left or was removed a moment ago is already gone from this one.
+ */
 export async function myKeyEpoch(
   userId: string,
   sessionId: string,
   conversationId: string,
-): Promise<{ latest: EpochView | null; next: number }> {
+): Promise<{ latest: EpochView | null; next: number; sent: number; members: string[] }> {
   await requireMember(userId, String(conversationId));
   const latest = await prisma.keyEpoch.findFirst({
     where: { conversationId, userId, readyAt: { not: null } },
@@ -244,7 +249,9 @@ export async function myKeyEpoch(
   });
   return {
     latest: latest ? await keyEpochFor(userId, sessionId, latest.id) : null,
+    sent: latest ? await prisma.message.count({ where: { epochId: latest.id } }) : 0,
     next: await nextNumber(conversationId, userId),
+    members: await memberIds(conversationId),
   };
 }
 

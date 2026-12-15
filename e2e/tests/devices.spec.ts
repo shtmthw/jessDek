@@ -157,7 +157,7 @@ test('a new device gets no photos until it is approved in the banner, and a remo
   // Alice's chat asks about it, in so many words, and serves it nothing.
   await expect(banner(a.page)).toContainText(`${b.username} has a new device`);
   await expect(banner(a.page)).toContainText(
-    'Photos and videos won’t go to or from it until you approve.',
+    'Messages, photos and videos won’t go to it until you approve.',
   );
   await expect.poll(() => trustOf(a.page, bobId)).toMatchObject({ [second]: 'pending' });
   await bob2.page.waitForTimeout(4_000);

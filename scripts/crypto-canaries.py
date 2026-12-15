@@ -472,11 +472,43 @@ MUTATIONS = [
     ('Rules: a file name keeps any length', WEB, [
         (RULES, '      .slice(0, MAX_NAME) || fallback', '      || fallback')]),
     ('Send: a retry seals the message again', WEB, [
-        (SEND, '  if (done) return done.fields;\n', '')]),
+        (SEND, '  if (done && !done.stale) return done.fields;\n', '')]),
     ('Send: the text goes out in the clear', WEB, [
         (SEND, '    sealedBody: toBase64(sealed.sealedBody),', '    sealedBody: toBase64(new TextEncoder().encode(text)),')]),
     ('Send: a message is remembered as sent whatever the server stored', WEB, [
         (SEND, '    stored.sealedBody !== own.fields.sealedBody ||\n    stored.signature !== own.fields.signature ||\n', '')]),
+    # Rotation (CRYPTO.md §3, message encryption step 7): epochs.attacks.test.ts, send.test.ts,
+    # trust.test.ts, and the server's messages and epochs attack tests.
+    ('Rotation: don’t rotate on leave (an epoch sealed to more devices than now is kept)', WEB, [
+        (EPOCHS, '  return x.size === y.size && [...x].every((n) => y.has(n));',
+         '  return [...y].every((n) => x.has(n));')]),
+    ('Rotation: keep the old recipient set (the last epoch’s people are sealed to again)', WEB, [
+        (EPOCHS, '      const recipients = await recipientsFor(mine.members);',
+         '      const recipients = await recipientsFor([\n        ...mine.members,\n        ...(current?.recipients.map((r) => r.userId) ?? []),\n      ]);')]),
+    ('Rotation: an epoch is used past a week', WEB, [
+        (EPOCHS, '    now - epoch.issuedAt < EPOCH_MAX_AGE_MS &&\n', '')]),
+    ('Rotation: an epoch stamped far ahead is used (its clock keeps it alive)', WEB, [
+        (EPOCHS, '    epoch.issuedAt - now < CLOCK_SLACK_MS &&\n', '')]),
+    ('Rotation: an epoch is used past 1000 messages', WEB, [
+        (EPOCHS, '    sent < EPOCH_MAX_MESSAGES &&\n', '')]),
+    ('Rotation: an epoch the server refused as replaced is used again', WEB, [
+        (EPOCHS, '    epoch.epoch > after\n', '    (void after, true)\n')]),
+    ('Rotation: a pending, rejected, changed or removed device is sealed to', WEB, [
+        (TRUST, '    if (usable(entry) && entry.kemPublicKey) out.set(deviceId, entry.kemPublicKey);',
+         '    if (entry.kemPublicKey) out.set(deviceId, entry.kemPublicKey);')]),
+    ('Rotation: a message refused under a replaced key is sealed under it again', WEB, [
+        (SEND, '    after: done?.stale ? done.fields.epoch : 0,', '    after: (void done, 0),')]),
+    ('Rotation: a retry sends kept bytes without bringing the key up to date', WEB, [
+        (SEND, '  const done = kept.get(m.id);\n  const epoch = await sendingEpoch(',
+         '  const done = kept.get(m.id);\n  if (done && !done.stale) return done.fields;\n  const epoch = await sendingEpoch(')]),
+    ('Rotation: the server takes a message under an older key than the sender’s latest', SERVER, [
+        (MESSAGES, '  if (newer)\n', '  if ((void newer, false))\n')]),
+    ('Rotation: the server never counts the messages under a key', SERVER, [
+        (SERVER_EPOCHS, '    sent: latest ? await prisma.message.count({ where: { epochId: latest.id } }) : 0,',
+         '    sent: 0,')]),
+    ('Rotation: the server gives a removed device its envelope', SERVER, [
+        (SERVER_EPOCHS, "  const device = (await sessionDevice(userId, sessionId)) ?? '';",
+         "  const device =\n    (await prisma.device.findFirst({ where: { userId, sessionId }, select: { id: true } }))?.id ??\n    (void sessionDevice, '');")]),
     ('Media: a request is answered with a file of another chat (already opened)', WEB, [
         (FILES, '  if (known) return known.conversationId === conversationId ? hashOf(known.file, part) : undefined;',
          '  if (known) return hashOf(known.file, part);')]),

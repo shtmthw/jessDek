@@ -1078,13 +1078,20 @@ export const KEY_EPOCH: Doc<
   }
   ${KEY_EPOCH_FIELDS}
 `;
-export const MY_KEY_EPOCH: Doc<
-  { myKeyEpoch: { latest: KeyEpochData | null; next: number } },
-  { conversationId: string }
-> = gql`
+export interface MyKeyEpochData {
+  latest: KeyEpochData | null;
+  /** Messages stored under `latest`. */
+  sent: number;
+  next: number;
+  /** Who is in the chat now (the server's word, not a cached list). */
+  members: string[];
+}
+export const MY_KEY_EPOCH: Doc<{ myKeyEpoch: MyKeyEpochData }, { conversationId: string }> = gql`
   query MyKeyEpoch($conversationId: ID!) {
     myKeyEpoch(conversationId: $conversationId) {
       next
+      sent
+      members
       latest {
         ...KeyEpochFields
       }

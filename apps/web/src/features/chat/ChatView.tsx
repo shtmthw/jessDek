@@ -34,7 +34,7 @@ import { DeviceNotices } from '@/features/devices/DeviceNotices';
 import { useMediaConfig } from '@/features/media/config';
 import { PrepareError, type PreparedAttachment } from '@/features/media/prepare';
 import type { Shown } from '@/features/messages/open';
-import { forgetSealed, sealOutgoing, sentAs as rememberSent } from '@/features/messages/send';
+import { forgetSealed, sendSealed, sentAs as rememberSent } from '@/features/messages/send';
 import { useShownMap } from '@/features/messages/useShown';
 import * as mediaStore from '@/features/media/store';
 import { addFiles, trackUnsent, type TrayItem } from '@/features/media/trayStore';
@@ -422,20 +422,26 @@ function ChatScreen({ id }: { id: string }) {
         holdForSharing(prepared);
         setPending((p) => p.map((x) => (x.id === messageId ? { ...x, prepared } : x)));
       }
-      // Sealed once under this id: a retry sends the same bytes (features/messages/send.ts).
-      const members = conversation?.members;
-      if (!members) throw new PrepareError('This chat isn’t loaded yet');
-      const sealed = await sealOutgoing({
-        id: messageId,
-        conversationId: id,
-        memberIds: members.map((m) => m.id),
-        text: body,
-        replyToId: replyTo?.id ?? null,
-        files: prepared ?? [],
-      });
-      const { data: sent } = await sendMessage({
-        variables: { id: messageId, conversationId: id, ...sealed, replyToId: replyTo?.id ?? null },
-      });
+      // Sealed once under this id: a retry sends the same bytes, unless the key they went under was
+      // replaced (features/messages/send.ts).
+      const { data: sent } = await sendSealed(
+        {
+          id: messageId,
+          conversationId: id,
+          text: body,
+          replyToId: replyTo?.id ?? null,
+          files: prepared ?? [],
+        },
+        (sealed) =>
+          sendMessage({
+            variables: {
+              id: messageId,
+              conversationId: id,
+              ...sealed,
+              replyToId: replyTo?.id ?? null,
+            },
+          }),
+      );
       if (!sent) return;
       rememberSent(id, sent.sendMessage);
       forgetSealed(messageId);
