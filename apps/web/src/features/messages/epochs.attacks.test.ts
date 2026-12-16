@@ -200,7 +200,7 @@ const { epochKey, sendingEpoch } = await import('./epochs');
 const { runSignOutHooks } = await import('@/lib/sessionHooks');
 
 /** Switch to another browser: nothing opened carries over. */
-async function as(d: TestDevice, trusts: TestDevice[]) {
+async function as(d: TestDevice, trusts: Pick<TestDevice, 'deviceId'>[]) {
   await runSignOutHooks();
   state.me = { userId: d.userId, deviceId: d.deviceId };
   state.trusted = new Set(trusts.map((t) => t.deviceId));

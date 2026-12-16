@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   captionSchema,
   imageDetailsSchema,
+  isEmoji,
   videoDetailsSchema,
 } from '../src/services/messageRules.js';
 
@@ -100,5 +101,13 @@ describe('a video’s details', () => {
     for (const [label, over] of cases)
       expect(videoDetailsSchema.safeParse(video(over)).success, label).toBe(false);
     expect(videoDetailsSchema.parse(video({ name: '' })).name).toBe('video');
+  });
+});
+
+describe('a reaction (step 8)', () => {
+  it('is exactly one fully-qualified emoji', () => {
+    for (const e of ['a', '❤️❤️', '', '❤', 'x'.repeat(65), '🙂 ', ' 🙂', '❤️a', '\u200d'])
+      expect(isEmoji(e), JSON.stringify(e)).toBe(false);
+    for (const e of ['❤️', '👍🏽', '👨‍👩‍👧', '🇮🇳', '1️⃣', '🏴󠁧󠁢󠁳󠁣󠁴󠁿']) expect(isEmoji(e), e).toBe(true);
   });
 });

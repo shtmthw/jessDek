@@ -6,7 +6,8 @@ import { EpochError } from './epochErrors';
 import { epochKey } from './epochs';
 import * as opener from './opener';
 import type { AttachmentDetails } from './payload';
-import { checkAttachment, checkBody, RulesError } from './rules';
+import type { ReactionWhere, SealedReaction } from './reactionSeal';
+import { checkAttachment, checkBody, checkEmoji, RulesError } from './rules';
 import type { MessageWhere, SealedMessage } from './seal';
 
 /**
@@ -26,6 +27,12 @@ import type { MessageWhere, SealedMessage } from './seal';
  *    for, the row's id, sender, device and epoch, never bytes that came with the message.
  * 5. **Is what came out valid?** The rules the server used to apply (rules.ts): decrypted content is
  *    untrusted input, because a sender can seal anything.
+ *
+ * **Reactions (step 8) go through the same five checks**, in the same order (`openReaction`): the
+ * reactor's device is trusted, its signature is right for the place this browser asked for (the
+ * chat, the message the reaction is listed under, the row's reactor, device, epoch and reaction
+ * id) before any key is fetched, this device has the reactor's epoch key, it opens there, and what
+ * opens is one emoji.
  *
  * Results are kept in memory per page load, so a message is checked once. What was refused for a
  * reason that can pass (a device waiting for approval, a key not here yet) is looked at again when
@@ -54,6 +61,22 @@ export type Shown =
   | { ok: true; text: string; sentAt: number; seq: number; files: ShownFile[] }
   | { ok: false; reason: Unreadable };
 
+/** A reaction's answer: its emoji, or why it can't be shown (it is then left out, not shown). */
+export type ShownReaction = { ok: true; emoji: string } | { ok: false; reason: Unreadable };
+
+/** What opening needs of a reaction as the server holds it (a `Reaction`, a chat-list preview's). */
+export interface OpenableReaction {
+  /** The reaction id, made by the reactor's browser: new for every change of reaction. */
+  id: string;
+  deviceId: string;
+  epoch: number;
+  sealedEmoji: string;
+  signature: string;
+  user: { id: string };
+}
+
+type Answer = Shown | ShownReaction;
+
 /** What opening needs of a message as the server holds it (a `Message`, a quote, a preview's). */
 export interface Openable {
   id: string;
@@ -69,16 +92,19 @@ export interface Openable {
 interface Entry {
   /** What it was made from: a different row under the same id is checked again. */
   from: string;
-  shown: Shown;
+  shown: Answer;
 }
 
 const entries = new Map<string, Entry>();
-const running = new Map<string, Promise<Shown>>();
+const running = new Map<string, Promise<Answer>>();
 const listeners = new Map<string, Set<() => void>>();
 /** Attachment id → its details, for what only has the attachment's id (a media request). */
 const files = new Map<string, { conversationId: string; file: ShownFile }>();
 
 const keyOf = (conversationId: string, id: string) => `${conversationId}\u0000${id}`;
+/** A reaction's place in the same maps: its message and its id (`r_…` never equals an `m_…`). */
+const reactionKeyOf = (conversationId: string, messageId: string, reactionId: string) =>
+  keyOf(conversationId, `${messageId}\u0000${reactionId}`);
 /** Everything a result was made from: a row that differs in any of it is checked again. */
 const fingerprint = (m: Openable) =>
   [
@@ -91,12 +117,16 @@ const fingerprint = (m: Openable) =>
     ...m.attachments.map((a) => `${a.id}.${a.kind}.${a.size}.${a.posterSize ?? ''}.${a.sealed}`),
   ].join('|');
 
+/** Everything a reaction's result was made from, the message it is listed under included. */
+const reactionFingerprint = (messageId: string, r: OpenableReaction) =>
+  [messageId, r.user.id, r.deviceId, r.epoch, r.signature, r.sealedEmoji].join('|');
+
 function notify(key: string) {
   listeners.get(key)?.forEach((fn) => fn());
 }
 
 /** Whether a refusal can pass later, without the message changing. */
-const maySettle = (s: Shown) => !s.ok && s.reason !== 'UNSHOWABLE';
+const maySettle = (s: Answer) => !s.ok && s.reason !== 'UNSHOWABLE';
 
 function forgetRefusals() {
   for (const [key, e] of [...entries]) {
@@ -114,7 +144,31 @@ onSignOut(() => {
   for (const set of listeners.values()) set.forEach((fn) => fn());
 });
 
-const refused = (reason: Unreadable): Shown => ({ ok: false, reason });
+const refused = (reason: Unreadable): { ok: false; reason: Unreadable } => ({ ok: false, reason });
+
+/** Check 1: the trust store's key for a device, or why there is none. */
+async function trustedKey(userId: string, deviceId: string): Promise<Uint8Array | Unreadable> {
+  const key = await historyKeyFor(userId, deviceId);
+  if (key) return key;
+  return (await isPending(userId, deviceId)) ? 'PENDING' : 'UNVERIFIED';
+}
+
+/** Check 3: this device's copy of `owner`'s epoch key for the chat, or why there is none. */
+async function epochKeyOf(
+  conversationId: string,
+  ownerId: string,
+  epoch: number,
+): Promise<Uint8Array | Unreadable> {
+  try {
+    return (await epochKey(conversationId, ownerId, epoch)).key;
+  } catch (err) {
+    if (err instanceof EpochError) {
+      if (err.code === 'NO_ENVELOPE') return 'EARLIER';
+      if (err.code === 'UNTRUSTED') return 'PENDING';
+    }
+    return 'UNVERIFIED';
+  }
+}
 
 async function check(conversationId: string, m: Openable): Promise<Shown> {
   const senderId = m.sender.id;
@@ -143,9 +197,8 @@ async function check(conversationId: string, m: Openable): Promise<Shown> {
   }
 
   // 1 and 2: a trusted sending device, and its signature.
-  const senderKey = await historyKeyFor(senderId, m.senderDeviceId);
-  if (!senderKey)
-    return refused((await isPending(senderId, m.senderDeviceId)) ? 'PENDING' : 'UNVERIFIED');
+  const senderKey = await trustedKey(senderId, m.senderDeviceId);
+  if (typeof senderKey === 'string') return refused(senderKey);
   try {
     await opener.verify(where, stored, senderKey);
   } catch {
@@ -153,16 +206,8 @@ async function check(conversationId: string, m: Openable): Promise<Shown> {
   }
 
   // 3: the epoch key.
-  let key: Uint8Array;
-  try {
-    key = (await epochKey(conversationId, senderId, m.epoch)).key;
-  } catch (err) {
-    if (err instanceof EpochError) {
-      if (err.code === 'NO_ENVELOPE') return refused('EARLIER');
-      if (err.code === 'UNTRUSTED') return refused('PENDING');
-    }
-    return refused('UNVERIFIED');
-  }
+  const key = await epochKeyOf(conversationId, senderId, m.epoch);
+  if (typeof key === 'string') return refused(key);
 
   // 4: it opens.
   let opened;
@@ -195,6 +240,59 @@ async function check(conversationId: string, m: Openable): Promise<Shown> {
   }
 }
 
+/** The same five checks for a reaction to `messageId` (see the top of this file). */
+async function checkReaction(
+  conversationId: string,
+  messageId: string,
+  r: OpenableReaction,
+): Promise<ShownReaction> {
+  const where: ReactionWhere = {
+    conversationId,
+    messageId,
+    reactionId: r.id,
+    reactorId: r.user.id,
+    deviceId: r.deviceId,
+    epoch: r.epoch,
+  };
+  let stored: SealedReaction;
+  try {
+    stored = { sealedEmoji: fromBase64(r.sealedEmoji), signature: fromBase64(r.signature) };
+  } catch {
+    return refused('UNVERIFIED');
+  }
+
+  // 1 and 2: a trusted reacting device, and its signature, before any key is fetched.
+  const reactorKey = await trustedKey(r.user.id, r.deviceId);
+  if (typeof reactorKey === 'string') return refused(reactorKey);
+  try {
+    await opener.verifyReaction(where, stored, reactorKey);
+  } catch {
+    return refused('UNVERIFIED');
+  }
+
+  // 3: the reactor's epoch key.
+  const key = await epochKeyOf(conversationId, r.user.id, r.epoch);
+  if (typeof key === 'string') return refused(key);
+
+  // 4: it opens.
+  let emoji: string;
+  try {
+    emoji = await opener.openReaction(where, stored, key);
+  } catch (err) {
+    return refused(
+      err instanceof opener.OpenRefused && err.code === 'MALFORMED' ? 'UNSHOWABLE' : 'UNVERIFIED',
+    );
+  }
+
+  // 5: what came out is one emoji.
+  try {
+    return { ok: true, emoji: checkEmoji(emoji) };
+  } catch (err) {
+    if (err instanceof RulesError) return refused('UNSHOWABLE');
+    throw err;
+  }
+}
+
 function settle(conversationId: string, m: Openable, shown: Shown) {
   const key = keyOf(conversationId, m.id);
   entries.set(key, { from: fingerprint(m), shown });
@@ -205,7 +303,7 @@ function settle(conversationId: string, m: Openable, shown: Shown) {
 /** What is known of a message already, without starting anything: undefined while it is unchecked. */
 export function peek(conversationId: string, m: Openable): Shown | undefined {
   const e = entries.get(keyOf(conversationId, m.id));
-  return e && e.from === fingerprint(m) ? e.shown : undefined;
+  return e && e.from === fingerprint(m) ? (e.shown as Shown) : undefined;
 }
 
 /**
@@ -218,7 +316,7 @@ export function openStored(conversationId: string, m: Openable): Promise<Shown> 
   if (known) return Promise.resolve(known);
   const key = keyOf(conversationId, m.id);
   const going = running.get(key);
-  if (going) return going;
+  if (going) return going as Promise<Shown>;
   const p: Promise<Shown> = check(conversationId, m)
     .catch(() => refused('UNVERIFIED'))
     .then((shown) => {
@@ -241,6 +339,73 @@ export function remember(
 ): void {
   settle(conversationId, m, shown);
 }
+
+/** What is known of a reaction already, without starting anything: undefined while unchecked. */
+export function peekReaction(
+  conversationId: string,
+  messageId: string,
+  r: OpenableReaction,
+): ShownReaction | undefined {
+  const e = entries.get(reactionKeyOf(conversationId, messageId, r.id));
+  return e && e.from === reactionFingerprint(messageId, r) ? (e.shown as ShownReaction) : undefined;
+}
+
+function settleReaction(
+  conversationId: string,
+  messageId: string,
+  r: OpenableReaction,
+  shown: ShownReaction,
+) {
+  const key = reactionKeyOf(conversationId, messageId, r.id);
+  entries.set(key, { from: reactionFingerprint(messageId, r), shown });
+  notify(key);
+}
+
+/**
+ * Checks and opens a reaction to `messageId` (once). `conversationId` and `messageId` are what the
+ * caller asked for (the chat on screen, the message the reaction is listed under), and go into the
+ * AAD and the signed bytes; neither is ever read from the reaction. Never rejects.
+ */
+export function openReaction(
+  conversationId: string,
+  messageId: string,
+  r: OpenableReaction,
+): Promise<ShownReaction> {
+  const known = peekReaction(conversationId, messageId, r);
+  if (known) return Promise.resolve(known);
+  const key = reactionKeyOf(conversationId, messageId, r.id);
+  const going = running.get(key);
+  if (going) return going as Promise<ShownReaction>;
+  const p: Promise<ShownReaction> = checkReaction(conversationId, messageId, r)
+    .catch(() => refused('UNVERIFIED'))
+    .then((shown) => {
+      if (running.get(key) === p) settleReaction(conversationId, messageId, r, shown);
+      return shown;
+    })
+    .finally(() => {
+      if (running.get(key) === p) running.delete(key);
+    });
+  running.set(key, p);
+  return p;
+}
+
+/** A reaction this browser sealed itself needs no checking: remember its emoji. */
+export function rememberReaction(
+  conversationId: string,
+  messageId: string,
+  r: OpenableReaction,
+  emoji: string,
+): void {
+  settleReaction(conversationId, messageId, r, { ok: true, emoji });
+}
+
+/** Calls `fn` whenever the answer for this reaction may have changed. Returns the way to stop. */
+export const subscribeReaction = (
+  conversationId: string,
+  messageId: string,
+  reactionId: string,
+  fn: () => void,
+): (() => void) => subscribe(conversationId, `${messageId}\u0000${reactionId}`, fn);
 
 /** Calls `fn` whenever the answer for this message may have changed. Returns the way to stop. */
 export function subscribe(conversationId: string, id: string, fn: () => void): () => void {

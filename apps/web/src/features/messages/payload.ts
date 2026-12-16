@@ -130,3 +130,20 @@ export function decodeAttachment(bytes: Uint8Array): AttachmentDetails {
     posterMime: optional(posterMime),
   };
 }
+
+/**
+ * A reaction's payload (step 8): the emoji alone, padded like every other part, so every emoji
+ * seals to the same 284 bytes (12 nonce + 256 + 16 tag) and the server can't tell 👍 from 👨‍👩‍👧‍👦.
+ * An emoji is at most 64 UTF-16 units (rules.ts), at most 192 bytes of UTF-8, so it always fits in
+ * one step; the receiver refuses anything longer than one.
+ */
+export const encodeReaction = (emoji: string): Uint8Array => {
+  const out = encodePadded([emoji]);
+  if (out.length !== PAD_TO) throw new RangeError('Invalid emoji');
+  return out;
+};
+
+export function decodeReaction(bytes: Uint8Array): string {
+  if (bytes.length !== PAD_TO) throw new RangeError('Malformed payload');
+  return decodePadded(bytes, 1)[0]!;
+}

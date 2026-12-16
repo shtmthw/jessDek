@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useReducer, useSyncExternalStore } from 'react';
-import { openStored, peek, subscribe, type Openable, type Shown } from './open';
+import {
+  openReaction,
+  openStored,
+  peek,
+  peekReaction,
+  subscribe,
+  subscribeReaction,
+  type Openable,
+  type OpenableReaction,
+  type Shown,
+  type ShownReaction,
+} from './open';
 
 /**
  * Reading stored messages from React (open.ts is the only way to read one). Each hook starts the
@@ -51,4 +62,36 @@ export function useShownMap(
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` is the change signal
   }, [conversationId, messages, version]);
+}
+
+/**
+ * A message's reactions' answers (step 8), by reaction id: each opened as a reaction to `messageId`
+ * in `conversationId` (what the caller is showing, never read from the reaction). A reaction that
+ * can't be opened has a refusal here; leave it out (the user's decision, 2026-12-16): it appears
+ * once it can be opened (a device approved, say).
+ */
+export function useShownReactions(
+  conversationId: string,
+  messageId: string,
+  reactions: readonly OpenableReaction[] | undefined,
+): ReadonlyMap<string, ShownReaction> {
+  const [version, bump] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const list = reactions ?? [];
+    const offs = list.map((r) => subscribeReaction(conversationId, messageId, r.id, bump));
+    for (const r of list)
+      if (!peekReaction(conversationId, messageId, r))
+        void openReaction(conversationId, messageId, r);
+    return () => offs.forEach((off) => off());
+    // `version` re-runs this after a refusal was forgotten, so the check starts again.
+  }, [conversationId, messageId, reactions, version]);
+  return useMemo(() => {
+    const out = new Map<string, ShownReaction>();
+    for (const r of reactions ?? []) {
+      const s = peekReaction(conversationId, messageId, r);
+      if (s) out.set(r.id, s);
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` is the change signal
+  }, [conversationId, messageId, reactions, version]);
 }

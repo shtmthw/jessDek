@@ -54,7 +54,6 @@ const START = `mutation($u: String!) { startDirect(username: $u) { id title canM
 const LIST = `{ conversations { id title canMessage unreadCount lastMessage { id } request { state sentByMe sentAt respondedAt } } }`;
 const ONE = `query($c: ID!) { conversation(id: $c) { id title canMessage request { state sentByMe sentAt respondedAt } } }`;
 const MESSAGES = `query($c: ID!) { messages(conversationId: $c) { messages { id } } }`;
-const REACT = `mutation($m: ID!, $e: String) { react(messageId: $m, emoji: $e) { id } }`;
 const TYPING = `mutation($c: ID!) { setTyping(conversationId: $c) }`;
 const THEME = `mutation($c: ID!, $t: String) { setChatTheme(conversationId: $c, theme: $t) { id } }`;
 const HIDE = `mutation($c: ID!) { hideConversation(conversationId: $c) }`;
@@ -301,7 +300,7 @@ describe('what a request can’t do', () => {
     const messageId = await firstMessageId(alice, chat.id);
 
     for (const who of [alice, bob]) {
-      expect(code(await who.gql(REACT, { m: messageId, e: '❤️' }))).toBe('FORBIDDEN');
+      expect(code(await who.react(chat.id, messageId, { epoch: 1 }))).toBe('FORBIDDEN');
       expect(
         code(await who.gql(THEME, { c: chat.id, t: JSON.stringify({ v: 1, preset: 'ocean' }) })),
       ).toBe('FORBIDDEN');
@@ -329,7 +328,7 @@ describe('what a request can’t do', () => {
     const { alice, bob, chat } = await requested();
     ok(await bob.gql(RESPOND_TO_REQUEST, { c: chat.id, accept: true }));
     const messageId = await firstMessageId(alice, chat.id);
-    ok(await bob.gql(REACT, { m: messageId, e: '❤️' }));
+    ok(await bob.react(chat.id, messageId));
     ok(await alice.gql(THEME, { c: chat.id, t: JSON.stringify({ v: 1, preset: 'ocean' }) }));
     expect((await alice.gql(TYPING, { c: chat.id })).data!.setTyping).toBe(true);
     ok(await bob.gql(HIDE, { c: chat.id }));
@@ -1086,7 +1085,7 @@ describe('live updates for group invites', () => {
     // Everything people do in the group while Bob is only invited…
     const sent = ok(await alice.send(group.id)).data!.sendMessage;
     await alice.gql(TYPING, { c: group.id });
-    await alice.gql(REACT, { m: sent.id, e: '❤️' });
+    await alice.react(group.id, sent.id);
     await alice.gql(THEME, { c: group.id, t: JSON.stringify({ v: 1, preset: 'ocean' }) });
     await until(() => types(aliceTab, 'MessageAdded').length === 1);
     await settle();

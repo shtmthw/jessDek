@@ -391,8 +391,8 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   - **The quoted message and the reaction preview** carry `replyToId` too (`Message.replyToId`,
     plain routing data like the reply link), because the signature covers it and a quote can't be
     checked without it.
-  - **Not done here:** reactions are still plain (step 8); old devices' history (step 11). Rotation
-    is step 7, below.
+  - **Not done here:** reactions were still plain at this step (done in step 8, below); old devices'
+    history (step 11). Rotation is step 7, below.
   - Tests: `features/messages/open.attacks.test.ts` (a device that isn't trusted or is waiting for
     approval; a forged or altered message, with no key fetched; a message moved to another chat, id,
     sender, device or epoch; a changed reply link; a replay under a new id; no envelope; content
@@ -467,6 +467,53 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     `devices/trust.test.ts` (`kemKeysOf`, `syncDevices`), the server's `messages.attacks.test.ts`
     (an older key), `epochs.attacks.test.ts` (members, counts, device ids, limits, a removed device)
     and `requests.test.ts` (the group cap), and 12 canaries ("Rotation:") and 10 ("Scale:").
+- **Reactions, as built (step 8):**
+  - **A reaction is sealed like a message.** The emoji is padded to 256 bytes (`payload.ts`), so every
+    sealed reaction is 284 bytes, whichever emoji it is, and sealed with AES-256-GCM under the
+    reactor's own epoch key for the chat. The **reaction key** is `kdf('message', E,
+    encodeFields('jessdek/v1/reaction-key', chat, reactor, epoch, message id, reaction id))`; the
+    browser makes a new reaction id (`r_` and 16 random bytes) for every change of reaction, so no
+    two reactions share a key. The **AAD** is `messageAad` with the field `reaction`: the chat, the
+    message reacted to, the reactor and their device, the epoch. The reacting device **signs**
+    (ML-DSA-87, `'message'` context) over `encodeFields('jessdek/v1/reaction-signed', chat, message
+    id, reaction id, reactor, device, epoch, sealed emoji)`. Every payload in the `'message'` context
+    starts with its own label, so a reaction's key or signature can never pass for a message's.
+    Code: `messages/reactionSeal.ts`.
+  - **The server keeps who, which message and when in the clear** (it routes reactions, keeps one
+    per person, and picks the chat list's newest), plus the reacting device (stamped from the
+    session, never named by the request), the epoch, the reaction id and the two byte columns it
+    can't read. It checks what it can see: membership, no message request, no block in a direct
+    chat, the rate limit (40 changes per 10 seconds), the epoch (the reactor's own, ready, sealed to
+    this session's device, and their latest ready one: `STALE_EPOCH` otherwise, as for messages),
+    and exact shapes (reaction id, 284 sealed bytes, 4627 signature bytes). It never checks the
+    signature or the emoji. The same reaction again changes nothing; a reaction id already used for
+    anything else is refused. Removing a reaction is a plain delete (`react(messageId, null)`).
+  - **The migration deletes every existing reaction** (`20261216150000_sealed_reactions`): a plain
+    emoji can't be sealed by a server that holds no keys. Messages, chats and members stay. The
+    user chose this on 2026-12-16, as for messages in step 5.
+  - **Opening goes through `open.ts`** (`openReaction`, `useShownReactions`) with the same five
+    checks as a message, in the same order: a trusted reacting device, its signature (before any key
+    is fetched), the reactor's epoch key, the seal opens (the chat and message come from where the
+    reaction is shown, never from the reaction), and what opens is one fully-qualified RGI emoji
+    (`checkEmoji` in `rules.ts`: a reactor can seal anything). A reaction that fails any check is
+    **left out, not shown as an error**, and appears once it can be opened (a device approved here,
+    say): the user's decision, 2026-12-16.
+  - **Sending** (`messages/sendReaction.ts`, `chat/reactions/useReact.ts`): the reactor's current
+    key comes from `sendingEpoch`, so every rotation rule of step 7 applies. The chip changes at
+    once from what you picked (`pending.ts`) while the key and signature are made; if the server
+    answers `STALE_EPOCH` the reaction is sealed again under the newer key (same reaction id, at
+    most twice); any other refusal brings the stored reactions back and shows a toast. Changes to
+    one message go out in the order picked. This browser remembers what it sealed (the same as for
+    messages), so it needn't open its own reaction.
+  - **The chat list** opens the newest reaction too (`reactionPreviewText`): "Bob reacted ❤️ to
+    “see you at 7”". If the reaction can't be opened here, the line falls back to the last
+    message's (the user's decision, 2026-12-16). The reacted-to message is opened like any message.
+  - Tests: `features/messages/reactions.attacks.test.ts` (a reaction moved to another message, chat,
+    reactor, device or epoch; a forged or altered one; an untrusted or waiting device; a sealed
+    non-emoji; a replayed one under a new id) and the server's `test/reactions.attacks.test.ts`, the
+    UI's `reactions.test.ts`, `reactionText.test.ts` and `cacheUpdates.test.ts`, the browser tests in
+    `e2e/tests`, and the "Reactions:" canaries. **The canaries haven't been run** (they run once,
+    after step 11).
 - **Server features that read message text move into the browser** (chat-list previews, request
   previews, anything else that reads a body today).
 

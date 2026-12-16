@@ -3,27 +3,32 @@ import { cn } from '@/lib/cn';
 import type { Reaction } from '@/lib/gql';
 import { exit, spring } from '@/lib/motion';
 import { groupReactions, reactionSummary } from './reactions';
+import { useOpenedReactions } from './useOpenedReactions';
 
 const MAX_SHOWN = 3;
 
 /**
  * The reactions on a message: one pill tucked under the bubble's corner on the sender's side, with
- * up to three emojis and the total. Tinted when one of them is yours. Tap for who reacted.
+ * up to three emojis and the total. Tinted when one of them is yours. Tap for who reacted. The
+ * reactions are sealed: only the ones this browser can open are counted (useOpenedReactions).
  */
 export function ReactionChips({
-  reactions,
+  conversationId,
+  message,
   viewerId,
   mine,
   onOpen,
 }: {
-  reactions: readonly Reaction[] | undefined;
+  conversationId: string;
+  message: { id: string; reactions?: readonly Reaction[] };
   viewerId: string;
   /** The bubble is yours (the pill sits on the right). */
   mine: boolean;
   onOpen: () => void;
 }) {
-  const groups = groupReactions(reactions ?? [], viewerId);
-  const total = reactions?.length ?? 0;
+  const reactions = useOpenedReactions(conversationId, message);
+  const groups = groupReactions(reactions, viewerId);
+  const total = reactions.length;
   const youReacted = groups.some((g) => g.mine);
   const summary = reactionSummary(groups);
   return (

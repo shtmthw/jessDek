@@ -204,8 +204,8 @@ export const typeDefs = /* GraphQL */ `
       attachments: [AttachmentInput!]
       replyToId: ID
     ): Message!
-    "Sets your reaction to a message (one per person; another emoji replaces it). Null removes it."
-    react(messageId: ID!, emoji: String): Message!
+    "Sets your reaction to a message, sealed (one per person; a new one replaces it). Null removes it. The server can't read the emoji: browsers check the reacting device's signature and open it."
+    react(messageId: ID!, reaction: SealedReactionInput): Message!
     "Live connection only. Asks the online devices of this chat's members who has the attachment."
     requestMedia(attachmentId: ID!, part: MediaPart!): MediaRequest!
     "Live connection only. Passes a WebRTC signal to a device taking part in a live media request."
@@ -415,19 +415,45 @@ export const typeDefs = /* GraphQL */ `
     reactions: [Reaction!]!
   }
 
+  "A reaction as the server holds it: who and when in the clear, the emoji sealed. Browsers check the signature against the reacting device's key they trust, then open it with the reactor's epoch key, as the message it's listed under, in the chat they asked for."
   type Reaction {
-    emoji: String!
+    "The reaction id, made by the reacting browser and new for every change: its key and signature name it."
+    id: ID!
     user: User!
+    "The device that reacted: the session's own, stamped by the server."
+    deviceId: ID!
+    "The number of the reactor's key (their epoch for this chat) it is sealed under."
+    epoch: Int!
+    "Base64, 284 bytes: nonce, the emoji padded to 256 bytes, tag."
+    sealedEmoji: String!
+    "Base64, 4627 bytes: the reacting device's ML-DSA-87 signature."
+    signature: String!
     "When this person last set their reaction (ISO 8601)."
     reactedAt: String!
   }
 
-  "The reaction the chat list mentions: the newest one you made or one on your message, if newer than the last message."
+  "The reaction the chat list mentions: the newest one you made or one on your message, if newer than the last message. Sealed like any reaction: the browser opens it, as a reaction to \`message\`."
   type ReactionPreview {
-    emoji: String!
+    id: ID!
     user: User!
+    deviceId: ID!
+    epoch: Int!
+    sealedEmoji: String!
+    signature: String!
     message: Message!
     reactedAt: String!
+  }
+
+  "A reaction sealed by this browser (CRYPTO.md §3)."
+  input SealedReactionInput {
+    "Made by this browser, new for every change of reaction: r_ and 16 random bytes in base64url (24 characters)."
+    id: ID!
+    "The number of your own key for this chat it is sealed under: ready, sealed to this browser's device, and your latest ready one (otherwise CONFLICT, reason STALE_EPOCH: seal it again under the newer key)."
+    epoch: Int!
+    "Base64, 284 bytes: nonce, the emoji padded to 256 bytes, tag."
+    sealedEmoji: String!
+    "Base64, 4627 bytes: this device's ML-DSA-87 signature over the reaction."
+    signature: String!
   }
 
   enum AttachmentKind {

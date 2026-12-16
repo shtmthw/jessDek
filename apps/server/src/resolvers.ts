@@ -23,6 +23,15 @@ import type { MessageWithSender, ServerEvent } from './types.js';
 
 const iso = (d: Date) => d.toISOString();
 
+/** A reaction as the API shows it: routing data plain, the emoji sealed (step 8). */
+const sealedReaction = {
+  id: (r: { reactionId: string }) => r.reactionId,
+  epoch: (r: { epoch: { number: number } }) => r.epoch.number,
+  sealedEmoji: (r: { sealedEmoji: Uint8Array }) => Buffer.from(r.sealedEmoji).toString('base64'),
+  signature: (r: { signature: Uint8Array }) => Buffer.from(r.signature).toString('base64'),
+  reactedAt: (r: { updatedAt: Date }) => iso(r.updatedAt),
+};
+
 /**
  * Signs this browser in as `userId`: a new session and its cookie. A session the browser already
  * had (someone else signed in here, say) ends first, device and all.
@@ -191,8 +200,10 @@ export const resolvers = {
         args.replyToId,
       );
     },
-    react: (_: unknown, args: { messageId: string; emoji?: string | null }, ctx: Context) =>
-      reactions.react(requireUser(ctx), args.messageId, args.emoji),
+    react: (_: unknown, args: { messageId: string; reaction?: unknown }, ctx: Context) => {
+      const { userId, sessionId } = requireSession(ctx);
+      return reactions.react(userId, sessionId, args.messageId, args.reaction);
+    },
     requestMedia: (
       _: unknown,
       args: { attachmentId: string; part: 'FILE' | 'POSTER' },
@@ -366,11 +377,7 @@ export const resolvers = {
     sealed: (a: { sealed: Uint8Array }) => Buffer.from(a.sealed).toString('base64'),
   },
 
-  Reaction: {
-    reactedAt: (r: { updatedAt: Date }) => iso(r.updatedAt),
-  },
+  Reaction: sealedReaction,
 
-  ReactionPreview: {
-    reactedAt: (r: { updatedAt: Date }) => iso(r.updatedAt),
-  },
+  ReactionPreview: sealedReaction,
 };

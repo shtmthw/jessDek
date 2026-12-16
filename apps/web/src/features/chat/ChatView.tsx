@@ -221,7 +221,7 @@ function ChatScreen({ id }: { id: string }) {
   /** The ids of everything sent from this view. */
   const sentHere = useRef(new Set<string>());
   const replyTo = useReply(id);
-  const react = useReact();
+  const react = useReact(id);
   const [jump, setJump] = useState<{ id: string; nonce: number } | null>(null);
   const [themeOpen, setThemeOpenState] = useState(false);
   /** Mounted from the first open on, so the sheet can animate out. */

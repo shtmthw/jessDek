@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { sign } from '@/lib/pqc';
 import type { Job, Reply } from './openWorker';
+import { sealReaction, type ReactionWhere } from './reactionSeal';
 import { sealMessage, signedBytes, type MessageWhere, type SealedMessage } from './seal';
 
 /**
@@ -101,5 +102,51 @@ describe('the worker', () => {
     expect(
       sign.verify('message', stored.signature, signedBytes(where, stored), bob.publicKey),
     ).toBe(true);
+  });
+});
+
+describe('the worker, for reactions (step 8)', () => {
+  const at: ReactionWhere = {
+    conversationId: 'chat',
+    messageId: 'm_1',
+    reactionId: 'r_1',
+    reactorId: 'bob',
+    deviceId: 'bob-phone',
+    epoch: 1,
+  };
+  const react = (signer = bob) =>
+    sealReaction(at, KEY, '🙏', async (bytes) => sign.sign('message', bytes, signer.secretKey));
+
+  it('verifies, then opens, a reaction; refuses a forged one; clears the key', async () => {
+    const stored = await react();
+    expect(
+      await ask({ op: 'verifyReaction', where: at, stored, senderKey: bob.publicKey }),
+    ).toMatchObject({ ok: true });
+    const given = KEY.slice();
+    expect(await ask({ op: 'openReaction', where: at, stored, epochKey: given })).toMatchObject({
+      ok: true,
+      value: '🙏',
+    });
+    expect([...given].every((b) => b === 0)).toBe(true);
+
+    const forged = await react(mallory);
+    expect(
+      await ask({ op: 'verifyReaction', where: at, stored: forged, senderKey: bob.publicKey }),
+    ).toMatchObject({ ok: false, code: 'SIGNATURE' });
+    expect(
+      await ask({
+        op: 'verifyReaction',
+        where: { ...at, reactionId: 'r_2' },
+        stored,
+        senderKey: bob.publicKey,
+      }),
+    ).toMatchObject({ ok: false, code: 'SIGNATURE' });
+    const moved = await ask({
+      op: 'openReaction',
+      where: { ...at, messageId: 'm_2' },
+      stored,
+      epochKey: KEY.slice(),
+    });
+    expect(moved).toMatchObject({ ok: false, code: 'OPEN' });
   });
 });

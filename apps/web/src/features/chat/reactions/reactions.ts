@@ -1,4 +1,14 @@
-import type { Reaction } from '@/lib/gql';
+/**
+ * A reaction this browser has opened (or is sending: your own, at once): who, what and when. Stored
+ * reactions are sealed (CRYPTO.md §3, step 8); `useOpenedReactions` turns them into these, leaving
+ * out any that can't be opened.
+ */
+export interface OpenedReaction {
+  emoji: string;
+  /** When this person last set it (ISO 8601). */
+  reactedAt: string;
+  user: { id: string; displayName: string };
+}
 
 /** The quick reactions, in order. Fully-qualified emojis: the server rejects bare text forms. */
 export const QUICK_REACTIONS = ['❤️', '😂', '😮', '😢', '🙏', '👍'] as const;
@@ -13,7 +23,10 @@ export interface ReactionGroup {
 }
 
 /** Reactions grouped by emoji: most popular first, ties in the order they first appeared. */
-export function groupReactions(reactions: readonly Reaction[], viewerId: string): ReactionGroup[] {
+export function groupReactions(
+  reactions: readonly OpenedReaction[],
+  viewerId: string,
+): ReactionGroup[] {
   const groups = new Map<string, ReactionGroup>();
   for (const r of reactions) {
     const g = groups.get(r.emoji) ?? { emoji: r.emoji, count: 0, mine: false, names: [] };
@@ -31,7 +44,7 @@ export function groupReactions(reactions: readonly Reaction[], viewerId: string)
 export const reactionSummary = (groups: readonly ReactionGroup[]) =>
   groups.map((g) => `${g.emoji} ${g.names.join(', ')}`).join(' · ');
 
-export const myReaction = (reactions: readonly Reaction[] | undefined, viewerId: string) =>
+export const myReaction = (reactions: readonly OpenedReaction[] | undefined, viewerId: string) =>
   reactions?.find((r) => r.user.id === viewerId)?.emoji ?? null;
 
 /**
@@ -46,19 +59,18 @@ export const toggleTarget = (current: string | null, emoji: string | null) =>
  * in the order people first reacted, so changing your emoji keeps your place.
  */
 export function applyReaction(
-  reactions: readonly Reaction[],
+  reactions: readonly OpenedReaction[],
   viewer: { id: string; displayName: string },
   emoji: string | null,
   now = new Date(),
-): Reaction[] {
+): OpenedReaction[] {
   const at = now.toISOString();
   const index = reactions.findIndex((r) => r.user.id === viewer.id);
   if (emoji === null) return reactions.filter((r) => r.user.id !== viewer.id);
-  const mine: Reaction = {
-    __typename: 'Reaction',
+  const mine: OpenedReaction = {
     emoji,
     reactedAt: at,
-    user: { __typename: 'User', id: viewer.id, displayName: viewer.displayName },
+    user: { id: viewer.id, displayName: viewer.displayName },
   };
   if (index === -1) return [...reactions, mine];
   return reactions.map((r, i) => (i === index ? mine : r));

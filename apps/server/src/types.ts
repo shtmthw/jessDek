@@ -1,7 +1,7 @@
 import type { Device, Prisma, User } from '@prisma/client';
 
-/** The key a message is sealed under: its number is what the API exposes (`Message.epoch`). */
-const epoch = { select: { number: true } } as const;
+/** The key a message or reaction is sealed under: its number is what the API exposes (`epoch`). */
+export const epoch = { select: { number: true } } as const;
 
 export const messageInclude = {
   sender: true,
@@ -9,7 +9,7 @@ export const messageInclude = {
   attachments: { orderBy: { position: 'asc' } },
   // The quoted message, one level deep (its own `replyTo` and `reactions` aren't loaded).
   replyTo: { include: { sender: true, epoch, attachments: { orderBy: { position: 'asc' } } } },
-  reactions: { include: { user: true }, orderBy: { createdAt: 'asc' } },
+  reactions: { include: { user: true, epoch }, orderBy: { createdAt: 'asc' } },
 } satisfies Prisma.MessageInclude;
 
 export type MessageWithSender = Prisma.MessageGetPayload<{ include: typeof messageInclude }>;

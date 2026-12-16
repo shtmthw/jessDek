@@ -100,6 +100,15 @@ export class Client {
     return send(this, conversationId, o);
   }
 
+  /** Reacts the way a browser does (`react` below); `null` removes this client's reaction. */
+  react(
+    conversationId: string,
+    messageId: string,
+    o: ReactOptions | null = {},
+  ): Promise<GqlResult> {
+    return react(this, conversationId, messageId, o);
+  }
+
   async gql<T = Record<string, any>>(
     query: string,
     variables: Record<string, unknown> = {},
@@ -267,6 +276,56 @@ export async function send(
         ? undefined
         : o.attachments?.map((f) => ({ ...f, sealed: f.sealed ?? fakeSealed() })),
     r: o.replyToId ?? undefined,
+  });
+}
+
+/** A reaction id the way the browser makes one: `r_` and 16 random bytes in base64url. */
+export const newReactionId = () => `r_${randomBytes(16).toString('base64url')}`;
+
+export interface ReactOptions {
+  /** The reaction id; a new one by default (the browser makes one for every change). */
+  id?: string;
+  /** Sent as they are, instead of this client's own ready epoch and made-up bytes. */
+  epoch?: number;
+  sealedEmoji?: string;
+  signature?: string;
+}
+
+export const REACT_SEALED = `mutation($m: ID!, $r: SealedReactionInput) {
+  react(messageId: $m, reaction: $r) {
+    id
+    reactions { id deviceId epoch sealedEmoji signature reactedAt user { username } }
+  }
+}`;
+
+/** A random stand-in for a sealed reaction: 12 nonce bytes, one 256-byte step, a 16-byte tag. */
+export const fakeSealedEmoji = () => randomBase64(284);
+
+/**
+ * Reacts the way a browser does: a new reaction id, stand-in sealed bytes and signature, under this
+ * client's own ready epoch for the chat. `null` removes the reaction.
+ */
+export async function react(
+  client: Client,
+  conversationId: string,
+  messageId: string,
+  o: ReactOptions | null = {},
+): Promise<GqlResult> {
+  if (o === null) return client.gql(REACT_SEALED, { m: messageId, r: null });
+  let epoch = o.epoch;
+  if (epoch === undefined) {
+    const made = await readyEpoch(client, conversationId);
+    if (typeof made !== 'number') return made;
+    epoch = made;
+  }
+  return client.gql(REACT_SEALED, {
+    m: messageId,
+    r: {
+      id: o.id ?? newReactionId(),
+      epoch,
+      sealedEmoji: o.sealedEmoji ?? fakeSealedEmoji(),
+      signature: o.signature ?? fakeSignature(),
+    },
   });
 }
 

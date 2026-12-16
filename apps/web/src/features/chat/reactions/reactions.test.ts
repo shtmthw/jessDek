@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { Reaction } from '@/lib/gql';
 import { GROUPS, search } from './emojiData';
 import {
   applyReaction,
   groupReactions,
   myReaction,
+  type OpenedReaction,
   QUICK_REACTIONS,
   reactionSummary,
   toggleTarget,
 } from './reactions';
 
-const r = (emoji: string, id: string, name = id): Reaction => ({
+const r = (emoji: string, id: string, name = id): OpenedReaction => ({
   emoji,
   reactedAt: '2026-11-19T10:00:00.000Z',
   user: { id, displayName: name },

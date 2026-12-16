@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AttachmentDetails } from './payload';
-import { checkAttachment, checkBody, RulesError } from './rules';
+import { checkAttachment, checkBody, checkEmoji, RulesError } from './rules';
 
 /** The cases of apps/server/test/messageRules.test.ts, which these rules were ported from. */
 
@@ -99,5 +99,13 @@ describe('a video’s details', () => {
     for (const [label, over] of cases)
       expect(() => checkAttachment('VIDEO', video(over)), label).toThrow(RulesError);
     expect(checkAttachment('VIDEO', video({ name: '' })).name).toBe('video');
+  });
+});
+
+describe('a reaction (step 8)', () => {
+  it('is exactly one fully-qualified emoji', () => {
+    for (const e of ['a', '❤️❤️', '', '❤', 'x'.repeat(65), '🙂 ', ' 🙂', '❤️a', '\u200d'])
+      expect(() => checkEmoji(e), JSON.stringify(e)).toThrow(RulesError);
+    for (const e of ['❤️', '👍🏽', '👨‍👩‍👧', '🇮🇳', '1️⃣', '🏴󠁧󠁢󠁳󠁣󠁴󠁿']) expect(checkEmoji(e), e).toBe(e);
   });
 });

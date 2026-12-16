@@ -22,20 +22,24 @@ function excerpt(message: ReactionPreview['message'], opened?: string): string {
 
 /**
  * The chat-list line for a reaction ("Bob reacted ❤️ to “see you at 7”"), or null when there's
- * nothing to say: no reaction, or a message has arrived since (the cached reaction is then stale).
+ * nothing to say: no reaction, a message has arrived since (the cached reaction is then stale), or
+ * the reaction can't be opened here (`emoji` undefined: the chat list shows the last message's line
+ * instead, the user's decision of 2026-12-16).
  */
 export function reactionPreviewText(
   reaction: ReactionPreview | null | undefined,
   lastMessage: { createdAt: string } | null | undefined,
   viewerId: string,
+  /** The reaction's emoji, once opened (features/messages/open.ts `openReaction`). */
+  emoji: string | undefined,
   /** The reacted-to message's text, once it has been opened (features/messages/open.ts). */
   opened?: string,
 ): string | null {
-  if (!reaction) return null;
+  if (!reaction || !emoji) return null;
   if (lastMessage && Date.parse(lastMessage.createdAt) >= Date.parse(reaction.reactedAt)) {
     return null;
   }
   const who =
     reaction.user.id === viewerId ? 'You' : (reaction.user.displayName.split(' ')[0] ?? 'Someone');
-  return `${who} reacted ${reaction.emoji} to ${excerpt(reaction.message, opened)}`;
+  return `${who} reacted ${emoji} to ${excerpt(reaction.message, opened)}`;
 }
