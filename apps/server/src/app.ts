@@ -23,6 +23,7 @@ import { config } from './config.js';
 import type { Context, SessionChange } from './context.js';
 import { prisma } from './db.js';
 import { OperationLimitsRule, parseLimited } from './limits.js';
+import { outdatedClientError, sendsMessages } from './outdated.js';
 import { deny, sameOrigin } from './origin.js';
 import { closeAllRelays, closeRelaysOf, handleRelayUpgrade, setRelayLogger } from './relay.js';
 import { schema } from './schema.js';
@@ -47,16 +48,23 @@ export const MAX_OPERATIONS_PER_SOCKET = 100;
 /** The close code for a socket over MAX_SOCKETS_PER_USER. */
 export const TOO_MANY_SOCKETS_CLOSE = 4429;
 
-const limitedValidate = (s: GraphQLSchema, document: DocumentNode) =>
-  validate(s, document, [...specifiedRules, OperationLimitsRule]);
+const limitedValidate = (s: GraphQLSchema, document: DocumentNode) => {
+  const errors = validate(s, document, [...specifiedRules, OperationLimitsRule]);
+  // An out-of-date tab (the release before encryption) sends `sendMessage` with a plaintext `body`
+  // or `react` with a plain `emoji`, which the new schema has no argument for. Its old code shows
+  // `graphQLErrors[0].message`, so for those two fields the schema sentence is replaced by one that
+  // says to reload (outdated.ts). Validation still failed, so nothing is stored either way.
+  if (errors.length > 0 && sendsMessages(document)) return [outdatedClientError()];
+  return errors;
+};
 
-/** The same limits for GraphQL over HTTP (limits.ts). */
+/** The same limits (and the same rewrite) for GraphQL over HTTP (limits.ts). */
 const limitsPlugin: Plugin = {
   onParse({ setParseFn }) {
     setParseFn((source) => parseLimited(source));
   },
-  onValidate({ addValidationRule }) {
-    addValidationRule(OperationLimitsRule);
+  onValidate({ setValidationFn }) {
+    setValidationFn(limitedValidate);
   },
 };
 

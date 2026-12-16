@@ -17,7 +17,7 @@ what could have been used instead. Paths are relative to the repo root.
  ───────────────                    ──────                        ─────────────
  1. pick / paste / drop
  2. resize, re-encode, hash
- 3. sendMessage(metadata) ───────▶  saves an Attachment row
+ 3. sendMessage(ciphertext) ─────▶  saves an Attachment row
                                     MessageAdded ───────────────▶ 4. blurred placeholder
                                                                   5. "who has this file?"
  6. "I have it" (HAVE) ◀──────────  forwards to online members ◀─
@@ -35,9 +35,11 @@ what could have been used instead. Paths are relative to the repo root.
    byte for byte; only a poster frame and the duration are taken from them. A tiny blurred preview
    (ThumbHash) and a SHA-384 hash are computed for each file.
    
-3. **Send.** The message goes to the server with **metadata only**: type, size, dimensions,
-   duration, hash, poster hash and the blurred preview. The file stays in Alice's browser, held in
-   memory at first and then in IndexedDB.
+3. **Send.** The message's body, the file's **details** (type, name, dimensions, duration, hashes
+   and the blurred preview) and Alice's signature reach the server **sealed** — AES-256-GCM under a
+   key the chat's devices share (see "Messages" below) — so the server can read none of them. Only
+   the file's kind and sizes stay in the clear, for the server's limits and the relay's budget. The
+   file's bytes stay in Alice's browser, held in memory at first and then in IndexedDB.
    
 4. **Placeholder.** Bob instantly sees the bubble at its final size, filled with the blurred
    preview, so nothing jumps when the photo arrives.
@@ -86,7 +88,7 @@ the tab is visible.
 | Resizing photos | `createImageBitmap` (honours EXIF rotation) and **OffscreenCanvas** in a Web Worker, encoded with `convertToBlob` to WebP. Falls back to JPEG, or PNG if the photo has transparency, where WebP encoding isn't supported. GIFs pass through untouched to keep animation | No libraries, off the main thread, and re-encoding strips location data by design | libvips or Squoosh codecs via WASM (better quality per byte, but large downloads); sending originals untouched (keeps GPS data) |
 | Video posters | A hidden `<video>` element, seeked to 10 % (at most 1 s), drawn to a canvas, saved as WebP of at most 512 KiB | No dependencies; works for anything the browser can play. MediaRecorder WebM files with no duration are handled by seeking to the end first | **WebCodecs** (exact frame decoding, and could transcode HEVC to H.264); ffmpeg.wasm (works on anything, but about 25 MB) |
 | Blurred placeholders | **ThumbHash** (about 25 bytes, stored in the database) | Tiny, keeps colours and transparency, and shows the photo's shape before any bytes arrive | BlurHash (similar, no transparency); a single average colour; a tiny JPEG preview (larger) |
-| What the server stores | PostgreSQL via **Prisma**: an `Attachment` row per file, validated with **zod** | Gives unread counts, previews, and offline delivery of the *message*, without bytes | No row at all (purely live; offline people would never know a photo was sent) |
+| What the server stores | PostgreSQL via **Prisma**: a `Message` row (`sealedBody`, `signature`) and an `Attachment` row per file (kind and sizes in the clear, the rest sealed), validated with **zod** | Gives unread counts, previews, and offline delivery of the *message*, without bytes or readable content | No row at all (purely live; offline people would never know a photo was sent) |
 | Integrity checks | Size, digest (SHA-384, or SHA-256 for older files) and file-signature sniffing (`format.ts`) | A holder can't send a different file, or an HTML page disguised as a photo | Digital signatures from the sender, which would also prove *who* made the file |
 | Download scheduling | A small download manager (`downloads.ts`): one entry per file hash, at most 3 at a time, highest priority first (viewer > on screen > prefetch), 3 attempts, resumes from the last byte | Identical files download once; the photo you open jumps the queue; a dropped link resumes | A Service Worker with Background Fetch (keeps going when the tab is closed, but limited browser support) |
 
@@ -101,9 +103,11 @@ the tab is visible.
 - **Peer ids can't be stolen.** Each tab's random id is bound to its user; a socket claiming
   someone else's id is refused. The server stamps who sent each signal and only passes signals
   between the two devices of a live request (expires after 2 minutes).
-- **A holder only serves** the exact hash the server named, only to that request's requester,
-  and only if it received the file **in that same chat**. This stops someone from posting a fake
-  attachment with a hash guessed from another chat to pull a private file out of you.
+- **A holder only serves** the file a request names by **attachment id**, only to that request's
+  requester, and only if the message it belongs to is in **the same chat**; it reads the hash from
+  its own opened copy of the message, and the receiver checks the file against the hash in *its*
+  copy. The server never sees a hash. This stops someone from pointing at an attachment in another
+  chat to pull a private file out of you.
 - **Blocking applies here too.** Two people with a block between them never connect directly,
   because WebRTC reveals each side's IP address.
 - **Every transfer is encrypted** with a post-quantum handshake, over a direct link or the relay,
@@ -127,6 +131,22 @@ the tab is visible.
 - **"Hide my IP address"** (Settings) forces the relay for your transfers, in both directions.
 - **Signing out wipes** every photo and video stored on that device, closes connections, changes
   the tab's peer id, and removes the device key (on the server first, then in the browser).
+
+### Messages and what the server sees
+
+Message **contents are end-to-end encrypted** (CRYPTO.md §3): each person has one key per chat,
+shared by their approved devices and never given to the server, and every message and reaction is
+sealed with AES-256-GCM and signed by the sending device. An attachment's details ride inside the
+message's ciphertext; only its kind and sizes are in the clear. The server sees the metadata it
+needs to route, and nothing else: who is in each chat, who sent to which chat and when, message
+sizes rounded to 256-byte steps, reply links, who reacted to which message and when, group names,
+chat themes, device ids, and typing and presence.
+
+The limits are the same as for photos and videos: a person's devices are trusted on first look (a
+device added later waits for approval, and a server that was already malicious at that first moment
+could slip one in — comparing codes is the check), and a **device added to an account can't read
+the messages sent before it existed** (it is sealed to the devices that were there then; reading the
+history on a new device is later work, CRYPTO.md §3, step 11).
 
 ---
 

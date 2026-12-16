@@ -18,6 +18,25 @@ Every browser you sign in on has its own ML-DSA-87 device key. When someone you 
 
 Photos and videos never touch the server's disk or database. They go straight between browsers over WebRTC (or through an in-memory relay when that can't connect), and the two browsers first agree a fresh key with a hybrid post-quantum handshake: ML-KEM-1024 from CNSA 2.0 and P-384 from CNSA 1.0, then AES-256-GCM for every frame. Both browsers sign that handshake with their device keys, so not even the server can sit in the middle, and anyone recording the traffic sees only ciphertext.
 
+## Messages
+
+Messages are end-to-end encrypted too. Each chat has a key per person, shared by that person's
+approved devices and never by the server; the server stores and relays only ciphertext, and each
+message is signed by the sending device. Every message's key changes whenever the people or devices
+in a chat change, and after a week or a thousand messages. See [CRYPTO.md](../planning/CRYPTO.md) §3.
+The honest limits:
+
+- **Your browser trusts a person's devices on first look** — the devices they have when a chat with
+  them first opens. One added later gets nothing until you approve it (with a code to compare, if
+  you like). A server that was already malicious at that first moment could slip in a device of its
+  own; comparing codes is the check, and nothing makes anyone do it.
+- **The server still sees metadata**, not content: who is in each chat, who sent to which chat and
+  when, message sizes rounded up to 256-byte steps, reply links, who reacted to which message and
+  when, group names, chat themes, device ids, and typing and presence.
+- **A device added to an account can't read the messages sent before it existed** (it is sealed to
+  the devices that were there at the time). Reading the history on a new device is later work
+  ([CRYPTO.md](../planning/CRYPTO.md) §3, step 11).
+
 ## Who can reach you
 
 - A new chat is a **message request**: one text message, which you accept or decline. Looking at it tells the sender nothing, and until you accept, neither of you sees the other's online status, typing or profile changes.

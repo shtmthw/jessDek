@@ -170,6 +170,7 @@ only, behind `dom.webcrypto.encapsulation.enabled` (off by default), and no ML-D
 | --- | --- | --- | --- |
 | Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, bound to its handshake, every frame sealed, the handshake signed by both devices' ML-DSA-87 keys (`apps/web/src/features/media/secure.ts`) | Yes | Partly: ML-KEM-1024, ML-DSA-87, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the key exchange is CNSA 1.0, kept on purpose |
 | Device keys | **ML-DSA-87**, one per signed-in browser (`apps/web/src/features/devices`), and an **MLKEM1024-P384** KEM key signed by it; public keys and that signature on the server (`Device`) | Yes | Partly: ML-DSA-87 and ML-KEM-1024 are; the KEM key's P-384 half is CNSA 1.0, as in the media handshake |
+| Chat messages | The suite, on **epoch keys**: one key per user per chat, sealed to each recipient device with **ML-KEM-1024 + P-384** (`kdf('message', …)`); every message and reaction sealed with **AES-256-GCM** under a per-message key and its AAD, and signed by the sending device with **ML-DSA-87** (`apps/web/src/features/messages/`) | Yes | Partly: ML-KEM-1024, ML-DSA-87, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the KEM is CNSA 1.0, kept on purpose |
 | File hashes (integrity of photos and videos) | **SHA-384** for every new file (`apps/web/src/lib/digest.ts`). Files sent before keep their SHA-256 hash: the server never had the bytes, so it can't re-hash them. A digest is lowercase hex, and its length says which algorithm made it: 96 characters is SHA-384, 64 is SHA-256 (`digestAlgorithm`). The server accepts only 96 on a new upload, and receivers check each file with its own algorithm | Yes (SHA-256 keeps 128-bit security even against quantum search) | Yes for new files. Files sent before still use SHA-256 |
 | Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters, naming a server-side session (a random UUID) that must still be live ([HARDENING.md](HARDENING.md) §1). The Docker image generates the secret (256 random bits, kept in the `jessdek_secrets` volume). Only the length is checked, not the randomness, so a hand-made secret should come from `openssl rand -hex 32`; the placeholder in `.env.example` is refused | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
 | Passwords | Two layers (`apps/server/src/auth.ts`): **argon2id**, then the hash is encrypted with **AES-256-GCM** under a *pepper*, a key kept outside the database (`PASSWORD_PEPPER`, or a file; the Docker image keeps it in its own volume). The account id is bound in as associated data. A stolen database alone can't be cracked: every guess needs the pepper first. Older hashes are sealed at startup; a bare argon2id hash is never accepted, and the server won't start if hashes were sealed under another pepper. The pepper can be rotated (`PASSWORD_PEPPER_PREVIOUS`: hashes move to the new one at startup, and the old one never opens a hash at sign-in) | Yes: both layers are symmetric (Grover halves AES-256 to 128 bits) | argon2id isn't covered by CNSA 2.0 (its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays); AES-256 is |
@@ -514,8 +515,40 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     UI's `reactions.test.ts`, `reactionText.test.ts` and `cacheUpdates.test.ts`, the browser tests in
     `e2e/tests`, and the "Reactions:" canaries. **The canaries haven't been run** (they run once,
     after step 11).
+- **The switch-over, as built (step 9):** the release that makes the server hold no message content.
+  - **No plaintext is left anywhere.** Step 5's migration dropped `Message.body` and every plaintext
+    attachment column, wiping old messages; step 8's dropped `Reaction.emoji`, wiping old reactions.
+    The schema, the live database and `prisma/seed.ts` hold content only as sealed bytes (routing
+    data — ids, senders, times, the reply link, the sending device, the epoch — stays in the clear).
+    Server code reads no message text: chat-list and request previews are built in the browser by
+    opening the newest message (`open.ts`), there is no report feature that sends a message's text,
+    and request bodies are never logged (production disables request logging; nothing logs a body).
+    An audit of every table, column, resolver, subscription payload, preview path and the media
+    relay found no plaintext, and `api.test.ts` ("never stores media bytes") lists every `Bytes`
+    column by name so a new one fails the test.
+  - **A tab from the release before encryption is told to reload.** Its old request
+    (`sendMessage` with a plaintext `body`, `react` with a plain `emoji`) fails GraphQL validation
+    against the new schema, and its old code shows `graphQLErrors[0].message`. The server rewrites
+    that failure for the two message-sending fields to *"jessDek was updated. Reload the page to
+    keep chatting."* with the code `OUTDATED_CLIENT` (`apps/server/src/outdated.ts`, wired in
+    `app.ts` for HTTP and the WebSocket), and the new client turns that code into the same
+    "Please reload" banner as a media handshake version mismatch (`lib/outdated.ts`, `apollo.ts`,
+    `OutdatedBanner`). A validation error still means nothing runs, so a plaintext `body` in any
+    shape is refused and stores nothing (`messages.attacks.test.ts`, `reactions.attacks.test.ts`,
+    `realtime.test.ts`).
+  - **The proof a person can read: `e2e/tests/plaintext.spec.ts`.** Two browsers chat; a unique
+    random string goes out as a message, as the text of a reply's quote and as a photo's file name,
+    and an unusual emoji as a reaction; the test then dumps every column of every table through
+    Postgres (text as UTF-8, `bytea` as base64 and as escape-encoded bytes) and every WebSocket
+    frame either way, and asserts none of it appears. Chromium and Firefox both run it.
+  - **What the server still sees** (metadata it needs to route, and that HTTPS protects in transit;
+    message *contents* are not in this list): who is in each chat; who sent to which chat and when;
+    each message's size rounded up to 256-byte steps (the sealed parts are padded); the reply link
+    (`replyToId`, the user's decision); who reacted to which message and when (but not with what);
+    group names and chat themes; every device id and public key; and typing and presence.
 - **Server features that read message text move into the browser** (chat-list previews, request
-  previews, anything else that reads a body today).
+  previews, anything else that reads a body today). As built in step 6: the server sends the newest
+  sealed message, and the browser opens it.
 
 ## 4. Known limits
 

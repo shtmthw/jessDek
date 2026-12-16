@@ -158,6 +158,30 @@ describe('realtime events', () => {
     await until(() => aliceTab.events.some((e) => e.__typename === 'MessageAdded'));
   });
 
+  it('tells an out-of-date tab to reload, and relays no plaintext', async () => {
+    const { a, b, dm } = await setup();
+    const bob = listen(b.cookie);
+    await settle();
+
+    // The release before encryption sent these; the schema has no argument for a plaintext body.
+    const id = `m_${Buffer.from('plaintext message!!').toString('base64url')}`;
+    const old = await a.gql(
+      `mutation($c: ID!) { sendMessage(id: "${id}", conversationId: $c, body: "the sealed phrase is hunter2") { id } }`,
+      { c: dm.id },
+    );
+    expect(old.errors?.[0]?.extensions?.code).toBe('OUTDATED_CLIENT');
+    expect(old.errors?.[0]?.message).toMatch(/reload/i);
+    const oldReact = await a.gql(`mutation($m: ID!) { react(messageId: $m, emoji: "❤️") { id } }`, {
+      m: id,
+    });
+    expect(oldReact.errors?.[0]?.extensions?.code).toBe('OUTDATED_CLIENT');
+
+    // Nothing ran: nothing stored, and nobody is told (the socket carries no plain copy).
+    await settle(600);
+    expect(types(bob, 'MessageAdded')).toEqual([]);
+    expect(await prisma.message.count()).toBe(1); // only the one request message connect() sent
+  });
+
   it('never leaks conversations to non-members', async () => {
     const { a, eve, dm } = await setup();
     const spy = listen(eve.cookie);

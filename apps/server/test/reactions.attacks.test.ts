@@ -67,8 +67,13 @@ describe('attack: a plain emoji, or a reaction without its ciphertext', () => {
     const { bob, chat: c, message } = await chat();
     await readyEpoch(bob, c);
     const old = `mutation($m: ID!) { react(messageId: $m, emoji: "❤️") { id } }`;
-    expect((await bob.gql(old, { m: message })).errors).toBeDefined();
-    // An emoji beside the sealed fields is refused too: the input has no field for it.
+    const res = await bob.gql(old, { m: message });
+    // The old tab is told to reload, not shown the schema's own sentence (outdated.ts): its old
+    // code shows graphQLErrors[0].message verbatim.
+    expect(code(res)).toBe('OUTDATED_CLIENT');
+    expect(res.errors?.[0]?.message).toMatch(/reload/i);
+    // An emoji beside the sealed fields is refused too: the input has no field for it. (It comes
+    // through a variable, so it's a coercion error, not the document rewrite — still refused.)
     const both = await bob.gql(REACT_SEALED, { m: message, r: { ...sealed(1), emoji: '❤️' } });
     expect(both.errors).toBeDefined();
     expect(await count()).toBe(0);

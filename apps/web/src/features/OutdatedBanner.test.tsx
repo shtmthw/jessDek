@@ -20,7 +20,7 @@ describe('OutdatedBanner', () => {
     const banner = screen.getByRole('status', { name: 'Update' });
     expect(banner).toHaveTextContent('Please reload.');
     expect(banner).toHaveTextContent(
-      'jessDek was updated, and photos and videos won’t move until you do.',
+      'jessDek was updated, and messages, photos and videos won’t move until you do.',
     );
     expect(within(banner).getByRole('button', { name: 'Reload' })).toBeInTheDocument();
   });

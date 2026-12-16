@@ -27,3 +27,15 @@ export function onOutdated(listener: () => void): () => void {
 export function resetOutdated(): void {
   outdated = false;
 }
+
+/**
+ * The server refused an operation because this tab is out of date (its `OUTDATED_CLIENT` code,
+ * server/src/outdated.ts): a message send or a reaction the schema no longer takes. Same banner as
+ * a media handshake version mismatch. Kept here, with no imports, so `apollo.ts` stays thin and the
+ * rule can be tested on its own.
+ */
+export function noteOutdatedErrors(
+  errors?: readonly { extensions?: Record<string, unknown> }[],
+): void {
+  if (errors?.some((e) => e.extensions?.code === 'OUTDATED_CLIENT')) markOutdated();
+}

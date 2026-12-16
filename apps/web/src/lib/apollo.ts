@@ -16,6 +16,7 @@ import { deviceIdForConnection, onConnectionAck } from '@/features/devices';
 import { getPeerId } from '@/features/media/peerId';
 import { clearDrafts } from './drafts';
 import { ME } from './gql';
+import { noteOutdatedErrors } from './outdated';
 import { runSignOutHooks } from './sessionHooks';
 
 interface PageRef {
@@ -123,9 +124,13 @@ export const wsClient = createClient({
       // The server didn't accept this device (removed elsewhere, or not ready yet): connect again
       // with a new or now-ready one.
       void onConnectionAck(payload).then((again) => again && wsClient.terminate());
-      const { reconnected } = setConnectionState('connected');
-      // Catch up on anything missed while the socket was down.
-      if (reconnected) void client.refetchQueries({ include: ['Conversations', 'Messages'] });
+      setConnectionState('connected');
+      // Fetch the chat list and the open chat's messages again now that the socket is subscribed.
+      // On the first connection too, not only a reconnect: the first fetch can run a moment before
+      // the subscription is up, and a message the server stores and publishes in that gap (a page
+      // that reloaded just as one arrived, say) is heard by nobody and would otherwise be lost
+      // until the next fetch. The cache merges the latest page by id (mergeMessagePages).
+      void client.refetchQueries({ include: ['Conversations', 'Messages'] });
     },
     closed: (event) => {
       const code = (event as CloseEvent | undefined)?.code;
@@ -186,6 +191,10 @@ const authLink = onError(({ graphQLErrors, operation }) => {
   ) {
     void resetSession();
   }
+  // The server refused a message send or a reaction because this tab is out of date (its schema
+  // changed with the encryption release): the "Please reload" banner, exactly as for a media
+  // handshake version mismatch (server/src/outdated.ts).
+  noteOutdatedErrors(graphQLErrors);
 });
 
 const transport = split(

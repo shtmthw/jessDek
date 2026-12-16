@@ -68,7 +68,11 @@ describe('attack: a plaintext message, or one without its ciphertext', () => {
     await readyEpoch(alice, chat);
     const old = `mutation($c: ID!) { sendMessage(id: "${newMessageId()}", conversationId: $c, body: "hello") { id } }`;
     const res = await alice.gql(old, { c: chat });
-    expect(res.errors).toBeDefined();
+    // An out-of-date tab is told to reload, not shown the schema's own sentence (outdated.ts): its
+    // old code shows graphQLErrors[0].message verbatim.
+    expect(code(res)).toBe('OUTDATED_CLIENT');
+    expect(res.errors?.[0]?.message).toMatch(/reload/i);
+    expect(res.data?.sendMessage).toBeFalsy();
     expect(await count()).toBe(0);
     // A body next to the sealed fields is refused too: there is no argument for it.
     const both = `mutation($id: ID!, $c: ID!, $b: String!, $s: String!) { sendMessage(id: $id, conversationId: $c, epoch: 1, sealedBody: $b, signature: $s, body: "hello") { id } }`;
@@ -78,7 +82,30 @@ describe('attack: a plaintext message, or one without its ciphertext', () => {
       b: fakeSealed(),
       s: fakeSignature(),
     });
-    expect(res2.errors).toBeDefined();
+    expect(code(res2)).toBe('OUTDATED_CLIENT');
+    expect(await count()).toBe(0);
+  });
+
+  it('fails: a plaintext body in any shape is refused, and nothing is stored', async () => {
+    const { alice, chat } = await quiet();
+    await readyEpoch(alice, chat);
+    const plain = 'the sealed phrase is hunter2';
+    const shapes: Record<string, string> = {
+      'the removed argument': `mutation($c: ID!) { sendMessage(id: "${newMessageId()}", conversationId: $c, body: ${JSON.stringify(plain)}) { id } }`,
+      'under an alias': `mutation($c: ID!) { send: sendMessage(id: "${newMessageId()}", conversationId: $c, body: ${JSON.stringify(plain)}) { id } }`,
+      'beside the sealed fields': `mutation($id: ID!, $c: ID!) { sendMessage(id: $id, conversationId: $c, epoch: 1, sealedBody: "${fakeSealed()}", signature: "${fakeSignature()}", body: ${JSON.stringify(plain)}) { id } }`,
+      'as a field of the answer (an old tab selects `body`)': `mutation($id: ID!, $c: ID!) { sendMessage(id: $id, conversationId: $c, epoch: 1, sealedBody: "${fakeSealed()}", signature: "${fakeSignature()}") { id body } }`,
+      'inside an attachment (an old tab sends `name`)': `mutation($id: ID!, $c: ID!) { sendMessage(id: $id, conversationId: $c, epoch: 1, sealedBody: "${fakeSealed()}", signature: "${fakeSignature()}", attachments: [{ kind: IMAGE, size: 1, sealed: "${fakeSealed()}", name: ${JSON.stringify(plain)} }]) { id } }`,
+    };
+    for (const [name, query] of Object.entries(shapes)) {
+      const res = await alice.gql(query, { id: newMessageId(), c: chat });
+      // Every one fails validation: the schema has nowhere to put a plaintext body, and each is an
+      // out-of-date tab's sendMessage, so each is told to reload.
+      expect(res.errors, name).toBeDefined();
+      expect(code(res), name).toBe('OUTDATED_CLIENT');
+      expect(res.errors?.[0]?.message, name).toMatch(/reload/i);
+      expect(res.data?.sendMessage, name).toBeFalsy();
+    }
     expect(await count()).toBe(0);
   });
 
