@@ -287,11 +287,24 @@ describe('transfer protocol over the post-quantum layer', () => {
   it('still never buffers past the high-water mark', async () => {
     const f = file(6 * 1024 * 1024 + 5);
     const { requestId, expected } = setup(f);
-    const { raw, holder, requester } = await sealedPair();
-    void serve(holder, REQUESTER, requestId);
-    const blob = await fetchOver(requester, { requestId, expected }, getSink(f.digest));
-    expect(blob.size).toBe(f.bytes.length);
-    expect(raw.holder.maxBuffered).toBeGreaterThan(1024 * 1024);
-    expect(raw.holder.maxBuffered).toBeLessThanOrEqual(HIGH_WATER + raw.holder.maxMessageSize);
+    // A metered pipe: the holder gets 64 KiB every 10 ms, so it must stop at the high-water
+    // mark and wait. Without this, a fast CI event loop could drain the raw pipe quickly enough
+    // that it never built up, though the sealed channel was at the mark (a flaky lower bound).
+    const raw = pair({ metered: true });
+    const stop = setInterval(() => raw.take(64 * 1024), 10);
+    try {
+      const auths = handshakeAuths({ requestId: 'req-1' });
+      const [holder, requester] = await Promise.all([
+        secureChannel(raw.holder, 'holder', auths.holder),
+        secureChannel(raw.requester, 'requester', auths.requester),
+      ]);
+      void serve(holder, REQUESTER, requestId);
+      const blob = await fetchOver(requester, { requestId, expected }, getSink(f.digest));
+      expect(blob.size).toBe(f.bytes.length);
+      expect(raw.holder.maxBuffered).toBeGreaterThan(1024 * 1024);
+      expect(raw.holder.maxBuffered).toBeLessThanOrEqual(HIGH_WATER + raw.holder.maxMessageSize);
+    } finally {
+      clearInterval(stop);
+    }
   }, 30_000);
 });
