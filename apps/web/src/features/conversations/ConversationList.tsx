@@ -18,7 +18,7 @@ import { cn } from '@/lib/cn';
 import { useTray } from '@/features/media/trayStore';
 import type { Shown } from '@/features/messages/open';
 import { unreadableText } from '@/features/messages/unreadable';
-import { useShown } from '@/features/messages/useShown';
+import { useShown, useShownReactions } from '@/features/messages/useShown';
 import { useDraft } from '@/lib/drafts';
 import { CONVERSATIONS, type Conversation } from '@/lib/gql';
 import { SEARCH_ID } from '@/lib/keys';
@@ -59,6 +59,8 @@ function MediaPreview({
 interface Opened {
   last?: Shown;
   reacted?: Shown;
+  /** The emoji of `lastReaction`, once it has been opened as a reaction to its message. */
+  emoji?: string;
 }
 
 function preview(c: Conversation, viewerId: string, opened: Opened): React.ReactNode {
@@ -70,6 +72,7 @@ function preview(c: Conversation, viewerId: string, opened: Opened): React.React
     c.lastReaction,
     c.lastMessage,
     viewerId,
+    opened.emoji,
     opened.reacted?.ok ? opened.reacted.text : undefined,
   );
   if (reacted) return reacted;
@@ -122,7 +125,17 @@ function Preview({ c, active }: { c: Conversation; active: boolean }) {
   // The last message and the one a reaction was on are read through open.ts, like any message.
   const last = useShown(c.id, c.lastMessage);
   const reactedTo = useShown(c.id, c.lastReaction?.message);
-  let content: React.ReactNode = preview(c, viewer.id, { last, reacted: reactedTo });
+  // The reaction itself is sealed too: opened as a reaction to its message. Until it opens (or if it
+  // can't), the line falls back to the last message's.
+  const lastReaction = c.lastReaction;
+  const reactions = useMemo(() => (lastReaction ? [lastReaction] : undefined), [lastReaction]);
+  const reactionShown = useShownReactions(c.id, lastReaction?.message.id ?? '', reactions);
+  const shownReaction = lastReaction ? reactionShown.get(lastReaction.id) : undefined;
+  let content: React.ReactNode = preview(c, viewer.id, {
+    last,
+    reacted: reactedTo,
+    emoji: shownReaction?.ok ? shownReaction.emoji : undefined,
+  });
   if (typing.length > 0) {
     key = 'typing';
     content = (

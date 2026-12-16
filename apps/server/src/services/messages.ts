@@ -48,7 +48,7 @@ export const MAX_SEALED_DETAILS_BYTES = SEALED_OVERHEAD + 4 * 1024;
 const sealedLength = (max: number) => ({
   ok: (n: number) => n >= MIN_SEALED_BYTES && n <= max && (n - SEALED_OVERHEAD) % PAD_STEP === 0,
 });
-const epochSchema = z.number().int().min(1).max(0xffffffff);
+export const epochSchema = z.number().int().min(1).max(0xffffffff);
 const mb = (bytes: number) => Math.round(bytes / 1024 / 1024);
 
 const sizeOf = (max: number, what: string) =>
@@ -91,7 +91,7 @@ const toRow = (a: AttachmentInput, position: number) => ({
   ),
 });
 
-const sameBytes = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
+export const sameBytes = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
 
 // 30 messages per 10 seconds per user; typing pings are cheaper but still bounded.
 export const sendLimiter = new RateLimiter(30, 10_000);
@@ -201,6 +201,42 @@ async function alreadySent(id: string, sent: Sent): Promise<MessageWithSender | 
   return stored;
 }
 
+/**
+ * The key a member may send under in a chat right now (messages, and reactions since step 8): their
+ * own epoch `epoch` for this chat, made by one of their devices, with every envelope in (ready),
+ * sealed to `deviceId` (the session's own) too, and their latest ready one. Looked up by the session
+ * user, so nobody names another member's key. Throws otherwise; an older key than the latest is
+ * `CONFLICT` with reason `STALE_EPOCH`, and the browser seals again under the newer one.
+ */
+export async function sendingKey(
+  userId: string,
+  conversationId: string,
+  epoch: number,
+  deviceId: string,
+): Promise<{ id: string }> {
+  const key = await prisma.keyEpoch.findUnique({
+    where: { conversationId_userId_number: { conversationId, userId, number: epoch } },
+    select: { id: true, readyAt: true, recipientDeviceIds: true },
+  });
+  if (!key) throw fail('BAD_USER_INPUT', 'That isn’t your key for this chat', { field: 'epoch' });
+  if (!key.readyAt) throw fail('BAD_USER_INPUT', 'That key isn’t ready yet', { field: 'epoch' });
+  if (!key.recipientDeviceIds.includes(deviceId))
+    throw fail('BAD_USER_INPUT', 'This browser doesn’t have that key', { field: 'epoch' });
+  // Only the sender's latest ready key (step 7): once a newer one is ready (someone left, a device
+  // was removed, the old one ran out), nothing more goes under the old one, which a removed device
+  // may hold. The sending browser seals the message again under the newer key, under the same id.
+  const newer = await prisma.keyEpoch.findFirst({
+    where: { conversationId, userId, number: { gt: epoch }, readyAt: { not: null } },
+    select: { id: true },
+  });
+  if (newer)
+    throw fail('CONFLICT', 'There’s a newer key for this chat. Try again', {
+      field: 'epoch',
+      reason: 'STALE_EPOCH',
+    });
+  return { id: key.id };
+}
+
 export async function sendMessage(
   userId: string,
   sessionId: string,
@@ -300,28 +336,8 @@ export async function sendMessage(
         field: 'replyToId',
       });
   }
-  // The sender's own key for this chat: made by one of their devices, with every envelope in, and
-  // sealed to this device too. Looked up by the session user, so nobody names another member's.
-  const key = await prisma.keyEpoch.findUnique({
-    where: { conversationId_userId_number: { conversationId, userId, number: epoch } },
-    select: { id: true, readyAt: true, recipientDeviceIds: true },
-  });
-  if (!key) throw fail('BAD_USER_INPUT', 'That isn’t your key for this chat', { field: 'epoch' });
-  if (!key.readyAt) throw fail('BAD_USER_INPUT', 'That key isn’t ready yet', { field: 'epoch' });
-  if (!key.recipientDeviceIds.includes(deviceId))
-    throw fail('BAD_USER_INPUT', 'This browser doesn’t have that key', { field: 'epoch' });
-  // Only the sender's latest ready key (step 7): once a newer one is ready (someone left, a device
-  // was removed, the old one ran out), nothing more goes under the old one, which a removed device
-  // may hold. The sending browser seals the message again under the newer key, under the same id.
-  const newer = await prisma.keyEpoch.findFirst({
-    where: { conversationId, userId, number: { gt: epoch }, readyAt: { not: null } },
-    select: { id: true },
-  });
-  if (newer)
-    throw fail('CONFLICT', 'There’s a newer key for this chat. Try again', {
-      field: 'epoch',
-      reason: 'STALE_EPOCH',
-    });
+  // The sender's own key for this chat, ready, sealed to this device, and their latest.
+  const key = await sendingKey(userId, conversationId, epoch, deviceId);
   if (!sendLimiter.allow(userId)) throw fail('RATE_LIMITED', 'You’re sending messages too fast');
   sendLimiter.hit(userId);
 

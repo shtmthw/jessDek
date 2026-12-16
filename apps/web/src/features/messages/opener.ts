@@ -1,8 +1,10 @@
-import type { Job, Reply } from './openWorker';
+import type { Job } from './openJobs';
+import type { Reply } from './openWorker';
+import type { ReactionWhere, SealedReaction } from './reactionSeal';
 import type { MessageWhere, OpenedMessage, OpenFailure, SealedMessage } from './seal';
 
 /**
- * Checking and opening stored messages off the main thread (openWorker.ts). Without Worker support
+ * Checking and opening stored messages and reactions off the main thread (openWorker.ts). Without Worker support
  * (jsdom tests, very old browsers), or if the worker can't load, the same code runs on this thread.
  * Both ends throw an `OpenError`'s code back as a rejection with that `code`.
  */
@@ -48,14 +50,9 @@ function getWorker(): Worker | null {
 }
 
 async function inThread(job: Job): Promise<unknown> {
-  const { OpenError, openVerified, verifyMessage } = await import('./seal');
+  const [{ OpenError }, { runJob }] = await Promise.all([import('./seal'), import('./openJobs')]);
   try {
-    if (job.op === 'verify') return void verifyMessage(job.where, job.stored, job.senderKey);
-    try {
-      return await openVerified(job.where, job.stored, job.epochKey);
-    } finally {
-      job.epochKey.fill(0);
-    }
+    return await runJob(job);
   } catch (err) {
     throw new OpenRefused(err instanceof OpenError ? err.code : 'OPEN');
   }
@@ -86,6 +83,20 @@ export const open = (
   stored: SealedMessage,
   epochKey: Uint8Array,
 ): Promise<OpenedMessage> => run({ op: 'open', where, stored, epochKey: epochKey.slice() });
+
+/** Rejects with `OpenRefused('UNTRUSTED' | 'SIGNATURE')` unless the reactor is trusted and signed it. */
+export const verifyReaction = (
+  where: ReactionWhere,
+  stored: SealedReaction,
+  senderKey: Uint8Array | null,
+): Promise<void> => run({ op: 'verifyReaction', where, stored, senderKey });
+
+/** Opens a reaction `verifyReaction` accepted, to the padded field inside (not yet checked). */
+export const openReaction = (
+  where: ReactionWhere,
+  stored: SealedReaction,
+  epochKey: Uint8Array,
+): Promise<string> => run({ op: 'openReaction', where, stored, epochKey: epochKey.slice() });
 
 /** Starts loading the suite and the worker, so the first chat opens without waiting for either. */
 export function preload(): void {

@@ -11,8 +11,11 @@ import {
   connect,
   ensureDevice,
   fakeSealed,
+  fakeSealedEmoji,
   fakeSignature,
+  type GqlResult,
   groupWith,
+  newReactionId,
   newApp,
   photoFile,
   resetDb,
@@ -695,8 +698,9 @@ describe('media metadata', () => {
     const models = Prisma.dmmf.datamodel.models;
     // The only bytes the server keeps are each device's public keys (2592-byte signing key,
     // 1665-byte KEM key) and the 4627-byte signature over its KEM key, the epoch keys' signed
-    // announcements and envelopes, and the sealed messages: a body and its signature, and each
-    // file's sealed details (CRYPTO.md §3). It can open none of them, and never media.
+    // announcements and envelopes, the sealed messages (a body and its signature, and each file's
+    // sealed details), and the sealed reactions (the emoji and its signature) (CRYPTO.md §3). It can
+    // open none of them, and never media.
     const bytes = models.flatMap((m) =>
       m.fields.filter((f) => f.type === 'Bytes').map((f) => `${m.name}.${f.name}`),
     );
@@ -706,6 +710,8 @@ describe('media metadata', () => {
       'Device.kemSignature',
       'Message.sealedBody',
       'Message.signature',
+      'Reaction.sealedEmoji',
+      'Reaction.signature',
       'Attachment.sealed',
       'KeyEpoch.announcement',
       'KeyEpoch.signature',
@@ -738,6 +744,26 @@ describe('media metadata', () => {
         'senderDeviceId',
         'senderId',
         'signature',
+      ].sort(),
+    );
+    // A reaction keeps who, which message, which device and key, and when, plus its two byte
+    // columns: no emoji.
+    const reaction = models.find((m) => m.name === 'Reaction')!;
+    expect(reaction.fields.map((f) => f.name).sort()).toEqual(
+      [
+        'createdAt',
+        'device',
+        'deviceId',
+        'epoch',
+        'epochId',
+        'message',
+        'messageId',
+        'reactionId',
+        'sealedEmoji',
+        'signature',
+        'updatedAt',
+        'user',
+        'userId',
       ].sort(),
     );
   });
@@ -902,10 +928,19 @@ describe('blocking, muting and removing', () => {
 });
 
 describe('replies and reactions', () => {
-  const REACT = `mutation($m: ID!, $e: String) {
-    react(messageId: $m, emoji: $e) { id reactions { emoji reactedAt user { username } } }
-  }`;
-  const LIST = `{ conversations { id unreadCount lastReaction { emoji user { username } message { id } } } }`;
+  const LIST = `{ conversations { id unreadCount lastReaction { id sealedEmoji user { username } message { id } } } }`;
+  const reactions = (res: GqlResult) => {
+    if (res.errors) throw new Error(res.errors[0]!.message);
+    return res.data!.react.reactions as {
+      id: string;
+      deviceId: string;
+      epoch: number;
+      sealedEmoji: string;
+      signature: string;
+      reactedAt: string;
+      user: { username: string };
+    }[];
+  };
 
   /** alice, bob and carol in a group, with one message from each of alice and bob. */
   async function group() {
@@ -926,7 +961,7 @@ describe('replies and reactions', () => {
     // The quoted message comes with its own sealed body, signature and key: the receiver opens it
     // like any other message.
     const page = await b.gql(
-      `query($c: ID!) { messages(conversationId: $c) { messages { id replyTo { id epoch sealedBody signature senderDeviceId sender { username } } reactions { emoji } } } }`,
+      `query($c: ID!) { messages(conversationId: $c) { messages { id replyTo { id epoch sealedBody signature senderDeviceId sender { username } } reactions { id } } } }`,
       { c: g.id },
     );
     const list = page.data!.messages.messages;
@@ -955,53 +990,54 @@ describe('replies and reactions', () => {
     expect(res.errors![0]!.message).toBe('You can only reply to a message in this chat');
   });
 
-  it('keeps one reaction per person: set, change, same again is a no-op, null removes', async () => {
-    const { a, b, fromAlice } = await group();
-    const set = await b.gql(REACT, { m: fromAlice.id, e: '❤️' });
-    expect(set.data!.react.reactions).toMatchObject([{ emoji: '❤️', user: { username: 'bob' } }]);
-    const firstAt = set.data!.react.reactions[0].reactedAt;
+  it('keeps one sealed reaction per person: set, change, same again is a no-op, null removes', async () => {
+    const { a, b, g, fromAlice } = await group();
+    const first = {
+      id: newReactionId(),
+      sealedEmoji: fakeSealedEmoji(),
+      signature: fakeSignature(),
+    };
+    const set = reactions(await b.react(g.id, fromAlice.id, first));
+    expect(set).toEqual([
+      {
+        ...first,
+        deviceId: await ensureDevice(b),
+        epoch: 1,
+        reactedAt: expect.any(String),
+        user: { username: 'bob' },
+      },
+    ]);
+    const firstAt = set[0]!.reactedAt;
 
-    await a.gql(REACT, { m: fromAlice.id, e: '😂' });
+    reactions(await a.react(g.id, fromAlice.id));
     await new Promise((r) => setTimeout(r, 5));
-    const changed = await b.gql(REACT, { m: fromAlice.id, e: '👍🏽' });
-    // In the order people first reacted, so changing an emoji doesn't move you.
-    expect(changed.data!.react.reactions.map((r: { emoji: string }) => r.emoji)).toEqual([
-      '👍🏽',
-      '😂',
-    ]);
-    expect(changed.data!.react.reactions[0].reactedAt > firstAt).toBe(true);
+    const next = {
+      id: newReactionId(),
+      sealedEmoji: fakeSealedEmoji(),
+      signature: fakeSignature(),
+    };
+    const changed = reactions(await b.react(g.id, fromAlice.id, next));
+    // In the order people first reacted, so changing a reaction doesn't move you.
+    expect(changed.map((r) => r.user.username)).toEqual(['bob', 'alice']);
+    expect(changed[0]).toMatchObject(next);
+    expect(changed[0]!.reactedAt > firstAt).toBe(true);
 
-    const same = await b.gql(REACT, { m: fromAlice.id, e: '👍🏽' });
-    expect(same.data!.react.reactions[0].reactedAt).toBe(
-      changed.data!.react.reactions[0].reactedAt,
-    );
+    // The same reaction again (a retry) changes nothing.
+    const same = reactions(await b.react(g.id, fromAlice.id, next));
+    expect(same[0]!.reactedAt).toBe(changed[0]!.reactedAt);
 
-    const removed = await b.gql(REACT, { m: fromAlice.id, e: null });
-    expect(removed.data!.react.reactions).toMatchObject([
-      { emoji: '😂', user: { username: 'alice' } },
-    ]);
+    const removed = reactions(await b.react(g.id, fromAlice.id, null));
+    expect(removed.map((r) => r.user.username)).toEqual(['alice']);
     // Removing a reaction you don't have is harmless.
-    const again = await b.gql(REACT, { m: fromAlice.id, e: null });
+    const again = await b.react(g.id, fromAlice.id, null);
     expect(again.errors).toBeUndefined();
   });
 
-  it('accepts only a single emoji', async () => {
-    const { b, fromAlice } = await group();
-    for (const e of ['a', '❤️❤️', '', '❤', 'x'.repeat(65), '🙂 ']) {
-      const res = await b.gql(REACT, { m: fromAlice.id, e });
-      expect(res.errors?.[0]?.extensions?.code, JSON.stringify(e)).toBe('BAD_USER_INPUT');
-    }
-    for (const e of ['👨‍👩‍👧', '🇮🇳', '1️⃣']) {
-      const res = await b.gql(REACT, { m: fromAlice.id, e });
-      expect(res.errors, e).toBeUndefined();
-    }
-  });
-
   it('keeps reactions to members, and out of blocked direct chats', async () => {
-    const { fromAlice } = await group();
+    const { g, fromAlice } = await group();
     const stranger = new Client(app);
     await signUp(stranger, 'mallory');
-    const res = await stranger.gql(REACT, { m: fromAlice.id, e: '❤️' });
+    const res = await stranger.react(g.id, fromAlice.id, { epoch: 1 });
     expect(res.errors![0]!.extensions!.code).toBe('NOT_FOUND');
 
     const { a, b } = await twoUsersIn('fay', 'gus');
@@ -1009,19 +1045,19 @@ describe('replies and reactions', () => {
     const msg = sentOk(await a.send(conv.id));
     const gus = (await b.gql(`{ me { id } }`)).data!.me.id;
     await a.gql(`mutation($u: ID!) { blockUser(userId: $u) { id } }`, { u: gus });
-    const blocked = await b.gql(REACT, { m: msg.id, e: '❤️' });
+    const blocked = await b.react(conv.id, msg.id, { epoch: 1 });
     expect(blocked.errors![0]!.extensions!.code).toBe('FORBIDDEN');
-    const blocker = await a.gql(REACT, { m: msg.id, e: '❤️' });
+    const blocker = await a.react(conv.id, msg.id);
     expect(blocker.errors![0]!.extensions!.code).toBe('FORBIDDEN');
   });
 
   it('rate limits reaction changes', async () => {
-    const { b, fromAlice } = await group();
+    const { b, g, fromAlice } = await group();
     for (let i = 0; i < 40; i++) {
-      const res = await b.gql(REACT, { m: fromAlice.id, e: i % 2 ? '❤️' : '👍' });
+      const res = await b.react(g.id, fromAlice.id);
       expect(res.errors).toBeUndefined();
     }
-    const limited = await b.gql(REACT, { m: fromAlice.id, e: '😂' });
+    const limited = await b.react(g.id, fromAlice.id);
     expect(limited.errors![0]!.extensions!.code).toBe('RATE_LIMITED');
   });
 
@@ -1030,13 +1066,15 @@ describe('replies and reactions', () => {
     const listOf = async (client: Client) =>
       (await client.gql(LIST)).data!.conversations.find((x: { id: string }) => x.id === g.id);
 
-    await c.gql(REACT, { m: fromAlice.id, e: '😮' });
+    const made = reactions(await c.react(g.id, fromAlice.id))[0]!;
+    // Sealed, like the reaction itself: the browser opens it.
     expect((await listOf(c)).lastReaction).toEqual({
-      emoji: '😮',
+      id: made.id,
+      sealedEmoji: made.sealedEmoji,
       user: { username: 'carol' },
       message: { id: fromAlice.id },
     });
-    expect((await listOf(a)).lastReaction).toMatchObject({ emoji: '😮' });
+    expect((await listOf(a)).lastReaction).toMatchObject({ id: made.id });
     expect((await listOf(b)).lastReaction).toBeNull();
 
     await b.send(g.id);
@@ -1050,8 +1088,8 @@ describe('replies and reactions', () => {
     await connect(b, a);
     await a.gql(`mutation($c: ID!) { markRead(conversationId: $c) { id } }`, { c: g.id });
     const before = (await a.gql(LIST)).data!.conversations;
-    await b.gql(REACT, { m: fromBob.id, e: '❤️' }); // bob on his own message
-    await b.gql(REACT, { m: fromBob.id, e: '😂' });
+    reactions(await b.react(g.id, fromBob.id)); // bob on his own message
+    reactions(await b.react(g.id, fromBob.id));
     const after = (await a.gql(LIST)).data!.conversations;
     expect(after.map((x: { id: string }) => x.id)).toEqual(before.map((x: { id: string }) => x.id));
     expect(after.find((x: { id: string }) => x.id === g.id).unreadCount).toBe(0);

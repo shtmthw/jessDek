@@ -46,7 +46,11 @@ const message: Message = {
 
 const heart: Reaction = {
   __typename: 'Reaction',
-  emoji: '❤️',
+  id: 'r_heart',
+  deviceId: 'd2',
+  epoch: 1,
+  sealedEmoji: 'c2VhbGVkLWVtb2pp',
+  signature: 'c2lnbmVk',
   reactedAt: '2026-11-19T10:01:00.000Z',
   user: { __typename: 'User', id: 'alice', displayName: 'Alice' },
 };
@@ -69,7 +73,7 @@ describe('live event cache updates', () => {
       fragment: MESSAGE_FIELDS,
       fragmentName: 'MessageFields',
     });
-    expect(read?.reactions.map((r) => r.emoji)).toEqual(['❤️']);
+    expect(read?.reactions.map((r) => r.id)).toEqual(['r_heart']);
     expect(read?.sealedBody).toBe('c2VhbGVk'); // the rest of the message is untouched
 
     applyReactions(client, { id: 'm1', reactions: [] });

@@ -35,7 +35,7 @@ import { MediaBubble } from './media/MediaBubble';
 import { ScrollRootContext } from './media/ScrollRoot';
 import { EmojiPickerDialog } from './reactions/EmojiPickerDialog';
 import { ReactionChips } from './reactions/ReactionChips';
-import { myReaction } from './reactions/reactions';
+import { currentReaction } from './reactions/useOpenedReactions';
 import { ReactionsDialog } from './reactions/ReactionsDialog';
 import { ReplyQuote } from './replies/ReplyQuote';
 import { TypingBubble } from './TypingBubble';
@@ -437,7 +437,8 @@ const MessageRow = memo(function MessageRow({
               />
             )}
             <ReactionChips
-              reactions={message.reactions}
+              conversationId={conversationId}
+              message={{ id: serverId ?? message.id, reactions: message.reactions }}
               viewerId={actions.viewerId}
               mine={mine}
               onOpen={() => actions.onOpenReactions(message)}
@@ -634,6 +635,13 @@ export function MessageList({
     }),
     [canAct, viewerId, replyFrom, jumpTo],
   );
+
+  /** A message on screen by its display key, as reactions see it (confirmed messages only). */
+  function reactable(key: string | null) {
+    const m = byKey(key);
+    const id = m ? serverIdOf(m) : null;
+    return m && id ? { id, reactions: m.reactions } : undefined;
+  }
 
   /** React to a message on screen by its display key. */
   function reactTo(key: string, emoji: string | null) {
@@ -1059,7 +1067,7 @@ export function MessageList({
             key={menu.key}
             request={menu.request}
             mine={byKey(menu.key)!.sender.id === viewerId}
-            current={myReaction(byKey(menu.key)!.reactions, viewerId)}
+            current={currentReaction(conversationId, reactable(menu.key), viewerId)}
             canCopy={Boolean(byKey(menu.key)!.body.trim())}
             onClose={closeMenu}
             onReact={(emoji) => {
@@ -1085,14 +1093,15 @@ export function MessageList({
       <EmojiPickerDialog
         open={pickerFor !== null && Boolean(byKey(pickerFor))}
         onOpenChange={(open) => !open && setPickerFor(null)}
-        current={myReaction(byKey(pickerFor)?.reactions, viewerId)}
+        current={currentReaction(conversationId, reactable(pickerFor), viewerId)}
         onPick={(emoji) => pickerFor && reactTo(pickerFor, emoji)}
       />
 
       <ReactionsDialog
         open={reactionsFor !== null && (byKey(reactionsFor)?.reactions?.length ?? 0) > 0}
         onOpenChange={(open) => !open && setReactionsFor(null)}
-        reactions={byKey(reactionsFor)?.reactions ?? []}
+        conversationId={conversationId}
+        message={reactable(reactionsFor)}
         viewerId={viewerId}
         members={members}
         onRemoveMine={() => reactionsFor && reactTo(reactionsFor, null)}

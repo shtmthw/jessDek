@@ -11,8 +11,12 @@ import {
   Client,
   RESPOND_TO_INVITE,
   connect,
+  ensureDevice,
+  fakeSealedEmoji,
+  fakeSignature,
   groupWith,
   newApp,
+  newReactionId,
   photoFile,
   registerDevice,
   resetDb,
@@ -54,7 +58,7 @@ const EVENTS = `subscription { events {
   ... on MediaRequested { requestId conversationId attachmentId part fromUserId fromPeerId fromDeviceId }
   ... on MediaSignal { requestId type payload fromUserId fromPeerId fromDeviceId }
   ... on UserUpdated { user { username displayName avatarColor avatar } }
-  ... on ReactionChanged { conversationId message { id reactions { emoji user { username } } } }
+  ... on ReactionChanged { conversationId message { id reactions { id deviceId epoch sealedEmoji signature user { username } } } }
   ... on InviteChanged { conversationId invite { name invitedBy { username } members { username } } }
   ... on RequestAnswered { conversationId kind groupName user { username } accepted }
 } }`;
@@ -288,20 +292,31 @@ describe('realtime events', () => {
     const spy = listen(eve.cookie);
     await settle();
 
-    await b.gql(`mutation($m: ID!) { react(messageId: $m, emoji: "👍") { id } }`, { m: msg.id });
+    const sealed = {
+      id: newReactionId(),
+      sealedEmoji: fakeSealedEmoji(),
+      signature: fakeSignature(),
+    };
+    expect((await b.react(g.id, msg.id, sealed)).errors).toBeUndefined();
     for (const peer of [alice, bob, carolTab])
       await until(() => types(peer, 'ReactionChanged').length === 1);
     expect(types(carolTab, 'ReactionChanged')[0]).toEqual({
       __typename: 'ReactionChanged',
       conversationId: g.id,
-      message: { id: msg.id, reactions: [{ emoji: '👍', user: { username: 'bob' } }] },
+      // Sealed: what the server relays is what it stored, never an emoji.
+      message: {
+        id: msg.id,
+        reactions: [
+          { ...sealed, deviceId: await ensureDevice(b), epoch: 1, user: { username: 'bob' } },
+        ],
+      },
     });
     // The chat-list line can only change for bob (reactor) and alice (author).
     await until(() => types(alice, 'ConversationUpdated').length === 1);
     await until(() => types(bob, 'ConversationUpdated').length === 1);
 
-    // Setting the same emoji again changes nothing and sends nothing.
-    await b.gql(`mutation($m: ID!) { react(messageId: $m, emoji: "👍") { id } }`, { m: msg.id });
+    // The same reaction again changes nothing and sends nothing.
+    expect((await b.react(g.id, msg.id, sealed)).errors).toBeUndefined();
     await settle();
     expect(types(alice, 'ReactionChanged')).toHaveLength(1);
     expect(types(carolTab, 'ConversationUpdated')).toEqual([]);

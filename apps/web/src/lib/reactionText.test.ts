@@ -22,16 +22,22 @@ const file = (kind: 'IMAGE' | 'VIDEO') => ({
   sealed: 'AAAA',
 });
 const reaction = (over: Partial<ReactionPreview> = {}): ReactionPreview => ({
-  emoji: '❤️',
+  id: 'r_1',
+  deviceId: 'd2',
+  epoch: 1,
+  sealedEmoji: 'AAAA',
+  signature: 'AAAA',
   reactedAt: '2026-11-19T10:00:00.000Z',
   user: { id: 'bob', displayName: 'Bob Carter' },
   message: sealed(),
   ...over,
 });
 
+const HEART = '❤️';
+
 describe('reactionPreviewText', () => {
   it('names who reacted, with the emoji and a quote', () => {
-    expect(reactionPreviewText(reaction(), null, 'alice', 'see you at 7')).toBe(
+    expect(reactionPreviewText(reaction(), null, 'alice', HEART, 'see you at 7')).toBe(
       'Bob reacted ❤️ to “see you at 7”',
     );
     expect(
@@ -39,6 +45,7 @@ describe('reactionPreviewText', () => {
         reaction({ user: { id: 'alice', displayName: 'Alice' } }),
         null,
         'alice',
+        HEART,
         'see you at 7',
       ),
     ).toBe('You reacted ❤️ to “see you at 7”');
@@ -49,6 +56,7 @@ describe('reactionPreviewText', () => {
       reaction(),
       null,
       'alice',
+      HEART,
       'this   is a\nvery long message that goes on and on and on',
     )!;
     expect(text).toBe('Bob reacted ❤️ to “this is a very long message that goes…”');
@@ -57,23 +65,35 @@ describe('reactionPreviewText', () => {
   it('describes media without a caption', () => {
     const media = (kind: 'IMAGE' | 'VIDEO' | null) =>
       reaction({ message: sealed(kind ? [file(kind)] : []) });
-    expect(reactionPreviewText(media('IMAGE'), null, 'alice')).toBe('Bob reacted ❤️ to a photo');
-    expect(reactionPreviewText(media('VIDEO'), null, 'alice')).toBe('Bob reacted ❤️ to a video');
-    expect(reactionPreviewText(media(null), null, 'alice')).toBe('Bob reacted ❤️ to a message');
+    expect(reactionPreviewText(media('IMAGE'), null, 'alice', HEART)).toBe(
+      'Bob reacted ❤️ to a photo',
+    );
+    expect(reactionPreviewText(media('VIDEO'), null, 'alice', HEART)).toBe(
+      'Bob reacted ❤️ to a video',
+    );
+    expect(reactionPreviewText(media(null), null, 'alice', HEART)).toBe(
+      'Bob reacted ❤️ to a message',
+    );
   });
 
   it('says nothing about the text until the message is opened', () => {
     // Step 5: the server holds only the sealed body; step 6 passes the opened text in.
-    expect(reactionPreviewText(reaction(), null, 'alice')).toBe('Bob reacted ❤️ to a message');
+    expect(reactionPreviewText(reaction(), null, 'alice', HEART)).toBe(
+      'Bob reacted ❤️ to a message',
+    );
+  });
+
+  it('says nothing when the reaction can’t be opened here', () => {
+    expect(reactionPreviewText(reaction(), null, 'alice', undefined, 'see you at 7')).toBeNull();
   });
 
   it('says nothing without a reaction, or once a newer message has arrived', () => {
-    expect(reactionPreviewText(null, null, 'alice')).toBeNull();
+    expect(reactionPreviewText(null, null, 'alice', HEART)).toBeNull();
     expect(
-      reactionPreviewText(reaction(), { createdAt: '2026-11-19T10:00:01.000Z' }, 'alice'),
+      reactionPreviewText(reaction(), { createdAt: '2026-11-19T10:00:01.000Z' }, 'alice', HEART),
     ).toBeNull();
     expect(
-      reactionPreviewText(reaction(), { createdAt: '2026-11-19T09:59:59.000Z' }, 'alice'),
+      reactionPreviewText(reaction(), { createdAt: '2026-11-19T09:59:59.000Z' }, 'alice', HEART),
     ).not.toBeNull();
   });
 });

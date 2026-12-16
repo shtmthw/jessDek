@@ -54,10 +54,12 @@ WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.t
                     'src/features/messages/openWorker.test.ts',
                     'src/features/messages/send.test.ts',
                     'src/features/messages/files.test.ts',
-                    'src/features/messages/rules.test.ts'])
+                    'src/features/messages/rules.test.ts',
+                    'src/features/messages/reactions.attacks.test.ts'])
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
                           'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts',
-                          'test/epochs.attacks.test.ts', 'test/messages.attacks.test.ts'])
+                          'test/epochs.attacks.test.ts', 'test/messages.attacks.test.ts',
+                          'test/reactions.attacks.test.ts'])
 
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
@@ -84,6 +86,10 @@ PAYLOAD = 'apps/web/src/features/messages/payload.ts'
 OPEN = 'apps/web/src/features/messages/open.ts'
 OPENER = 'apps/web/src/features/messages/opener.ts'
 OPEN_WORKER = 'apps/web/src/features/messages/openWorker.ts'
+OPEN_JOBS = 'apps/web/src/features/messages/openJobs.ts'
+REACTION_SEAL = 'apps/web/src/features/messages/reactionSeal.ts'
+SEND_REACTION = 'apps/web/src/features/messages/sendReaction.ts'
+SERVER_REACTIONS = 'apps/server/src/services/reactions.ts'
 FILES = 'apps/web/src/features/messages/files.ts'
 SEND = 'apps/web/src/features/messages/send.ts'
 RULES = 'apps/web/src/features/messages/rules.ts'
@@ -354,8 +360,7 @@ MUTATIONS = [
     ('Epochs: the maker is looked up under the owner the server claims', WEB, [
         (EPOCHS, '    await historyKeyFor(ownerId, row.creatorDeviceId),', '    await historyKeyFor(row.userId, row.creatorDeviceId),')]),
     ('Epochs: an epoch is sent under whatever devices it was sealed to', WEB, [
-        (EPOCHS, 'if (current && sameRecipients(current.recipients, recipients)) return current;',
-         'if (current) return (void sameRecipients, current);')]),
+        (EPOCHS, '    sameRecipients(epoch.recipients, recipients) &&\n', '    (void sameRecipients, true) &&\n')]),
     # Epoch keys: the server's checks (test/epochs.attacks.test.ts).
     ('Epochs: any number is accepted', SERVER, [
         (SERVER_EPOCHS, '  if (n !== next) throw notNext(next);', '  void notNext;')]),
@@ -426,18 +431,19 @@ MUTATIONS = [
     ('Open: the signature isn’t checked before a message is opened', WEB, [
         (OPEN, '    await opener.verify(where, stored, senderKey);', '    void opener.verify;')]),
     ('Open: the worker doesn’t check the signature', WEB, [
-        (OPEN_WORKER, '      verifyMessage(job.where, job.stored, job.senderKey);', '      void verifyMessage;')]),
+        (OPEN_JOBS, '      return void verifyMessage(job.where, job.stored, job.senderKey);',
+         '      return void verifyMessage;')]),
     ('Open: the same code on the main thread doesn’t check the signature', WEB, [
-        (OPENER, "    if (job.op === 'verify') return void verifyMessage(job.where, job.stored, job.senderKey);",
-         "    if (job.op === 'verify') return void verifyMessage;")]),
+        (OPENER, '    return await runJob(job);',
+         "    if (job.op === 'verify' || job.op === 'verifyReaction') return;\n    return await runJob(job);")]),
     ('Open: the worker keeps the epoch key it was given', WEB, [
-        (OPEN_WORKER, '        job.epochKey.fill(0);\n', '')]),
+        (OPEN_JOBS, '        job.epochKey.fill(0);\n', '')]),
     ('Open: a device’s messages stay hidden after it is approved', WEB, [
-        (OPEN, "const maySettle = (s: Shown) => !s.ok && s.reason !== 'UNSHOWABLE';",
-         'const maySettle = (_s: Shown) => false;')]),
+        (OPEN, "const maySettle = (s: Answer) => !s.ok && s.reason !== 'UNSHOWABLE';",
+         'const maySettle = (_s: Answer) => false;')]),
     ('Open: a message that can never be valid is looked at again', WEB, [
-        (OPEN, "const maySettle = (s: Shown) => !s.ok && s.reason !== 'UNSHOWABLE';",
-         'const maySettle = (s: Shown) => !s.ok;')]),
+        (OPEN, "const maySettle = (s: Answer) => !s.ok && s.reason !== 'UNSHOWABLE';",
+         'const maySettle = (s: Answer) => !s.ok;')]),
     ('Open: a kept answer is used for a row with another reply link', WEB, [
         (OPEN, "    m.replyToId ?? '',\n", '')]),
     ('Open: a kept answer is used for a row with other sealed bytes', WEB, [
@@ -509,6 +515,65 @@ MUTATIONS = [
     ('Rotation: the server gives a removed device its envelope', SERVER, [
         (SERVER_EPOCHS, "  const device = (await sessionDevice(userId, sessionId)) ?? '';",
          "  const device =\n    (await prisma.device.findFirst({ where: { userId, sessionId }, select: { id: true } }))?.id ??\n    (void sessionDevice, '');")]),
+    # Reactions (CRYPTO.md §3, message encryption step 8): reactions.attacks.test.ts, openWorker.test.ts,
+    # rules.test.ts (web) and the server's reactions.attacks.test.ts.
+    ('Reactions: the key doesn’t name the reaction id (a replay under another id opens)', WEB, [
+        (REACTION_SEAL, '      w.messageId,\n      w.reactionId,\n    ),', '      w.messageId,\n    ),')]),
+    ('Reactions: the signature doesn’t cover the reaction id', WEB, [
+        (REACTION_SEAL, '    w.messageId,\n    w.reactionId,\n    w.reactorId,', '    w.messageId,\n    w.reactorId,')]),
+    ('Reactions: the signature doesn’t cover the message reacted to', WEB, [
+        (REACTION_SEAL, '    w.conversationId,\n    w.messageId,\n    w.reactionId,', '    w.conversationId,\n    w.reactionId,')]),
+    ('Reactions: the signature doesn’t cover the reacting device', WEB, [
+        (REACTION_SEAL, '    w.reactorId,\n    w.deviceId,\n    uint32', '    w.reactorId,\n    uint32')]),
+    ('Reactions: the signature doesn’t cover the sealed emoji', WEB, [
+        (REACTION_SEAL, "    uint32(w.epoch, 'epoch'),\n    sealedEmoji,\n  );", "    uint32(w.epoch, 'epoch'),\n  );")]),
+    ('Reactions: the AAD doesn’t name the reacting device', WEB, [
+        (REACTION_SEAL, '  deviceId: w.deviceId,\n  epoch: w.epoch,\n});', "  deviceId: 'device',\n  epoch: w.epoch,\n});")]),
+    ('Reactions: a reaction is sealed and opened as another field (body)', WEB, [
+        (REACTION_SEAL, "aadPlace(where), 'reaction', 0, encodeReaction(emoji)", "aadPlace(where), 'body', 0, encodeReaction(emoji)"),
+        (REACTION_SEAL, "aadPlace(where), 'reaction', 0, stored.sealedEmoji", "aadPlace(where), 'body', 0, stored.sealedEmoji")]),
+    ('Reactions: the signature isn’t checked before a reaction is opened', WEB, [
+        (OPEN, '    await opener.verifyReaction(where, stored, reactorKey);', '    void opener.verifyReaction;')]),
+    ('Reactions: the worker doesn’t check a reaction’s signature', WEB, [
+        (OPEN_JOBS, '      return void verifyReaction(job.where, job.stored, job.senderKey);',
+         '      return void verifyReaction;')]),
+    ('Reactions: a pending or untrusted device’s reaction is opened anyway', WEB, [
+        (OPEN, "  if (typeof reactorKey === 'string') return refused(reactorKey);\n", '')]),
+    ('Reactions: what opens isn’t checked to be one emoji', WEB, [
+        (OPEN, '    return { ok: true, emoji: checkEmoji(emoji) };', '    return { ok: true, emoji };')]),
+    ('Reactions: a kept answer is used for a row with other sealed bytes', WEB, [
+        (OPEN, '  [messageId, r.user.id, r.deviceId, r.epoch, r.signature, r.sealedEmoji].join', '  [messageId, r.user.id, r.deviceId, r.epoch].join')]),
+    ('Reactions: a reaction goes under a kept key, not the reactor’s current one', WEB, [
+        (SEND_REACTION, '  const epoch = await sendingEpoch(conversationId, { after });',
+         '  const g = globalThis as { keptEpoch?: ReturnType<typeof sendingEpoch> };\n  const epoch = await (g.keptEpoch ??= sendingEpoch(conversationId, { after }));')]),
+    ('Reactions: a reaction refused under a replaced key is sealed under it again', WEB, [
+        (SEND_REACTION, '        after = fields.epoch;\n', '        void fields;\n')]),
+    ('Reactions: every change of reaction has the same id', WEB, [
+        (SEND_REACTION, '  const id = newReactionId();', "  const id = (void newReactionId, 'r_AAAAAAAAAAAAAAAAAAAAAA');")]),
+    ('Reactions: a reaction is remembered as sent whatever the server stored', WEB, [
+        (SEND_REACTION, '    stored.sealedEmoji !== own.fields.sealedEmoji ||\n', '')]),
+    ('Reactions: the server stores a sealed emoji of any length', SERVER, [
+        (SERVER_REACTIONS, '      { exact: SEALED_EMOJI_BYTES },', '      { max: 1_000_000 },')]),
+    ('Reactions: the server stores a signature of any length', SERVER, [
+        (SERVER_REACTIONS, '      { exact: MESSAGE_SIGNATURE_BYTES },', '      { max: 1_000_000 },')]),
+    ('Reactions: the server takes any reaction id', SERVER, [
+        (SERVER_REACTIONS, "z.string().regex(/^r_[A-Za-z0-9_-]{21}[AQgw]$/, 'Invalid reaction id')", 'z.string()')]),
+    ('Reactions: the reacting device is any device of the user, not the session’s', SERVER, [
+        (SERVER_REACTIONS, '    const deviceId = await sessionDevice(userId, sessionId);',
+         "    const deviceId = (await prisma.device.findFirst({ where: { userId, removedAt: null }, orderBy: { id: 'desc' } }))?.id ?? (void sessionDevice, null);")]),
+    ('Reactions: the server takes any key of the chat, not the reactor’s latest ready one', SERVER, [
+        (SERVER_REACTIONS, '    const key = await sendingKey(userId, conversationId, input.epoch, deviceId);',
+         '    const key = await prisma.keyEpoch.findFirstOrThrow({\n      where: { conversationId, number: input.epoch },\n      select: { id: (void sendingKey, true) },\n    });')]),
+    ('Reactions: the same reaction id may come with another sealed emoji', SERVER, [
+        (SERVER_REACTIONS, '  sameBytes(row.sealedEmoji, sent.sealedEmoji) &&\n', '')]),
+    ('Reactions: the same reaction id may come with another signature', SERVER, [
+        (SERVER_REACTIONS, '  sameBytes(row.signature, sent.signature);', '  (void sameBytes, true);')]),
+    ('Reactions: the same reaction id may come from another device', SERVER, [
+        (SERVER_REACTIONS, '  row.deviceId === sent.deviceId &&\n', '')]),
+    ('Reactions: the same reaction id may come under another key', SERVER, [
+        (SERVER_REACTIONS, '  row.epochId === sent.epochId &&\n', '')]),
+    ('Reactions: a reaction id another reaction has is taken anyway', SERVER, [
+        (SERVER_REACTIONS, '        if (!now || !sameReaction(now, sent))\n', '        if ((void now, false))\n')]),
     ('Media: a request is answered with a file of another chat (already opened)', WEB, [
         (FILES, '  if (known) return known.conversationId === conversationId ? hashOf(known.file, part) : undefined;',
          '  if (known) return hashOf(known.file, part);')]),

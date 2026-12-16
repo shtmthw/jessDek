@@ -282,30 +282,32 @@ async function main() {
     });
     const ids: string[] = [];
     const epochs: Record<string, string> = {};
-    for (const [sender, , ago, extra] of lines) {
-      const replyToId = extra?.replyTo === undefined ? null : ids[extra.replyTo]!;
-      // One stand-in key per speaker per chat, ready, sealed to their own device only.
-      epochs[sender] ??= (
+    // One stand-in key per speaker (or reactor) per chat, ready, sealed to their own device only.
+    const epochOf = async (who: string) =>
+      (epochs[who] ??= (
         await prisma.keyEpoch.create({
           data: {
             conversationId: conv.id,
-            userId: id(sender),
+            userId: id(who),
             number: 1,
-            creatorDeviceId: devices[sender]!,
+            creatorDeviceId: devices[who]!,
             announcement: randomBytes(300),
             signature: randomBytes(4627),
-            recipientDeviceIds: [devices[sender]!],
+            recipientDeviceIds: [devices[who]!],
             readyAt: new Date(),
-            envelopes: { create: { deviceId: devices[sender]!, envelope: randomBytes(1725) } },
+            envelopes: { create: { deviceId: devices[who]!, envelope: randomBytes(1725) } },
           },
         })
-      ).id;
+      ).id);
+    for (const [sender, , ago, extra] of lines) {
+      const replyToId = extra?.replyTo === undefined ? null : ids[extra.replyTo]!;
+      const epochId = await epochOf(sender);
       const message = await prisma.message.create({
         data: {
           conversationId: conv.id,
           senderId: id(sender),
           senderDeviceId: devices[sender]!,
-          epochId: epochs[sender],
+          epochId,
           sealedBody: sealedLike(),
           signature: randomBytes(4627),
           createdAt: minutesAgo(ago),
@@ -313,12 +315,17 @@ async function main() {
         },
       });
       ids.push(message.id);
-      for (const [who, [emoji, reactedAgo]] of Object.entries(extra?.reactions ?? {})) {
+      // Reactions are sealed too (step 8): the emoji below says what the demo means, not what's stored.
+      for (const [who, [, reactedAgo]] of Object.entries(extra?.reactions ?? {})) {
         await prisma.reaction.create({
           data: {
             messageId: message.id,
             userId: id(who),
-            emoji,
+            deviceId: devices[who]!,
+            epochId: await epochOf(who),
+            reactionId: `r_${randomBytes(16).toString('base64url')}`,
+            sealedEmoji: sealedLike(),
+            signature: randomBytes(4627),
             createdAt: minutesAgo(reactedAgo),
             updatedAt: minutesAgo(reactedAgo),
           },

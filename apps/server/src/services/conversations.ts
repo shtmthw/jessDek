@@ -13,7 +13,7 @@ import { publishToUsers } from '../pubsub.js';
 import { RateLimiter } from '../rateLimit.js';
 import { blockedBetween, hasBlocked } from './blocks.js';
 import { cancelRequestsFor } from './media.js';
-import { messageInclude, type MessageWithSender } from '../types.js';
+import { epoch, messageInclude, type MessageWithSender } from '../types.js';
 
 export interface ConversationView {
   id: string;
@@ -94,6 +94,7 @@ export const visibleTo = (userId: string): Prisma.ConversationWhereInput => ({
 
 const reactionPreviewInclude = {
   user: true,
+  epoch,
   message: { include: messageInclude },
 } satisfies Prisma.ReactionInclude;
 

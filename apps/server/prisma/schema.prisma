@@ -116,6 +116,7 @@ model Device {
   keyEpochs KeyEpoch[]
   envelopes KeyEnvelope[]
   messages  Message[]
+  reactions Reaction[]
 
   @@index([userId])
   @@index([sessionId])
@@ -244,21 +245,40 @@ model Message {
   @@index([epochId])
 }
 
-/// One reaction per person per message.
+/// One reaction per person per message, sealed (CRYPTO.md §3, message encryption step 8): the
+/// server knows who reacted to which message, and when, but not with what. The emoji is sealed
+/// under the reactor's own epoch key for the chat and signed by the reacting device; the browsers
+/// check and open it. Removing a reaction deletes the row.
 model Reaction {
-  messageId String
-  userId    String
-  emoji     String
-  createdAt DateTime @default(now())
+  messageId   String
+  userId      String
+  /// The reacting device: the session's own when it reacted, stamped by the server.
+  deviceId    String
+  /// The reactor's key for this chat it is sealed under (their latest ready one when it was set).
+  epochId     String
+  /// Made by the reactor's browser, new for every change of reaction: `r_` and 16 random bytes in
+  /// base64url. The key and the signature name it.
+  reactionId  String   @unique
+  /// 284 bytes: 12 nonce bytes, the emoji padded to 256 bytes, a 16-byte tag.
+  sealedEmoji Bytes
+  /// 4627 bytes: the reacting device's ML-DSA-87 signature.
+  signature   Bytes
+  createdAt   DateTime @default(now())
   /// When the person last set it: changing the emoji counts as reacting again.
-  updatedAt DateTime @updatedAt
+  updatedAt   DateTime @updatedAt
 
-  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Devices are marked removed, never deleted, so a reaction keeps its device. NoAction, as for
+  /// messages, so deleting a user or a chat takes everything in one go.
+  device  Device   @relation(fields: [deviceId], references: [id], onDelete: NoAction)
+  epoch   KeyEpoch @relation(fields: [epochId], references: [id], onDelete: NoAction)
 
   @@id([messageId, userId])
   @@index([userId])
   @@index([updatedAt])
+  @@index([deviceId])
+  @@index([epochId])
 }
 
 /// What the server needs to route and limit a file: its kind and sizes. Everything else about it
@@ -314,6 +334,7 @@ model KeyEpoch {
   envelopes     KeyEnvelope[]
   /// What was sent under it. An epoch with messages is never deleted on its own.
   messages      Message[]
+  reactions     Reaction[]
 
   @@unique([conversationId, userId, number])
   @@index([creatorDeviceId])

@@ -94,7 +94,8 @@ export const messageKey = (epochKey: Uint8Array, where: MessageWhere): Uint8Arra
 const aad = (where: MessageWhere, field: MessageField, position: number) =>
   messageAad({ ...where, field, position });
 
-async function sealPart(
+/** Seals one part under `key` and its AAD: nonce ‖ ciphertext ‖ tag. (Reactions use it too.) */
+export async function sealPart(
   key: Uint8Array,
   where: MessageWhere,
   field: MessageField,
@@ -109,7 +110,8 @@ async function sealPart(
   return out;
 }
 
-async function openPart(
+/** Opens one part sealed by `sealPart`; throws `OpenError('OPEN')` if it doesn't open there. */
+export async function openPart(
   key: Uint8Array,
   where: MessageWhere,
   field: MessageField,

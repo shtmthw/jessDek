@@ -60,3 +60,14 @@ export const videoDetailsSchema = z.object({
   posterDigest: z.string().regex(DIGEST, 'Invalid poster hash'),
   posterMime: z.enum(['image/jpeg', 'image/webp']),
 });
+
+// Built at run time: the TS target (ES2023) rejects a `/…/v` literal, Node 22+ runs it fine.
+const ONE_EMOJI = new RegExp('^\\p{RGI_Emoji}$', 'v');
+const EMOJI_MAX = 64;
+
+/**
+ * A reaction (step 8): one fully-qualified RGI emoji (a bare text heart without U+FE0F doesn't
+ * count), at most 64 UTF-16 units. The server checked this until reactions were sealed; the
+ * receiver does now (`checkEmoji` in the web app's messages/rules.ts).
+ */
+export const isEmoji = (s: string) => s.length <= EMOJI_MAX && ONE_EMOJI.test(s);

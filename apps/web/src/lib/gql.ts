@@ -87,17 +87,38 @@ export interface ReplyTo {
   sender: Pick<User, 'id' | 'displayName' | 'avatarColor'> & { __typename?: 'User' };
   attachments: Attachment[];
 }
+/**
+ * A reaction as the server holds it (CRYPTO.md §3, step 8): who and when in the clear, the emoji
+ * sealed. Read it through features/messages/open.ts (`openReaction`, `useShownReactions`), as a
+ * reaction to the message it is listed under, never by its fields alone.
+ */
 export interface Reaction {
   __typename?: 'Reaction';
-  emoji: string;
+  /** The reaction id: made by the reactor's browser, new for every change. */
+  id: string;
+  /** The device that sealed and signed it. */
+  deviceId: string;
+  /** The reactor's key for the chat it is sealed under. */
+  epoch: number;
+  /** Base64, 284 bytes. */
+  sealedEmoji: string;
+  /** Base64, 4627 bytes: the reacting device's ML-DSA-87 signature. */
+  signature: string;
   /** When this person last set it (ISO 8601). */
   reactedAt: string;
   user: Pick<User, 'id' | 'displayName'> & { __typename?: 'User' };
 }
-/** What the chat list mentions: the newest reaction by you or on your message, if newer than the last message. */
+/**
+ * What the chat list mentions: the newest reaction by you or on your message, if newer than the last
+ * message. Sealed like any reaction: opened as a reaction to `message`, in the chat it's listed in.
+ */
 export interface ReactionPreview {
   __typename?: 'ReactionPreview';
-  emoji: string;
+  id: string;
+  deviceId: string;
+  epoch: number;
+  sealedEmoji: string;
+  signature: string;
   reactedAt: string;
   user: Pick<User, 'id' | 'displayName'> & { __typename?: 'User' };
   /** The message it was on, sealed like any other: the chat list opens it to say what was reacted to. */
@@ -309,7 +330,11 @@ export const ATTACHMENT_FIELDS = gql`
 `;
 export const REACTION_FIELDS = gql`
   fragment ReactionFields on Reaction {
-    emoji
+    id
+    deviceId
+    epoch
+    sealedEmoji
+    signature
     reactedAt
     user {
       id
@@ -420,7 +445,11 @@ export const CONVERSATION_FIELDS = gql`
       }
     }
     lastReaction {
-      emoji
+      id
+      deviceId
+      epoch
+      sealedEmoji
+      signature
       reactedAt
       user {
         id
@@ -825,13 +854,21 @@ export const SEND_MESSAGE: Doc<
   ${MESSAGE_FIELDS}
 `;
 
-/** Sets your one reaction to a message (another emoji replaces it); `emoji: null` removes it. */
+/** A reaction sealed by this browser (features/messages/sendReaction.ts). */
+export interface SealedReactionInput {
+  id: string;
+  epoch: number;
+  sealedEmoji: string;
+  signature: string;
+}
+
+/** Sets your one reaction to a message, sealed (a new one replaces it); `reaction: null` removes it. */
 export const REACT: Doc<
   { react: { __typename?: 'Message'; id: string; reactions: Reaction[] } },
-  { messageId: string; emoji: string | null }
+  { messageId: string; reaction: SealedReactionInput | null }
 > = gql`
-  mutation React($messageId: ID!, $emoji: String) {
-    react(messageId: $messageId, emoji: $emoji) {
+  mutation React($messageId: ID!, $reaction: SealedReactionInput) {
+    react(messageId: $messageId, reaction: $reaction) {
       id
       reactions {
         ...ReactionFields

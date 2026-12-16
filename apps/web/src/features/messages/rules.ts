@@ -77,3 +77,28 @@ export function checkAttachment(kind: 'IMAGE' | 'VIDEO', a: AttachmentDetails): 
   if (a.posterMime === null || !POSTER_TYPES.has(a.posterMime)) refuse('poster type');
   return { ...a, name: cleanName(a.name, 'video') };
 }
+
+/** An emoji is at most this many UTF-16 units (the longest RGI sequences are well under it). */
+export const EMOJI_MAX = 64;
+
+// Built at run time: the TS target rejects a `/…/v` literal. A browser without the `v` flag (before
+// 2023) falls back to a stricter-than-needed check: pictographs, their modifiers and joiners only.
+let oneEmoji: RegExp;
+try {
+  oneEmoji = new RegExp('^\\p{RGI_Emoji}$', 'v');
+} catch {
+  // The joiner and variation selector in the class are the point of it, not a mistake.
+  oneEmoji =
+    // eslint-disable-next-line no-misleading-character-class
+    /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]️?⃣)(?:[‍️\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]|\p{Extended_Pictographic}|\p{Regional_Indicator})*$/u;
+}
+
+/**
+ * A reaction (step 8): exactly one fully-qualified RGI emoji (a bare text heart without U+FE0F
+ * doesn't count), as the server used to check (`isEmoji` in messageRules.ts). A reactor can seal
+ * anything, so what opens is refused unless it is one emoji.
+ */
+export function checkEmoji(emoji: string): string {
+  if (emoji.length === 0 || emoji.length > EMOJI_MAX || !oneEmoji.test(emoji)) refuse('emoji');
+  return emoji;
+}

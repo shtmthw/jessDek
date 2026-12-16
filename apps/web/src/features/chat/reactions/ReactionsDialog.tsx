@@ -6,6 +6,9 @@ import { cn } from '@/lib/cn';
 import type { Reaction, User } from '@/lib/gql';
 import { exit, spring } from '@/lib/motion';
 import { groupReactions } from './reactions';
+import { useOpenedReactions } from './useOpenedReactions';
+
+const NONE = { id: '', reactions: [] } as const;
 
 /**
  * Who reacted to a message, all together or one emoji at a time. Your own row takes your
@@ -14,20 +17,24 @@ import { groupReactions } from './reactions';
 export function ReactionsDialog({
   open,
   onOpenChange,
-  reactions,
+  conversationId,
+  message,
   viewerId,
   members,
   onRemoveMine,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  reactions: readonly Reaction[];
+  conversationId: string;
+  /** The message whose reactions are shown (none: nothing to show). */
+  message: { id: string; reactions?: readonly Reaction[] } | undefined;
   viewerId: string;
   /** For avatars; people who have since left the chat get a plain one. */
   members: readonly User[];
   onRemoveMine: () => void;
 }) {
   const [tab, setTab] = useState<string>('all');
+  const reactions = useOpenedReactions(conversationId, message ?? NONE);
   const groups = groupReactions(reactions, viewerId);
   const current = tab === 'all' || groups.some((g) => g.emoji === tab) ? tab : 'all';
   // You first, then everyone else in the order they reacted.
