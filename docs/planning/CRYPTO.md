@@ -393,7 +393,7 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     plain routing data like the reply link), because the signature covers it and a quote can't be
     checked without it.
   - **Not done here:** reactions were still plain at this step (done in step 8, below); old devices'
-    history (step 11). Rotation is step 7, below.
+    history (done in step 11, below). Rotation is step 7, below.
   - Tests: `features/messages/open.attacks.test.ts` (a device that isn't trusted or is waiting for
     approval; a forged or altered message, with no key fetched; a message moved to another chat, id,
     sender, device or epoch; a changed reply link; a replay under a new id; no envelope; content
@@ -459,7 +459,8 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     the same decisions. Accepted by the user (2026-12-16) rather than building trust syncing; a test
     shows it (`epochs.attacks.test.ts`).
   - **What a new device sees:** messages sent while it waits for approval aren't sealed to it, so it
-    shows *Sent before this device was set up* for them (step 11 fills that gap). The chat's
+    shows *Sent before this device was set up* for them (step 11, below, fills that gap once one of
+    the account's own other devices is online and approved). The chat's
     banner says so: "Messages, photos and videos won't go to it until you approve."
   - **Clocks:** the week is measured on each device's own clock against the signed `issuedAt`. A
     device whose clock is up to a day behind may use another device's key up to that much past the
@@ -546,6 +547,25 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     each message's size rounded up to 256-byte steps (the sealed parts are padded); the reply link
     (`replyToId`, the user's decision); who reacted to which message and when (but not with what);
     group names and chat themes; every device id and public key; and typing and presence.
+- **History on a new device, as built (step 11):** a browser you sign in on wasn't sealed the older
+  epochs, so on its own it reads nothing of the past. One of the account's own online devices that
+  holds an epoch key re-wraps it for the new device: a *history envelope*, the usual KEM wrap under
+  the binding `jessdek/v1/message-history` (chat, owner, epoch, the epoch's maker, the answering
+  device and the recipient), with the answering device's ML-DSA-87 signature over
+  `jessdek/v1/message-history-signed`. The new device accepts one only from **one of its own trusted
+  devices** (the trust store's `historyKeyFor` for its own account), and checks the recovered key
+  against the **commitment the epoch's maker signed** (`matchesCommitment`), so neither the server
+  nor a lying helper can substitute a key. It is live and peer-routed (`apps/server/src/services/history.ts`):
+  `requestHistory` fans the question out to the asking user's *own other* online tabs, and
+  `sendHistory` passes the signed answer back to the asker; the server checks membership, that only
+  the asker's own devices answer and only the request they were asked, and the exact envelope
+  (1725) and signature (4627) shapes — it holds no key and can read none of it. With a single
+  browser and a sign-out there is no other device to answer, so that history stays unreadable ("Sent
+  before this device was set up"), as photos behave after a sign-out. Code: `epochKeys.ts`
+  (`sealHistoryEnvelope`, `openHistoryEnvelope`, `matchesCommitment`, `verifyAnnouncement`), and
+  `epochs.ts` (the fallback when there's no envelope of one's own, `onHistoryRequested` /
+  `onHistoryOffered`). Tests: `epochKeys.history.test.ts`, `epochs.attacks.test.ts` ("history"), the
+  server's `test/history.attacks.test.ts`, and `e2e/tests/history.spec.ts` (Chromium and Firefox).
 - **Server features that read message text move into the browser** (chat-list previews, request
   previews, anything else that reads a body today). As built in step 6: the server sends the newest
   sealed message, and the browser opens it.

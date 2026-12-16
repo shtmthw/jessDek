@@ -33,9 +33,12 @@ The honest limits:
 - **The server still sees metadata**, not content: who is in each chat, who sent to which chat and
   when, message sizes rounded up to 256-byte steps, reply links, who reacted to which message and
   when, group names, chat themes, device ids, and typing and presence.
-- **A device added to an account can't read the messages sent before it existed** (it is sealed to
-  the devices that were there at the time). Reading the history on a new device is later work
-  ([CRYPTO.md](../planning/CRYPTO.md) §3, step 11).
+- **A device added to an account reads the past only with its own account's help.** It wasn't sealed
+  the messages sent before it existed, so it reads nothing on its own; one of the account's *other*
+  devices, if it is signed in and the new one is approved, re-wraps the older keys for it, and the
+  new device checks each key against the commitment its original sender signed. With a single
+  browser and a sign-out there is no other device to help, so a new sign-in then reads only from the
+  epoch that first includes it ([CRYPTO.md](../planning/CRYPTO.md) §3, step 11).
 
 ## Who can reach you
 

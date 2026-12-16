@@ -48,6 +48,7 @@ else:
 WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts',
                     'src/features/media/serve.attacks.test.ts', 'src/features/devices/trust.test.ts',
                     'src/features/messages/epochKeys.attacks.test.ts',
+                    'src/features/messages/epochKeys.history.test.ts',
                     'src/features/messages/epochs.attacks.test.ts',
                     'src/features/messages/seal.attacks.test.ts',
                     'src/features/messages/open.attacks.test.ts',
@@ -59,7 +60,7 @@ WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.t
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
                           'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts',
                           'test/epochs.attacks.test.ts', 'test/messages.attacks.test.ts',
-                          'test/reactions.attacks.test.ts'])
+                          'test/reactions.attacks.test.ts', 'test/history.attacks.test.ts'])
 # The group size cap (it bounds the devices one epoch must reach): run on its own, the file is slow.
 GROUPS = ('apps/server', ['test/requests.test.ts'])
 
@@ -83,6 +84,7 @@ BYTES = 'apps/server/src/bytes.ts'
 EPOCH_KEYS = 'apps/web/src/features/messages/epochKeys.ts'
 EPOCHS = 'apps/web/src/features/messages/epochs.ts'
 SERVER_EPOCHS = 'apps/server/src/services/epochs.ts'
+HISTORY = 'apps/server/src/services/history.ts'
 CONVERSATIONS = 'apps/server/src/services/conversations.ts'
 REQUESTS = 'apps/server/src/services/requests.ts'
 SEAL = 'apps/web/src/features/messages/seal.ts'
@@ -360,19 +362,21 @@ MUTATIONS = [
         (EPOCH_KEYS, "    place.ownerId,\n    uint32(place.epoch, 'epoch'),\n    place.creatorDeviceId,\n    userId,",
          '    place.ownerId,\n    place.creatorDeviceId,\n    userId,')]),
     ('Epoch keys: an envelope’s binding leaves out the recipient device', WEB, [
-        (EPOCH_KEYS, '    userId,\n    deviceId,\n  );', "    userId,\n    (void deviceId, ''),\n  );")]),
+        (EPOCH_KEYS, '    place.creatorDeviceId,\n    userId,\n    deviceId,\n  );',
+         "    place.creatorDeviceId,\n    userId,\n    '',\n  );")]),
     ('Epochs: the maker is looked up under the owner the server claims', WEB, [
-        (EPOCHS, '    await historyKeyFor(ownerId, row.creatorDeviceId),', '    await historyKeyFor(row.userId, row.creatorDeviceId),')]),
+        (EPOCHS, '  const makerKey = await historyKeyFor(ownerId, row.creatorDeviceId);',
+         '  const makerKey = await historyKeyFor(row.userId, row.creatorDeviceId);')]),
     ('Epochs: an epoch is sent under whatever devices it was sealed to', WEB, [
         (EPOCHS, '    sameRecipients(epoch.recipients, recipients) &&\n', '    (void sameRecipients, true) &&\n')]),
     # Epoch keys: the server's checks (test/epochs.attacks.test.ts).
     ('Epochs: any number is accepted', SERVER, [
         (SERVER_EPOCHS, '  if (n !== next) throw notNext(next);', '  void notNext;')]),
     ('Epochs: a recipient needn’t be in the chat', SERVER, [
-        (SERVER_EPOCHS, '      userId: { in: members },\n', '')]),
+        (SERVER_EPOCHS, '      id: { in: ids },\n      userId: { in: members },\n', '      id: { in: ids },\n')]),
     ('Epochs: a removed device can be a recipient', SERVER, [
-        (SERVER_EPOCHS, '      removedAt: null,\n      kemPublicKey: { not: null },\n      session: liveSession(),\n',
-         '      kemPublicKey: { not: null },\n')]),
+        (SERVER_EPOCHS, '      id: { in: ids },\n      userId: { in: members },\n      removedAt: null,\n      kemPublicKey: { not: null },\n      session: liveSession(),\n',
+         '      id: { in: ids },\n      userId: { in: members },\n      kemPublicKey: { not: null },\n      session: liveSession(),\n')]),
     ('Epochs: an envelope for a device that isn’t listed is stored', SERVER, [
         (SERVER_EPOCHS, '  if (!list.every((e) => listed.has(e.deviceId)))', '  if (false as boolean)')]),
     ('Epochs: a device’s envelope can be swapped for another', SERVER, [
@@ -387,6 +391,15 @@ MUTATIONS = [
     ('Epochs: a device is handed another device’s envelope', SERVER, [
         (SERVER_EPOCHS, '    include: { envelopes: { where: { deviceId: device } } },',
          "    include: { envelopes: { where: { deviceId: { not: (void device, '') } } } },")]),
+    # History on a new device (CRYPTO.md §3, message encryption step 11).
+    ('History: any device may answer a request, for anyone', SERVER, [
+        (HISTORY, '  if (\n    request.requesterUserId !== userId ||\n    !request.candidates.has(fromPeerId) ||\n    answer.toPeerId !== request.requesterPeerId\n  )\n    throw fail(\'FORBIDDEN\', \'You can’t answer that here\');\n', '')]),
+    # History on a new device (CRYPTO.md §3, message encryption step 11).
+    ('History: an answer’s signature isn’t checked', WEB, [
+        (EPOCH_KEYS, "  if (!sign.verify('message', signature, historySigned(binding, envelope), helperKey))\n    throw new EpochError('SIGNATURE');",
+         '  void sign;')]),
+    ('History: a new device accepts the key in any answer (the commitment isn’t checked)', WEB, [
+        (EPOCHS, '  if (!matchesCommitment(key, place, announcement)) {\n    key.fill(0);\n    return;\n  }\n', '')]),
     # Sealing and signing a message (CRYPTO.md §3, message encryption step 4).
     ('Messages: the signature isn’t checked', WEB, [
         (SEAL, "  if (!sign.verify('message', stored.signature, signedBytes(where, stored), senderKey))\n    throw new OpenError('SIGNATURE');",

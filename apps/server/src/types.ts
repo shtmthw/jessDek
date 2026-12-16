@@ -39,6 +39,30 @@ export type ServerEvent =
   | { __typename: 'DeviceRemoved'; userId: string; deviceId: string }
   // Peer-targeted: only the one browser tab named in `toPeerId` receives these.
   | {
+      __typename: 'HistoryRequested';
+      toPeerId: string;
+      requestId: string;
+      conversationId: string;
+      ownerId: string;
+      epoch: number;
+      fromUserId: string;
+      fromPeerId: string;
+      fromDeviceId: string;
+    }
+  | {
+      __typename: 'HistoryOffered';
+      toPeerId: string;
+      requestId: string;
+      conversationId: string;
+      ownerId: string;
+      epoch: number;
+      envelope: string;
+      signature: string;
+      fromUserId: string;
+      fromPeerId: string;
+      fromDeviceId: string;
+    }
+  | {
       __typename: 'MediaRequested';
       toPeerId: string;
       requestId: string;

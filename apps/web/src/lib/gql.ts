@@ -257,6 +257,8 @@ export type ChatEvent =
     }
   | MediaRequestedEvent
   | MediaSignalEvent
+  | HistoryRequestedEvent
+  | HistoryOfferedEvent
   /** A device was registered by you or someone who can see your devices (and you theirs). */
   | { __typename: 'DeviceAdded'; device: Device }
   /** A device from before KEM keys published its KEM key (nothing else about a device changes). */
@@ -300,6 +302,35 @@ export interface MediaSignalEvent {
   requestId: string;
   type: SignalType;
   payload: string;
+  fromUserId: string;
+  fromPeerId: string;
+  fromDeviceId: string;
+}
+
+/** One of this account's own devices asks another for an epoch key it wasn't sealed (step 11). */
+export interface HistoryRequestedEvent {
+  __typename: 'HistoryRequested';
+  requestId: string;
+  conversationId: string;
+  ownerId: string;
+  epoch: number;
+  fromUserId: string;
+  fromPeerId: string;
+  /** The asking device: the key is re-wrapped for this device's KEM key. */
+  fromDeviceId: string;
+}
+
+/** An answer to a history request: the epoch key, sealed to the asking device and signed. */
+export interface HistoryOfferedEvent {
+  __typename: 'HistoryOffered';
+  requestId: string;
+  conversationId: string;
+  ownerId: string;
+  epoch: number;
+  /** Base64, 1725 bytes: the epoch key sealed to the asking device's KEM key. */
+  envelope: string;
+  /** Base64, 4627 bytes: the answering device's ML-DSA-87 signature over the history envelope. */
+  signature: string;
   fromUserId: string;
   fromPeerId: string;
   fromDeviceId: string;
@@ -1183,6 +1214,25 @@ export const ADD_KEY_ENVELOPES: Doc<
   ${KEY_EPOCH_FIELDS}
 `;
 
+// ---- History on a new device (step 11) ----
+export const REQUEST_HISTORY: Doc<
+  { requestHistory: string },
+  { conversationId: string; ownerId: string; epoch: number }
+> = gql`
+  mutation RequestHistory($conversationId: ID!, $ownerId: ID!, $epoch: Int!) {
+    requestHistory(conversationId: $conversationId, ownerId: $ownerId, epoch: $epoch)
+  }
+`;
+
+export const SEND_HISTORY: Doc<
+  { sendHistory: boolean },
+  { input: { requestId: string; toPeerId: string; envelope: string; signature: string } }
+> = gql`
+  mutation SendHistory($input: HistoryAnswerInput!) {
+    sendHistory(input: $input)
+  }
+`;
+
 // ---- Subscription ----
 export const EVENTS: Doc<{ events: ChatEvent }> = gql`
   subscription Events {
@@ -1253,6 +1303,26 @@ export const EVENTS: Doc<{ events: ChatEvent }> = gql`
         requestId
         type
         payload
+        fromUserId
+        fromPeerId
+        fromDeviceId
+      }
+      ... on HistoryRequested {
+        requestId
+        conversationId
+        ownerId
+        epoch
+        fromUserId
+        fromPeerId
+        fromDeviceId
+      }
+      ... on HistoryOffered {
+        requestId
+        conversationId
+        ownerId
+        epoch
+        envelope
+        signature
         fromUserId
         fromPeerId
         fromDeviceId

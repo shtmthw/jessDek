@@ -2,6 +2,7 @@ import { call, DeviceError, fromBase64, toBase64 } from '@/features/devices/api'
 import {
   getDevice,
   kemDecapsulate,
+  kemKeyFor,
   kemKeysOf,
   historyKeyFor,
   onDeviceChange,
@@ -16,11 +17,16 @@ import {
   CREATE_KEY_EPOCH,
   KEY_EPOCH,
   MY_KEY_EPOCH,
+  REQUEST_HISTORY,
+  SEND_HISTORY,
+  type HistoryOfferedEvent,
+  type HistoryRequestedEvent,
   type KeyEpochData,
   type MyKeyEpochData,
 } from '@/lib/gql';
 import { onSignOut } from '@/lib/sessionHooks';
-import type { AnnouncedRecipient, EpochPlace, Recipient } from './epochKeys';
+import { wsRequest } from '@/features/media/wsRequest';
+import type { Announcement, AnnouncedRecipient, EpochPlace, Recipient } from './epochKeys';
 import { EpochError } from './epochErrors';
 
 /**
@@ -72,6 +78,18 @@ const refused = new Map<string, EpochError>();
 const id = (conversationId: string, ownerId: string, epoch: number) =>
   `${conversationId}\u0000${ownerId}\u0000${epoch}`;
 
+/** How long a new device waits for one of its own other devices to answer a history request. */
+export const HISTORY_WAIT_MS = 4000;
+/** History requests this device has sent and is waiting on: requestId → its promise's parts. */
+interface PendingHistory {
+  place: EpochPlace;
+  announcement: Announcement;
+  resolve: (key: Uint8Array) => void;
+  reject: (err: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+const historyPending = new Map<string, PendingHistory>();
+
 /**
  * What was refused may open after a change here (a device approved, this device's key ready). A
  * fetch still running across the change started under the old trust: it is dropped (`opening`), and
@@ -90,6 +108,8 @@ onSignOut(() => {
   opened.clear();
   opening.clear();
   refused.clear();
+  for (const p of historyPending.values()) clearTimeout(p.timer);
+  historyPending.clear();
 });
 
 function exclusive<T>(name: string, fn: () => Promise<T>): Promise<T> {
@@ -113,24 +133,38 @@ async function open(
   ownerId: string,
   epoch: number,
   row: KeyEpochData,
+  history: boolean,
 ): Promise<OpenedEpoch> {
   const device = me();
-  const { openEpoch } = await import('./epochKeys');
+  const { openEpoch, verifyAnnouncement } = await import('./epochKeys');
   const expected = { conversationId, ownerId, epoch, creatorDeviceId: row.creatorDeviceId };
-  const { key, announcement } = await openEpoch(
-    expected,
-    {
-      announcement: fromBase64(row.announcement),
-      signature: fromBase64(row.signature),
-      envelope: row.envelope ? fromBase64(row.envelope) : null,
-    },
-    // Not `keyFor`: the device that made an epoch may have been removed since (it signed out), and
-    // what it made while trusted must stay readable. A removed device makes no new epochs: the
-    // server refuses its session, and nobody seals to a device this browser no longer trusts.
-    await historyKeyFor(ownerId, row.creatorDeviceId),
-    { userId: device.userId, deviceId: device.deviceId },
-    kemDecapsulate,
-  );
+  const stored = {
+    announcement: fromBase64(row.announcement),
+    signature: fromBase64(row.signature),
+    envelope: row.envelope ? fromBase64(row.envelope) : null,
+  };
+  // Not `keyFor`: the device that made an epoch may have been removed since (it signed out), and
+  // what it made while trusted must stay readable. A removed device makes no new epochs: the
+  // server refuses its session, and nobody seals to a device this browser no longer trusts.
+  const makerKey = await historyKeyFor(ownerId, row.creatorDeviceId);
+  let key: Uint8Array;
+  let announcement: Announcement;
+  try {
+    ({ key, announcement } = await openEpoch(
+      expected,
+      stored,
+      makerKey,
+      { userId: device.userId, deviceId: device.deviceId },
+      kemDecapsulate,
+    ));
+  } catch (err) {
+    // Step 11: no envelope was ever sealed to this device (a new one), so ask this account's own
+    // other online devices for the key and check it against the commitment the maker signed. Not
+    // when we are the helper answering such a request (`history` false): a helper must not recurse.
+    if (!history || !(err instanceof EpochError) || err.code !== 'NO_ENVELOPE') throw err;
+    announcement = verifyAnnouncement(expected, stored, makerKey);
+    key = await requestHistoryKey(expected, announcement);
+  }
   // A maker removed since: nothing it says it made after the removal is believed (its seed may be
   // in someone else's hands). What it made before stays readable.
   const gone = await removedSince(ownerId, row.creatorDeviceId);
@@ -150,12 +184,15 @@ async function open(
 
 /**
  * The key of `ownerId`'s epoch `epoch` in a chat, to open what they sent under it. Rejects with an
- * `EpochError` when it can't be believed or opened here (its code says why).
+ * `EpochError` when it can't be believed or opened here (its code says why). With `history` (the
+ * default), a device that was never sealed an envelope asks its own other devices for the key
+ * (step 11); a helper answering such a request passes `history: false` and never asks on.
  */
 export function epochKey(
   conversationId: string,
   ownerId: string,
   epoch: number,
+  { history = true }: { history?: boolean } = {},
 ): Promise<OpenedEpoch> {
   const key = id(conversationId, ownerId, epoch);
   const done = opened.get(key);
@@ -168,7 +205,7 @@ export function epochKey(
   const p: Promise<OpenedEpoch> = (async () => {
     const { keyEpoch } = await call(KEY_EPOCH, { conversationId, userId: ownerId, number: epoch });
     if (!keyEpoch) throw new EpochError('MISSING');
-    return open(conversationId, ownerId, epoch, keyEpoch);
+    return open(conversationId, ownerId, epoch, keyEpoch, history);
   })()
     .catch((err: unknown) => {
       if (err instanceof EpochError && started === generation) refused.set(key, err);
@@ -291,7 +328,7 @@ export function sendingEpoch(
       const { latest } = mine;
       const current = latest
         ? await (opened.get(id(conversationId, device.userId, latest.number)) ??
-            open(conversationId, device.userId, latest.number, latest).catch(() => null))
+            open(conversationId, device.userId, latest.number, latest, false).catch(() => null))
         : null;
       const recipients = await recipientsFor(mine);
       if (current && stillCurrent(current, recipients, mine.sent, after)) return current;
@@ -305,4 +342,134 @@ export function sendingEpoch(
       }
     }
   });
+}
+
+// ---- History on a new device (CRYPTO.md §3, message encryption step 11) ----
+//
+// A device you sign in on wasn't sealed the older epochs, so it reads nothing of the past. One of
+// your own other online devices re-wraps the epoch key for it and signs the envelope; the server
+// only passes the request and the answer. See `apps/server/src/services/history.ts`.
+
+/**
+ * Asks this account's own other online devices for `place`'s key and waits for an answer that
+ * checks out. `announcement` is the genuine, already-verified announcement, so an answer is only
+ * accepted if its key matches the commitment the maker signed. Rejects with `NO_ENVELOPE` when
+ * none answers in time (or none holds it), so the message reads as "sent before this device" — the
+ * behaviour with a single browser and a sign-out, where there is no other device to help.
+ */
+function requestHistoryKey(place: EpochPlace, announcement: Announcement): Promise<Uint8Array> {
+  return wsRequest(REQUEST_HISTORY, {
+    conversationId: place.conversationId,
+    ownerId: place.ownerId,
+    epoch: place.epoch,
+  }).then(
+    ({ requestHistory: requestId }) =>
+      new Promise<Uint8Array>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          historyPending.delete(requestId);
+          reject(new EpochError('NO_ENVELOPE'));
+        }, HISTORY_WAIT_MS);
+        historyPending.set(requestId, { place, announcement, resolve, reject, timer });
+      }),
+    // No live connection, or the request was refused: the message reads as "sent before this
+    // device" (and is tried again after a trust change or a reload), never an error on screen.
+    () => Promise.reject(new EpochError('NO_ENVELOPE')),
+  );
+}
+
+/**
+ * A `HistoryOffered` event: one of our own other devices answered a request of ours. Opens the
+ * envelope against that device's key (one of this account's own trusted devices, from the trust
+ * store), checks the key against the announcement's commitment, and resolves the waiting request.
+ * A bad answer is ignored: another device may still answer.
+ */
+export async function onHistoryOffered(event: HistoryOfferedEvent): Promise<void> {
+  const pending = historyPending.get(event.requestId);
+  if (!pending) return;
+  const { place, announcement } = pending;
+  if (
+    event.conversationId !== place.conversationId ||
+    event.ownerId !== place.ownerId ||
+    event.epoch !== place.epoch
+  )
+    return;
+  const device = getDevice();
+  if (!device || event.fromUserId !== device.userId) return;
+  const { openHistoryEnvelope, matchesCommitment } = await import('./epochKeys');
+  let key: Uint8Array;
+  try {
+    key = await openHistoryEnvelope(
+      place,
+      event.fromDeviceId,
+      { userId: device.userId, deviceId: device.deviceId },
+      fromBase64(event.envelope),
+      fromBase64(event.signature),
+      await historyKeyFor(device.userId, event.fromDeviceId),
+      kemDecapsulate,
+    );
+  } catch {
+    return;
+  }
+  if (!matchesCommitment(key, place, announcement)) {
+    key.fill(0);
+    return;
+  }
+  clearTimeout(pending.timer);
+  historyPending.delete(event.requestId);
+  pending.resolve(key);
+}
+
+/**
+ * A `HistoryRequested` event: one of our own other devices asks us for an epoch key it wasn't
+ * sealed (history on a new device). We answer only if it's one of our own trusted devices (with a
+ * KEM key we checked) and we hold the key ourselves. We re-wrap it, sign the envelope, and send it.
+ */
+export async function onHistoryRequested(event: HistoryRequestedEvent): Promise<void> {
+  const device = getDevice();
+  if (!device || event.fromUserId !== device.userId) return;
+  const requesterKem = await kemKeyFor(device.userId, event.fromDeviceId);
+  if (!requesterKem) return; // not one of our own trusted devices (yet)
+  const held = await heldEpochKey(event.conversationId, event.ownerId, event.epoch);
+  if (!held) return; // we can't open it either: nothing to share
+  const { sealHistoryEnvelope } = await import('./epochKeys');
+  const { envelope, signature } = await sealHistoryEnvelope(
+    {
+      conversationId: held.conversationId,
+      ownerId: held.ownerId,
+      epoch: held.epoch,
+      creatorDeviceId: held.creatorDeviceId,
+    },
+    device.deviceId,
+    { userId: device.userId, deviceId: event.fromDeviceId, kemPublicKey: requesterKem },
+    held.key,
+    signMessage,
+  );
+  await wsRequest(SEND_HISTORY, {
+    input: {
+      requestId: event.requestId,
+      toPeerId: event.fromPeerId,
+      envelope: toBase64(envelope),
+      signature: toBase64(signature),
+    },
+  }).catch(() => undefined);
+}
+
+/**
+ * This device's copy of `place`'s key, if it has one and can open it — without asking anyone (a
+ * helper must not start its own history request). Opens and caches it when not already open.
+ */
+async function heldEpochKey(
+  conversationId: string,
+  ownerId: string,
+  epoch: number,
+): Promise<OpenedEpoch | null> {
+  const cached = opened.get(id(conversationId, ownerId, epoch));
+  if (cached) return cached;
+  try {
+    const { keyEpoch } = await call(KEY_EPOCH, { conversationId, userId: ownerId, number: epoch });
+    if (!keyEpoch) return null;
+    return await open(conversationId, ownerId, epoch, keyEpoch, false);
+  } catch {
+    return null;
+  }
 }

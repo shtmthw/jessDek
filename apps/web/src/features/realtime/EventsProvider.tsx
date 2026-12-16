@@ -25,6 +25,7 @@ import {
 } from '@/features/media';
 import { onPresence, onReconnect } from '@/features/media/downloads';
 import { forgetConversation } from '@/features/media/store';
+import { onHistoryOffered, onHistoryRequested } from '@/features/messages/epochs';
 import {
   appendMessage,
   applyReactions,
@@ -264,6 +265,15 @@ export function EventsProvider({ children }: { children: ReactNode }) {
           break;
         case 'MediaSignal':
           handleMediaSignal(event);
+          break;
+        case 'HistoryRequested':
+          // A new device of your own account asks your other devices for an epoch key it wasn't
+          // sealed (step 11): answer if this device holds it.
+          void onHistoryRequested(event);
+          break;
+        case 'HistoryOffered':
+          // One of your own other devices answered your request: verify it and open the message.
+          void onHistoryOffered(event);
           break;
         case 'DeviceAdded': {
           void onDeviceAdded(event.device);

@@ -29,7 +29,7 @@ export default defineConfig({
       // The encryption, device keys and transfers again in Firefox: its own WebCrypto, WebRTC and
       // IndexedDB, so a browser difference in the parts that keep media private shows up here.
       name: 'firefox',
-      testMatch: /\/(encryption|devices|media|plaintext)\.spec\.ts$/,
+      testMatch: /\/(encryption|devices|media|plaintext|history)\.spec\.ts$/,
       use: {
         ...devices['Desktop Firefox'],
         // Firefox's version of the mDNS switch above.

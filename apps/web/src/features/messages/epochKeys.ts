@@ -94,6 +94,9 @@ export const MAX_RECIPIENTS = 256;
 const ANNOUNCEMENT_LABEL = 'jessdek/v1/message-epoch';
 const ENVELOPE_LABEL = 'jessdek/v1/message-envelope';
 const COMMITMENT_LABEL = 'jessdek/v1/message-epoch-commit';
+/** A history envelope (step 11): an epoch key re-wrapped by one of the owner's own devices. */
+const HISTORY_LABEL = 'jessdek/v1/message-history';
+const HISTORY_SIGNED_LABEL = 'jessdek/v1/message-history-signed';
 
 const text = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 const same = (a: Uint8Array, b: Uint8Array) =>
@@ -303,12 +306,7 @@ export async function openEpoch(
   me: { userId: string; deviceId: string },
   decapsulate: (cipherText: Uint8Array) => Promise<Uint8Array>,
 ): Promise<{ key: Uint8Array; announcement: Announcement }> {
-  requirePlace(expected);
-  if (!makerKey) throw new EpochError('UNTRUSTED');
-  if (!sign.verify('message', stored.signature, stored.announcement, makerKey))
-    throw new EpochError('SIGNATURE');
-  const announcement = decodeAnnouncement(stored.announcement);
-  if (!samePlace(announcement, expected)) throw new EpochError('PLACE');
+  const announcement = verifyAnnouncement(expected, stored, makerKey);
   const mine = announcement.recipients.find(
     (r) => r.userId === me.userId && r.deviceId === me.deviceId,
   );
@@ -324,3 +322,113 @@ export async function openEpoch(
     throw new EpochError('COMMITMENT');
   return { key, announcement };
 }
+
+/**
+ * The announcement, checked against the maker's key and the place asked for, without needing an
+ * envelope. `openEpoch` uses it first; the history path (step 11) uses it too, since a new device
+ * has no envelope but must still get a genuine announcement to check a re-wrapped key against.
+ */
+export function verifyAnnouncement(
+  expected: EpochPlace,
+  stored: Pick<StoredEpoch, 'announcement' | 'signature'>,
+  makerKey: Uint8Array | null,
+): Announcement {
+  requirePlace(expected);
+  if (!makerKey) throw new EpochError('UNTRUSTED');
+  if (!sign.verify('message', stored.signature, stored.announcement, makerKey))
+    throw new EpochError('SIGNATURE');
+  const announcement = decodeAnnouncement(stored.announcement);
+  if (!samePlace(announcement, expected)) throw new EpochError('PLACE');
+  return announcement;
+}
+
+/**
+ * A history envelope's binding (step 11): its AAD, and (with the KEM ciphertext) the input that ties
+ * its wrapping key to the epoch's place, the device that re-wrapped it, and the recipient. An
+ * envelope moved to another chat, owner, epoch, maker, answerer or device doesn't open.
+ */
+export const historyBinding = (
+  place: EpochPlace,
+  helperDeviceId: string,
+  userId: string,
+  deviceId: string,
+) =>
+  encodeFields(
+    HISTORY_LABEL,
+    place.conversationId,
+    place.ownerId,
+    uint32(place.epoch, 'epoch'),
+    place.creatorDeviceId,
+    helperDeviceId,
+    userId,
+    deviceId,
+  );
+
+/** The bytes the answering device signs for a history envelope. */
+const historySigned = (binding: Uint8Array, envelope: Uint8Array) =>
+  encodeFields(HISTORY_SIGNED_LABEL, binding, envelope);
+
+/**
+ * An epoch key E, re-wrapped for one of the owner's own devices that wasn't a recipient (step 11),
+ * and the answering device's signature over it. `signer` is identity.ts's `signMessage`, so the
+ * seed never comes here.
+ */
+export async function sealHistoryEnvelope(
+  place: EpochPlace,
+  helperDeviceId: string,
+  to: { userId: string; deviceId: string; kemPublicKey: Uint8Array },
+  key: Uint8Array,
+  signer: (payload: Uint8Array) => Promise<Uint8Array>,
+): Promise<{ envelope: Uint8Array; signature: Uint8Array }> {
+  requirePlace(place);
+  const binding = historyBinding(place, helperDeviceId, to.userId, to.deviceId);
+  const { cipherText, sharedSecret } = kem.encapsulate(to.kemPublicKey);
+  const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
+  const aead = await messageCipher(wrapKey(sharedSecret, binding, cipherText));
+  sharedSecret.fill(0);
+  const sealed = await aead.seal(nonce, key, binding);
+  const envelope = new Uint8Array(ENVELOPE_BYTES);
+  envelope.set(cipherText, 0);
+  envelope.set(nonce, CIPHERTEXT_BYTES);
+  envelope.set(sealed, CIPHERTEXT_BYTES + NONCE_BYTES);
+  return { envelope, signature: await signer(historySigned(binding, envelope)) };
+}
+
+/**
+ * E from a history envelope (step 11), checked against the answering device's key (one of this
+ * account's own trusted devices, from the trust store's `historyKeyFor`, never a key sent beside
+ * it). The caller still checks E against the announcement's commitment (`matchesCommitment`), so a
+ * lying answerer can't substitute a key.
+ */
+export async function openHistoryEnvelope(
+  place: EpochPlace,
+  helperDeviceId: string,
+  me: { userId: string; deviceId: string },
+  envelope: Uint8Array,
+  signature: Uint8Array,
+  helperKey: Uint8Array | null,
+  decapsulate: (cipherText: Uint8Array) => Promise<Uint8Array>,
+): Promise<Uint8Array> {
+  requirePlace(place);
+  if (!helperKey) throw new EpochError('UNTRUSTED');
+  const binding = historyBinding(place, helperDeviceId, me.userId, me.deviceId);
+  if (!sign.verify('message', signature, historySigned(binding, envelope), helperKey))
+    throw new EpochError('SIGNATURE');
+  if (envelope.length !== ENVELOPE_BYTES) throw new EpochError('ENVELOPE');
+  const cipherText = envelope.subarray(0, CIPHERTEXT_BYTES);
+  const nonce = envelope.subarray(CIPHERTEXT_BYTES, CIPHERTEXT_BYTES + NONCE_BYTES);
+  const sealed = envelope.subarray(CIPHERTEXT_BYTES + NONCE_BYTES);
+  const sharedSecret = await decapsulate(cipherText);
+  const aead = await messageCipher(wrapKey(sharedSecret, binding, cipherText));
+  sharedSecret.fill(0);
+  const key = await aead.open(nonce, sealed, binding);
+  if (key.length !== EPOCH_KEY_BYTES) throw new EpochError('ENVELOPE');
+  return key;
+}
+
+/** Whether `key` is the epoch key the maker committed to in this announcement (step 11's check). */
+export const matchesCommitment = (
+  key: Uint8Array,
+  place: EpochPlace,
+  announcement: Announcement,
+): boolean => same(epochCommitment(key, place), announcement.commitment);

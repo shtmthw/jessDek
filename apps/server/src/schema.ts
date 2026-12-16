@@ -208,6 +208,10 @@ export const typeDefs = /* GraphQL */ `
     react(messageId: ID!, reaction: SealedReactionInput): Message!
     "Live connection only. Asks the online devices of this chat's members who has the attachment."
     requestMedia(attachmentId: ID!, part: MediaPart!): MediaRequest!
+    "Live connection only. Asks this browser's own other online devices for a chat member's key for one epoch: history a device of this account wasn't there for. Returns the request id."
+    requestHistory(conversationId: ID!, ownerId: ID!, epoch: Int!): ID!
+    "Live connection only. Answers a history request with the epoch key re-wrapped for the asking device, signed by the answering device. The asking device checks the answerer is its own trusted device and that the key matches the epoch's commitment."
+    sendHistory(input: HistoryAnswerInput!): Boolean!
     "Live connection only. Passes a WebRTC signal to a device taking part in a live media request."
     sendSignal(input: SignalInput!): Boolean!
     "Live connection only. Opens an in-memory relay to a holder when a direct connection isn't possible. Returns the relay id. The two browsers encrypt everything they send through it, with a key the server never sees."
@@ -509,6 +513,8 @@ export const typeDefs = /* GraphQL */ `
     | PresenceChanged
     | MediaRequested
     | MediaSignal
+    | HistoryRequested
+    | HistoryOffered
     | UserUpdated
     | ReactionChanged
     | InviteChanged
@@ -579,6 +585,43 @@ export const typeDefs = /* GraphQL */ `
     fromPeerId: ID!
     "The sending tab's device: its key must sign the handshake."
     fromDeviceId: ID!
+  }
+
+  "Live connection only: one of your own devices asks another of yours for an epoch key it wasn't sealed (history on a new device)."
+  type HistoryRequested {
+    requestId: ID!
+    conversationId: ID!
+    ownerId: ID!
+    epoch: Int!
+    fromUserId: ID!
+    fromPeerId: ID!
+    "The asking tab's device: the answer is sealed to this device's KEM key."
+    fromDeviceId: ID!
+  }
+
+  "Live connection only: your other device's answer: the epoch key re-wrapped for the asking device, signed by the answering device."
+  type HistoryOffered {
+    requestId: ID!
+    conversationId: ID!
+    ownerId: ID!
+    epoch: Int!
+    "Base64, 1725 bytes: the epoch key sealed to the asking device's KEM key."
+    envelope: String!
+    "Base64, 4627 bytes: the answering device's ML-DSA-87 signature over the history binding and envelope."
+    signature: String!
+    fromUserId: ID!
+    fromPeerId: ID!
+    "The answering tab's device, stamped by the server: checked against this account's trusted devices."
+    fromDeviceId: ID!
+  }
+
+  input HistoryAnswerInput {
+    requestId: ID!
+    toPeerId: ID!
+    "Base64, 1725 bytes: the epoch key sealed to the asking device's KEM key."
+    envelope: String!
+    "Base64, 4627 bytes: this device's ML-DSA-87 signature over the history binding and envelope."
+    signature: String!
   }
 
   "A device was registered by you or by someone who shares a chat, request or invite with you."

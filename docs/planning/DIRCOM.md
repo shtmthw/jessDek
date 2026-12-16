@@ -144,9 +144,12 @@ chat themes, device ids, and typing and presence.
 
 The limits are the same as for photos and videos: a person's devices are trusted on first look (a
 device added later waits for approval, and a server that was already malicious at that first moment
-could slip one in — comparing codes is the check), and a **device added to an account can't read
-the messages sent before it existed** (it is sealed to the devices that were there then; reading the
-history on a new device is later work, CRYPTO.md §3, step 11).
+could slip one in — comparing codes is the check), and **a device added to an account reads the
+messages sent before it existed only with its own account's help**: it reads nothing on its own, so
+one of the account's *other* devices, if it is signed in and the new one is approved, re-wraps the
+older keys for it, and the new device checks each against the commitment its original sender signed.
+With a single browser and a sign-out there is no other device to help, so that history stays
+unreadable (CRYPTO.md §3, step 11).
 
 ---
 

@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { kem, sign } from '@/lib/pqc';
 import { ADD_KEY_ENVELOPES, CREATE_KEY_EPOCH, KEY_EPOCH, MY_KEY_EPOCH } from '@/lib/gql';
-import type { KeyEpochData } from '@/lib/gql';
-import { makeEpoch } from './epochKeys';
+import type { HistoryOfferedEvent, HistoryRequestedEvent, KeyEpochData } from '@/lib/gql';
+import { fromBase64 } from '@/features/devices/api';
+import { makeEpoch, openHistoryEnvelope, sealHistoryEnvelope } from './epochKeys';
 import { EpochError } from './epochErrors';
 
 /**
@@ -97,6 +98,11 @@ vi.mock('@/features/devices', () => ({
   signMessage: async (bytes: Uint8Array) =>
     sign.sign('message', bytes, ownDevice().signing.secretKey),
   kemDecapsulate: async (ct: Uint8Array) => kem.decapsulate(ct, ownDevice().kemSecret),
+  kemKeyFor: async (userId: string, deviceId: string) => {
+    const d = all.find((x) => x.userId === userId && x.deviceId === deviceId);
+    const own = state.me?.deviceId === deviceId;
+    return d && (own || state.trusted.has(deviceId)) ? d.kemPublicKey : null;
+  },
   onTrustChange: (fn: () => void) => {
     state.listeners.add(fn);
     return () => state.listeners.delete(fn);
@@ -120,6 +126,10 @@ const server = vi.hoisted(() => ({
   serve: null as null | ((row: Row | undefined, asked: Record<string, unknown>) => unknown),
   /** Runs once, just before the next create is stored (another device getting there first). */
   beforeCreate: null as null | (() => Promise<void>),
+  /** History (step 11): whether a live helper answers requests at all, and what was asked/answered. */
+  historyEnabled: false,
+  historyRequests: [] as Record<string, any>[],
+  historyAnswers: [] as Record<string, any>[],
 }));
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 const forDevice = (row: Row) => ({
@@ -200,7 +210,28 @@ vi.mock('@/features/devices/api', async (importOriginal) => {
   };
 });
 
-const { epochKey, sendingEpoch } = await import('./epochs');
+// The history mutations run over the WebSocket (peer-bound), like media: the fake server answers
+// them here, and by default no other device is online, so a request fails at once (as before
+// step 11: the message reads "sent before this device").
+vi.mock('@/features/media/wsRequest', async () => {
+  const { REQUEST_HISTORY, SEND_HISTORY } = await import('@/lib/gql');
+  return {
+    wsRequest: async (doc: unknown, v: Record<string, any>) => {
+      if (doc === REQUEST_HISTORY) {
+        if (!server.historyEnabled) throw new Error('no other device is online');
+        server.historyRequests.push(v);
+        return { requestHistory: `h${server.historyRequests.length}` };
+      }
+      if (doc === SEND_HISTORY) {
+        server.historyAnswers.push(v);
+        return { sendHistory: true };
+      }
+      throw new Error('unexpected wsRequest');
+    },
+  };
+});
+
+const { epochKey, sendingEpoch, onHistoryOffered, onHistoryRequested } = await import('./epochs');
 const { runSignOutHooks } = await import('@/lib/sessionHooks');
 
 /** Switch to another browser: nothing opened carries over. */
@@ -259,6 +290,9 @@ beforeEach(() => {
   server.sent = new Map();
   server.serve = null;
   server.beforeCreate = null;
+  server.historyEnabled = false;
+  server.historyRequests = [];
+  server.historyAnswers = [];
   state.synced = [];
   state.kemFetches = 0;
   state.crowd = [];
@@ -599,5 +633,117 @@ describe('rotation (step 7): one epoch per exact set of recipient devices, check
     await as(alicePhone, phoneView);
     expect(await sendingEpoch('chat')).toMatchObject({ epoch: agreed.epoch });
     expect(server.creates).toBe(5);
+  });
+});
+
+describe('history on a new device (step 11)', () => {
+  const offer = (over: Partial<HistoryOfferedEvent> = {}): HistoryOfferedEvent => ({
+    __typename: 'HistoryOffered',
+    requestId: 'h1',
+    conversationId: 'chat',
+    ownerId: 'alice',
+    epoch: 1,
+    envelope: '',
+    signature: '',
+    fromUserId: 'bob',
+    fromPeerId: 'peer',
+    fromDeviceId: 'bob-phone',
+    ...over,
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  /** Bob's phone answers for Bob's laptop: the real re-wrap and signature over a key. */
+  const answer = (key: Uint8Array) =>
+    sealHistoryEnvelope(
+      { conversationId: 'chat', ownerId: 'alice', epoch: 1, creatorDeviceId: 'alice-phone' },
+      'bob-phone',
+      { userId: 'bob', deviceId: 'bob-laptop', kemPublicKey: bobLaptop.kemPublicKey },
+      key,
+      async (b) => sign.sign('message', b, bobPhone.signing.secretKey),
+    );
+
+  it('a new device reads the past from one of its own devices’ signed answer', async () => {
+    server.historyEnabled = true;
+    const { made } = await plant(alicePhone, 'alice', 1, [bobPhone]); // sealed to Bob's phone only
+    await as(bobLaptop, [alicePhone, bobPhone]); // the new laptop trusts Alice and Bob's phone
+    const p = epochKey('chat', 'alice', 1);
+    await tick();
+    expect(server.historyRequests).toEqual([{ conversationId: 'chat', ownerId: 'alice', epoch: 1 }]);
+    const { envelope, signature } = await answer(made.key);
+    await onHistoryOffered(offer({ envelope: b64(envelope), signature: b64(signature) }));
+    expect((await p).key).toEqual(made.key);
+  });
+
+  it('fails: an answer holding a key the maker never committed to is ignored, and a good one still opens', async () => {
+    server.historyEnabled = true;
+    const { made } = await plant(alicePhone, 'alice', 1, [bobPhone]);
+    await as(bobLaptop, [alicePhone, bobPhone]);
+    const p = epochKey('chat', 'alice', 1);
+    await tick();
+    // A signed answer from a trusted own device, but with a key Alice never committed to: ignored.
+    const wrong = crypto.getRandomValues(new Uint8Array(made.key.length));
+    const bad = await answer(wrong);
+    await onHistoryOffered(offer({ envelope: b64(bad.envelope), signature: b64(bad.signature) }));
+    // The honest answer still opens it.
+    const good = await answer(made.key);
+    await onHistoryOffered(offer({ envelope: b64(good.envelope), signature: b64(good.signature) }));
+    expect((await p).key).toEqual(made.key);
+  });
+
+  it('fails: an answer for another epoch, or from another account, is ignored', async () => {
+    server.historyEnabled = true;
+    const { made } = await plant(alicePhone, 'alice', 1, [bobPhone]);
+    await as(bobLaptop, [alicePhone, bobPhone]);
+    const p = epochKey('chat', 'alice', 1);
+    await tick();
+    const good = await answer(made.key);
+    await onHistoryOffered(
+      offer({ epoch: 2, envelope: b64(good.envelope), signature: b64(good.signature) }),
+    );
+    await onHistoryOffered(
+      offer({ fromUserId: 'mallory', envelope: b64(good.envelope), signature: b64(good.signature) }),
+    );
+    await onHistoryOffered(offer({ envelope: b64(good.envelope), signature: b64(good.signature) }));
+    expect((await p).key).toEqual(made.key);
+  });
+
+  it('a helper re-wraps for its own trusted device, and only when it holds the key', async () => {
+    const { made } = await plant(alicePhone, 'alice', 1, [bobPhone]);
+    await as(bobPhone, [alicePhone, bobLaptop]); // the phone trusts the new laptop
+    const request = (over: Partial<HistoryRequestedEvent> = {}): HistoryRequestedEvent => ({
+      __typename: 'HistoryRequested',
+      requestId: 'h1',
+      conversationId: 'chat',
+      ownerId: 'alice',
+      epoch: 1,
+      fromUserId: 'bob',
+      fromPeerId: 'peer-laptop',
+      fromDeviceId: 'bob-laptop',
+      ...over,
+    });
+    await onHistoryRequested(request());
+    expect(server.historyAnswers).toHaveLength(1);
+    const input = server.historyAnswers[0]!.input;
+    expect(input.toPeerId).toBe('peer-laptop');
+    const key = await openHistoryEnvelope(
+      { conversationId: 'chat', ownerId: 'alice', epoch: 1, creatorDeviceId: 'alice-phone' },
+      'bob-phone',
+      { userId: 'bob', deviceId: 'bob-laptop' },
+      fromBase64(input.envelope),
+      fromBase64(input.signature),
+      bobPhone.signing.publicKey,
+      async (ct) => kem.decapsulate(ct, bobLaptop.kemSecret),
+    );
+    expect(key).toEqual(made.key);
+
+    // A device the phone doesn't trust: no answer at all.
+    server.historyAnswers = [];
+    await as(bobPhone, [alicePhone]);
+    await onHistoryRequested(request({ requestId: 'h2' }));
+    expect(server.historyAnswers).toHaveLength(0);
+
+    // An epoch this device can't open either: no answer.
+    await as(bobPhone, [alicePhone, bobLaptop]);
+    await onHistoryRequested(request({ requestId: 'h3', epoch: 9 }));
+    expect(server.historyAnswers).toHaveLength(0);
   });
 });
