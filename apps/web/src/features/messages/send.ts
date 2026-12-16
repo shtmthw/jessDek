@@ -2,6 +2,7 @@ import { DeviceError, toBase64 } from '@/features/devices/api';
 import { getDevice, nextMessageSeq, signMessage } from '@/features/devices';
 import { toSealable, type PreparedAttachment } from '@/features/media/prepare';
 import type { AttachmentInput } from '@/lib/gql';
+import { onSignOut } from '@/lib/sessionHooks';
 import { sendingEpoch } from './epochs';
 import { remember, type Openable, type ShownFile } from './open';
 import { sealMessage, type MessageWhere } from './seal';
@@ -42,6 +43,16 @@ interface Kept {
   files: Omit<ShownFile, 'id'>[];
 }
 const kept = new Map<string, Kept>();
+/**
+ * A message's time and number, taken before its first sealing: a sealing that fails (and its retry)
+ * keeps them, so a failure never leaves a gap in this device's numbers that reads as a lost message.
+ */
+const reserved = new Map<string, { sentAt: number; seq: number }>();
+// The plaintext of unsent messages never outlives the account that wrote it.
+onSignOut(() => {
+  kept.clear();
+  reserved.clear();
+});
 
 export interface Outgoing {
   /** `newMessageId()`: the same one for every attempt. */
@@ -69,8 +80,12 @@ export async function sealOutgoing(m: Outgoing): Promise<SealedFields> {
   };
   const text = m.text.trim();
   // Sealed again (a replaced key): still the same message, so the same time and number.
-  const sentAt = done?.sentAt ?? Date.now();
-  const seq = done?.seq ?? (await nextMessageSeq(m.conversationId));
+  let slot = done ?? reserved.get(m.id);
+  if (!slot) {
+    slot = { sentAt: Date.now(), seq: await nextMessageSeq(m.conversationId) };
+    reserved.set(m.id, slot);
+  }
+  const { sentAt, seq } = slot;
   const files = m.files.map(toSealable);
   const sealed = await sealMessage(
     where,
@@ -154,4 +169,7 @@ export async function sendSealed<T>(
 }
 
 /** Drops the kept bytes of a message that won't be sent any more (discarded, or sent and shown). */
-export const forgetSealed = (id: string): void => void kept.delete(id);
+export const forgetSealed = (id: string): void => {
+  kept.delete(id);
+  reserved.delete(id);
+};

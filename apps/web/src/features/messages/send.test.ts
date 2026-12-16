@@ -22,6 +22,8 @@ const world = vi.hoisted(() => ({
   latest: 4,
   afters: [] as number[],
   seqs: 0,
+  /** The next signing throws (a crypto or worker error, say). */
+  signFails: false,
   remembered: [] as { conversationId: string; id: string; shown: Shown }[],
 }));
 const secretKey = phone.secretKey;
@@ -29,7 +31,13 @@ const secretKey = phone.secretKey;
 vi.mock('@/features/devices', () => ({
   getDevice: () => world.device,
   nextMessageSeq: async () => ++world.seqs,
-  signMessage: async (bytes: Uint8Array) => sign.sign('message', bytes, secretKey),
+  signMessage: async (bytes: Uint8Array) => {
+    if (world.signFails) {
+      world.signFails = false;
+      throw new Error('signing failed');
+    }
+    return sign.sign('message', bytes, secretKey);
+  },
 }));
 vi.mock('./epochs', () => ({
   sendingEpoch: async (_chat: string, { after = 0 }: { after?: number } = {}) => {
@@ -49,6 +57,7 @@ vi.mock('./open', () => ({
 
 const { sealOutgoing, sendSealed, sentAs, forgetSealed } = await import('./send');
 const { fromBase64 } = await import('@/features/devices/api');
+const { runSignOutHooks } = await import('@/lib/sessionHooks');
 
 const out = (over: Record<string, unknown> = {}) => ({
   id: 'm_1',
@@ -75,6 +84,7 @@ beforeEach(() => {
   world.latest = 4;
   world.afters = [];
   world.seqs = 0;
+  world.signFails = false;
   world.remembered = [];
   forgetSealed('m_1');
   forgetSealed('m_2');
@@ -143,6 +153,22 @@ describe('sealing a message to send', () => {
     forgetSealed('m_1');
     const second = await sealOutgoing(out());
     expect(second.sealedBody).not.toBe(first.sealedBody);
+  });
+
+  it('a sealing that fails keeps its number: the retry takes no new one (no false gap)', async () => {
+    world.signFails = true;
+    await expect(sealOutgoing(out())).rejects.toThrow('signing failed');
+    await sealOutgoing(out());
+    await sealOutgoing(out({ id: 'm_2' }));
+    expect(world.seqs).toBe(2); // m_1 is 1 (both tries), m_2 is 2
+  });
+
+  it('sign-out drops every kept message: nothing written by one account stays for the next', async () => {
+    const first = await sealOutgoing(out());
+    await runSignOutHooks();
+    const after = await sealOutgoing(out());
+    expect(after.sealedBody).not.toBe(first.sealedBody);
+    expect(world.seqs).toBe(2);
   });
 
   it('fails: a device with no key seals nothing', async () => {

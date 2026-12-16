@@ -82,13 +82,15 @@ export async function handleMediaRequested(event: MediaRequestedEvent): Promise<
   if (!ownParty()) return;
   // The request names the attachment, not its hash: the server doesn't have the hash any more (it's
   // sealed with the file's details). The holder reads it from its own opened copy of the message.
-  const digest = await attachmentDigest(event.conversationId, event.attachmentId, event.part);
-  if (!digest || !(await store.hasAsync(digest, event.conversationId))) return;
+  // Trust first, before any work: finding the hash fetches, verifies and opens the message, and an
+  // untrusted device mustn't be able to make every online member do that per request.
   if (!(await isTrusted(event.fromUserId, event.fromDeviceId).catch(() => false))) {
     // Most likely a new device of theirs: make sure it's listed, so it can be approved.
     void refreshDevices(event.fromUserId).catch(() => undefined);
     return;
   }
+  const digest = await attachmentDigest(event.conversationId, event.attachmentId, event.part);
+  if (!digest || !(await store.hasAsync(digest, event.conversationId))) return;
   authorize(event.requestId, {
     digest,
     conversationId: event.conversationId,

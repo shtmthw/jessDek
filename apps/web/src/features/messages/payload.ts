@@ -35,7 +35,8 @@ export function decodePadded(bytes: Uint8Array, count: number): string[] {
   if (bytes.length === 0 || bytes.length % PAD_TO !== 0) throw new RangeError('Malformed payload');
   if (bytes[0] !== PAYLOAD_VERSION) throw new RangeError('Unknown payload version');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  // ignoreBOM: a leading U+FEFF is part of the text, kept as sealed (the default drops it).
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const fields: string[] = [];
   let at = 1;
   for (let i = 0; i < count; i++) {
