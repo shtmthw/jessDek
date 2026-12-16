@@ -438,7 +438,11 @@ describe('sending a reaction', () => {
   });
 
   it('is remembered as sent only for exactly the bytes this browser made', async () => {
-    world.sending.push({ epoch: 1, key: KEY }, { epoch: 1, key: KEY });
+    world.sending.push(
+      { epoch: 1, key: KEY },
+      { epoch: 1, key: KEY },
+      { epoch: 1, key: KEY },
+    );
     let fields!: { id: string; epoch: number; sealedEmoji: string; signature: string };
     await sendReaction('chat', 'm_target', '❤️', async (f) => void (fields = f));
     const stored = {
@@ -450,7 +454,9 @@ describe('sending a reaction', () => {
       user: { id: 'me' },
     };
     // The server returned other bytes under the id: not remembered (it would be opened, and fail).
-    reactionSentAs('chat', 'm_target', { ...stored, sealedEmoji: b64(new Uint8Array(284)) });
+    const altered = { ...stored, sealedEmoji: b64(new Uint8Array(284)) };
+    reactionSentAs('chat', 'm_target', altered);
+    expect(peekReaction('chat', 'm_target', altered)).toBeUndefined();
     expect(peekReaction('chat', 'm_target', stored)).toBeUndefined();
 
     let again!: typeof fields;
@@ -463,5 +469,17 @@ describe('sending a reaction', () => {
     };
     reactionSentAs('chat', 'm_target', mine);
     expect(peekReaction('chat', 'm_target', mine)).toEqual({ ok: true, emoji: '🙏' });
+
+    // Nor when the signature is another one under the id.
+    let third!: typeof fields;
+    await sendReaction('chat', 'm_target', '🔥', async (f) => void (third = f));
+    const forged = {
+      ...stored,
+      id: third.id,
+      sealedEmoji: third.sealedEmoji,
+      signature: b64(new Uint8Array(4627)),
+    };
+    reactionSentAs('chat', 'm_target', forged);
+    expect(peekReaction('chat', 'm_target', forged)).toBeUndefined();
   });
 });

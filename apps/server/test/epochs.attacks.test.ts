@@ -224,11 +224,18 @@ describe('making an epoch', () => {
     const oldId = await device(oldBrowser, false);
     const gone = await secondBrowser(bob, 'bob');
     await gone.client.gql(`mutation($id: ID!) { removeDevice(id: $id) }`, { id: gone.deviceId });
+    // Removed directly in the database: its session is still live, so only `removedAt` excludes it.
+    const removedLive = await secondBrowser(bob, 'bob');
+    await prisma.device.update({
+      where: { id: removedLive.deviceId },
+      data: { removedAt: new Date() },
+    });
 
     for (const r of [
       [alice.deviceId, mallory.deviceId], // not in the chat
       [alice.deviceId, oldId], // no KEM key
       [alice.deviceId, gone.deviceId], // removed
+      [alice.deviceId, removedLive.deviceId], // removed, session still live
       [alice.deviceId, 'made-up'],
       [alice.deviceId, alice.deviceId], // twice
       [],

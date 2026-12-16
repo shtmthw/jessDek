@@ -303,7 +303,7 @@ describe('staying signed in', () => {
 describe('a session that ends while its socket is open', () => {
   it('runs nothing more, even for a client that ignores the close', async () => {
     const [a, b] = [new Client(app), new Client(app)];
-    await signUp(a, 'alice');
+    const alice = await signUp(a, 'alice');
     await signUp(b, 'bob');
     const { id: chat } = await connect(a, b);
 
@@ -332,8 +332,32 @@ describe('a session that ends while its socket is open', () => {
     const before = newMessageId();
     send('1', before);
     await until(() => replies.some((r) => r.id === '1' && r.type === 'complete'));
+    // Ignore the close frame too: paused, this client never reads it, answers it, or lets the
+    // server's close handshake finish before the session’s 1s terminate grace.
+    ws.pause();
 
     await endSession(sessionIdOf(a));
+    // Marking a chat read needs only the context's user, so it would run if the socket still
+    // spoke for the ended session (sending a message is also stopped by the session's device).
+    const stamp = new Date(0);
+    await prisma.conversationMember.update({
+      where: { conversationId_userId: { conversationId: chat, userId: alice.id } },
+      data: { lastReadAt: stamp },
+    });
+    try {
+      ws.send(
+        JSON.stringify({
+          id: 'read',
+          type: 'subscribe',
+          payload: {
+            query: `mutation($c: ID!) { markRead(conversationId: $c) { id } }`,
+            variables: { c: chat },
+          },
+        }),
+      );
+    } catch {
+      /* the socket may be gone already */
+    }
     const after = Array.from({ length: 5 }, () => newMessageId());
     for (const [i, id] of after.entries()) {
       try {
@@ -344,6 +368,11 @@ describe('a session that ends while its socket is open', () => {
     }
     await settle(600);
     ws.terminate();
+    const member = await prisma.conversationMember.findUniqueOrThrow({
+      where: { conversationId_userId: { conversationId: chat, userId: alice.id } },
+      select: { lastReadAt: true },
+    });
+    expect(member.lastReadAt).toEqual(stamp);
     const stored = (await prisma.message.findMany({ select: { id: true } })).map((m) => m.id);
     expect(stored).toContain(before); // control
     expect(stored.filter((id) => after.includes(id))).toEqual([]);
