@@ -6,6 +6,8 @@ import {
   historyKeyFor,
   onDeviceChange,
   onTrustChange,
+  REMOVAL_SLACK_MS,
+  removedSince,
   signMessage,
   syncDevices,
 } from '@/features/devices';
@@ -70,9 +72,19 @@ const refused = new Map<string, EpochError>();
 const id = (conversationId: string, ownerId: string, epoch: number) =>
   `${conversationId}\u0000${ownerId}\u0000${epoch}`;
 
-// What was refused may open after a change here (a device approved, this device's key ready).
-onTrustChange(() => refused.clear());
-onDeviceChange(() => refused.clear());
+/**
+ * What was refused may open after a change here (a device approved, this device's key ready). A
+ * fetch still running across the change started under the old trust: it is dropped (`opening`), and
+ * its refusal isn't kept (`generation`), so the next ask checks again under the new trust.
+ */
+let generation = 0;
+function forgetRefusals() {
+  generation++;
+  refused.clear();
+  opening.clear();
+}
+onTrustChange(forgetRefusals);
+onDeviceChange(forgetRefusals);
 onSignOut(() => {
   for (const e of opened.values()) e.key.fill(0);
   opened.clear();
@@ -119,6 +131,13 @@ async function open(
     { userId: device.userId, deviceId: device.deviceId },
     kemDecapsulate,
   );
+  // A maker removed since: nothing it says it made after the removal is believed (its seed may be
+  // in someone else's hands). What it made before stays readable.
+  const gone = await removedSince(ownerId, row.creatorDeviceId);
+  if (gone !== undefined && announcement.issuedAt > gone + REMOVAL_SLACK_MS) {
+    key.fill(0);
+    throw new EpochError('REMOVED');
+  }
   const result: OpenedEpoch = {
     ...expected,
     key,
@@ -145,16 +164,19 @@ export function epochKey(
   if (no) return Promise.reject(no);
   const running = opening.get(key);
   if (running) return running;
-  const p = (async () => {
+  const started = generation;
+  const p: Promise<OpenedEpoch> = (async () => {
     const { keyEpoch } = await call(KEY_EPOCH, { conversationId, userId: ownerId, number: epoch });
     if (!keyEpoch) throw new EpochError('MISSING');
     return open(conversationId, ownerId, epoch, keyEpoch);
   })()
     .catch((err: unknown) => {
-      if (err instanceof EpochError) refused.set(key, err);
+      if (err instanceof EpochError && started === generation) refused.set(key, err);
       throw err;
     })
-    .finally(() => opening.delete(key));
+    .finally(() => {
+      if (opening.get(key) === p) opening.delete(key);
+    });
   opening.set(key, p);
   return p;
 }

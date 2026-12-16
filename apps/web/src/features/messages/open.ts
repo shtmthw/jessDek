@@ -1,5 +1,12 @@
 import { fromBase64 } from '@/features/devices/api';
-import { historyKeyFor, isPending, onDeviceChange, onTrustChange } from '@/features/devices';
+import {
+  historyKeyFor,
+  isPending,
+  onDeviceChange,
+  onTrustChange,
+  REMOVAL_SLACK_MS,
+  removedSince,
+} from '@/features/devices';
 import type { Attachment } from '@/lib/gql';
 import { onSignOut } from '@/lib/sessionHooks';
 import { EpochError } from './epochErrors';
@@ -36,7 +43,9 @@ import type { MessageWhere, SealedMessage } from './seal';
  *
  * Results are kept in memory per page load, so a message is checked once. What was refused for a
  * reason that can pass (a device waiting for approval, a key not here yet) is looked at again when
- * trust here changes, which is how a new device's messages appear the moment it is approved.
+ * trust here changes, which is how a new device's messages appear the moment it is approved. A
+ * check still running across that change is dropped and started again. A failure that isn't a
+ * verdict (the network, say) is never kept: the message is tried again a little later.
  */
 
 /** Why a message can't be shown, in words a person gets (messages.ts has them). */
@@ -97,6 +106,12 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 const running = new Map<string, Promise<Answer>>();
+/** Failures in a row that weren't verdicts, per key: how long to wait before the next try. */
+const retries = new Map<string, number>();
+const timers = new Set<ReturnType<typeof setTimeout>>();
+
+/** Not a verdict on the message: something on the way failed (the network, say). Tried again. */
+class Passing extends Error {}
 const listeners = new Map<string, Set<() => void>>();
 /** Attachment id → its details, for what only has the attachment's id (a media request). */
 const files = new Map<string, { conversationId: string; file: ShownFile }>();
@@ -134,12 +149,21 @@ function forgetRefusals() {
     entries.delete(key);
     notify(key);
   }
+  // A check that started under the old trust could still save an old refusal: drop it, and let
+  // whoever is showing that message start a new one.
+  for (const key of [...running.keys()]) {
+    running.delete(key);
+    notify(key);
+  }
 }
 onTrustChange(forgetRefusals);
 onDeviceChange(forgetRefusals);
 onSignOut(() => {
   entries.clear();
   running.clear();
+  retries.clear();
+  timers.forEach(clearTimeout);
+  timers.clear();
   files.clear();
   for (const set of listeners.values()) set.forEach((fn) => fn());
 });
@@ -165,9 +189,19 @@ async function epochKeyOf(
     if (err instanceof EpochError) {
       if (err.code === 'NO_ENVELOPE') return 'EARLIER';
       if (err.code === 'UNTRUSTED') return 'PENDING';
+      return 'UNVERIFIED';
     }
-    return 'UNVERIFIED';
+    throw new Passing(); // the key couldn't be fetched: not a verdict on the message
   }
+}
+
+/**
+ * Whether a removed device signed this for a time well after this browser learned of the removal:
+ * then it isn't believed (its seed may be in someone else's hands). `signedAt` is the signed time.
+ */
+async function signedAfterRemoval(userId: string, deviceId: string, signedAt: number) {
+  const gone = await removedSince(userId, deviceId);
+  return gone !== undefined && signedAt > gone + REMOVAL_SLACK_MS;
 }
 
 async function check(conversationId: string, m: Openable): Promise<Shown> {
@@ -233,6 +267,8 @@ async function check(conversationId: string, m: Openable): Promise<Shown> {
       } satisfies ShownFile;
     });
     if (!body.text && list.length === 0) return refused('UNSHOWABLE');
+    if (await signedAfterRemoval(senderId, m.senderDeviceId, body.sentAt))
+      return refused('UNVERIFIED');
     return { ok: true, text: body.text, sentAt: body.sentAt, seq: body.seq, files: list };
   } catch (err) {
     if (err instanceof RulesError) return refused('UNSHOWABLE');
@@ -314,21 +350,53 @@ export function peek(conversationId: string, m: Openable): Shown | undefined {
 export function openStored(conversationId: string, m: Openable): Promise<Shown> {
   const known = peek(conversationId, m);
   if (known) return Promise.resolve(known);
-  const key = keyOf(conversationId, m.id);
+  return run(
+    keyOf(conversationId, m.id),
+    () => check(conversationId, m),
+    (shown) => settle(conversationId, m, shown),
+  );
+}
+
+/**
+ * Runs one check for `key` (or joins the one running) and keeps its verdict with `keep`. A check
+ * that throws gave no verdict (the network, say): the caller gets `UNVERIFIED` for now, nothing is
+ * kept, and whoever shows it is told to ask again later (2 s, doubling, at most a minute apart).
+ */
+function run<A extends Answer>(key: string, work: () => Promise<A>, keep: (a: A) => void) {
   const going = running.get(key);
-  if (going) return going as Promise<Shown>;
-  const p: Promise<Shown> = check(conversationId, m)
-    .catch(() => refused('UNVERIFIED'))
-    .then((shown) => {
-      // Not if it was started for another row, or the page's user signed out meanwhile.
-      if (running.get(key) === p) settle(conversationId, m, shown);
-      return shown;
-    })
+  if (going) return going as Promise<A>;
+  const p: Promise<A> = work()
+    .then(
+      (shown) => {
+        // Not if it was dropped (a trust change, another row, a sign-out) while it ran.
+        if (running.get(key) !== p) return shown;
+        retries.delete(key);
+        keep(shown);
+        return shown;
+      },
+      () => {
+        if (running.get(key) === p) retryLater(key);
+        return refused('UNVERIFIED') as A;
+      },
+    )
     .finally(() => {
       if (running.get(key) === p) running.delete(key);
     });
   running.set(key, p);
   return p;
+}
+
+function retryLater(key: string) {
+  const n = (retries.get(key) ?? 0) + 1;
+  retries.set(key, n);
+  const timer = setTimeout(
+    () => {
+      timers.delete(timer);
+      notify(key);
+    },
+    Math.min(60_000, 2000 * 2 ** (n - 1)),
+  );
+  timers.add(timer);
 }
 
 /** A message this browser sealed itself needs no checking: remember what it said. */
@@ -373,20 +441,11 @@ export function openReaction(
 ): Promise<ShownReaction> {
   const known = peekReaction(conversationId, messageId, r);
   if (known) return Promise.resolve(known);
-  const key = reactionKeyOf(conversationId, messageId, r.id);
-  const going = running.get(key);
-  if (going) return going as Promise<ShownReaction>;
-  const p: Promise<ShownReaction> = checkReaction(conversationId, messageId, r)
-    .catch(() => refused('UNVERIFIED'))
-    .then((shown) => {
-      if (running.get(key) === p) settleReaction(conversationId, messageId, r, shown);
-      return shown;
-    })
-    .finally(() => {
-      if (running.get(key) === p) running.delete(key);
-    });
-  running.set(key, p);
-  return p;
+  return run(
+    reactionKeyOf(conversationId, messageId, r.id),
+    () => checkReaction(conversationId, messageId, r),
+    (shown) => settleReaction(conversationId, messageId, r, shown),
+  );
 }
 
 /** A reaction this browser sealed itself needs no checking: remember its emoji. */

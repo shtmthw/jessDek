@@ -30,6 +30,8 @@ export {
   kemKeyFor,
   kemKeysOf,
   syncDevices,
+  removedSince,
+  REMOVAL_SLACK_MS,
   keyFor,
   onDeviceAdded,
   onDeviceRemoved,

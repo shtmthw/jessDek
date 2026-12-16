@@ -93,6 +93,19 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T> {
   return locks && owner ? (locks.request(`jessdek-trust:${owner}`, fn) as Promise<T>) : fn();
 }
 
+/** The first time a device is seen gone, remember when: its signatures from later aren't believed. */
+function markRemoved(entry: KnownDevice, now: number) {
+  if (!entry.removed) entry.removedAt = now;
+  entry.removed = true;
+}
+
+/**
+ * How far past `removedAt` a removed device's signed time may be and still be believed: the sender's
+ * clock may run ahead of this one, and a message sent just before the removal may be stamped a little
+ * after it. Generous on purpose: it only stops content made well after the removal.
+ */
+export const REMOVAL_SLACK_MS = 60 * 60_000;
+
 /**
  * Applies one listed device to what's known of its owner. Returns true when a known id came back
  * with a different key (signing key, or a KEM key it signed).
@@ -133,6 +146,7 @@ function applyDevice(
     return first;
   }
   entry.removed = false;
+  delete entry.removedAt;
   return applyKem(entry, d, checkKem);
 }
 
@@ -160,7 +174,7 @@ export function mergeDevices(
     if (applyDevice(trust, people, d, firstSight, now, ownDeviceId, checkKem))
       keyChanges.push(d.id);
   }
-  for (const [id, entry] of Object.entries(people)) if (!listed.has(id)) entry.removed = true;
+  for (const [id, entry] of Object.entries(people)) if (!listed.has(id)) markRemoved(entry, now);
   trust.people[userId] = people;
   return keyChanges;
 }
@@ -328,6 +342,21 @@ export async function historyKeyFor(userId: string, deviceId: string): Promise<U
 }
 
 /**
+ * When this browser learned that `userId`'s device `deviceId` was removed, if it was: what that
+ * device signed for a time later than this (plus `REMOVAL_SLACK_MS`) is refused, epochs and
+ * messages alike. A removed device's seed may be in someone else's hands, and `historyKeyFor` keeps
+ * its key for its history. Undefined for a listed device, this one, or a record from before
+ * removal times were kept. Never fetches.
+ */
+export async function removedSince(userId: string, deviceId: string): Promise<number | undefined> {
+  const own = getDevice();
+  if (own && own.userId === userId && own.deviceId === deviceId) return undefined;
+  if (!owner) return undefined;
+  const entry = (await store()).people[userId]?.[deviceId];
+  return entry?.removed ? entry.removedAt : undefined;
+}
+
+/**
  * Whether `userId`'s device `deviceId` is waiting for this browser's approval: its messages are
  * held back, and shown as soon as it is approved. False for one that is rejected, unknown or whose
  * key changed (those are never shown).
@@ -441,7 +470,7 @@ export async function onDeviceRemoved(userId: string, deviceId: string): Promise
   if (!owner || !(await store()).people[userId]?.[deviceId]) return;
   await update((t) => {
     const entry = t.people[userId]?.[deviceId];
-    if (entry) entry.removed = true;
+    if (entry) markRemoved(entry, Date.now());
   });
 }
 

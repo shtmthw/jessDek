@@ -10,7 +10,8 @@ export type EpochFailure =
   | 'PLACE' // it's for another chat, owner, epoch or device than the one asked for
   | 'NO_ENVELOPE' // this device isn't among its recipients, or got no envelope
   | 'ENVELOPE' // the envelope isn't the one announced, or doesn't open
-  | 'COMMITMENT'; // the key isn't the one the announcement committed to
+  | 'COMMITMENT' // the key isn't the one the announcement committed to
+  | 'REMOVED'; // its maker was removed before the time it says it was made (trust.ts removedSince)
 
 export class EpochError extends Error {
   constructor(readonly code: EpochFailure) {

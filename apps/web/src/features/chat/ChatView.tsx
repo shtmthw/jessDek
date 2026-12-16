@@ -354,15 +354,23 @@ function ChatScreen({ id }: { id: string }) {
 
   // Real history plus your sends in flight. A send has the same id before and after it's stored, so
   // it never shows twice, whichever arrives first: the send's answer or the live echo of it.
+  // Your own message stays as you wrote it until its stored row has an answer: the live echo can
+  // arrive before the send's answer, and its row would show blank while it opened.
   const { display, onScreen } = useMemo(() => {
-    /** Your sends from this view that are in the list. */
+    /** Your sends from this view that are in the list, with an answer. */
     const onScreen = new Set<string>();
-    const out: DisplayMessage[] = messages.map((m) => {
-      const shown = toDisplay(m, answers.get(m.id));
-      if (!sentHere.current.has(m.id)) return shown;
+    const waiting = new Set(pending.map((p) => p.id));
+    const out: DisplayMessage[] = [];
+    for (const m of messages) {
+      const answer = answers.get(m.id);
+      if (!sentHere.current.has(m.id)) {
+        out.push(toDisplay(m, answer));
+        continue;
+      }
+      if (!answer && waiting.has(m.id)) continue; // the pending bubble below shows it
       onScreen.add(m.id);
-      return asSent(shown);
-    });
+      out.push(asSent(toDisplay(m, answer)));
+    }
     const sender = {
       id: viewer.id,
       displayName: viewer.displayName,
@@ -385,6 +393,13 @@ function ChatScreen({ id }: { id: string }) {
     }
     return { display: out, onScreen };
   }, [messages, answers, pending, viewer]);
+
+  // The echo of your own send, before its answer: this browser sealed it, so it needs no opening
+  // (sentAs remembers it only if the stored bytes are the ones sealed here).
+  useEffect(() => {
+    for (const m of messages)
+      if (sentHere.current.has(m.id) && !answers.has(m.id)) rememberSent(id, m);
+  }, [messages, answers, id]);
 
   // Forget pending entries once their real message is on screen. That can be the only sign that a
   // send worked (its answer was lost), so its files are kept from here too.
@@ -447,8 +462,8 @@ function ChatScreen({ id }: { id: string }) {
       rememberSent(id, sent.sendMessage);
       forgetSealed(messageId);
       setPending((p) => p.map((x) => (x.id === messageId ? { ...x, status: 'sent' } : x)));
+      // Its files are kept once it's on screen (the effect above), not here as well.
       applyMessage(client, viewer.id, sent.sendMessage);
-      if (prepared) await keepFiles(prepared, id);
     } catch (err) {
       // Keys that can't be made (too many devices in the chat, or too many new keys for now) say
       // why; other key errors aren't worded for people.

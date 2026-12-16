@@ -47,11 +47,14 @@ export function useShownMap(
   messages: readonly Openable[],
 ): ReadonlyMap<string, Shown> {
   const [version, bump] = useReducer((n: number) => n + 1, 0);
+  // Subscribed once per list, not again on every answer (that grew with the square of the list).
   useEffect(() => {
     const offs = messages.map((m) => subscribe(conversationId, m.id, bump));
-    for (const m of messages) if (!peek(conversationId, m)) void openStored(conversationId, m);
     return () => offs.forEach((off) => off());
-    // `version` re-runs this after a refusal was forgotten, so the check starts again.
+  }, [conversationId, messages]);
+  // Starts what has no answer: at first, and after a refusal was forgotten or a try failed.
+  useEffect(() => {
+    for (const m of messages) if (!peek(conversationId, m)) void openStored(conversationId, m);
   }, [conversationId, messages, version]);
   return useMemo(() => {
     const out = new Map<string, Shown>();

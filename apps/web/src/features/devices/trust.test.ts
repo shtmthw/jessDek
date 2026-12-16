@@ -26,6 +26,7 @@ import {
   setDeviceFetcher,
   setStrict,
   startTrust,
+  removedSince,
   stopTrust,
   syncDevices,
   verify,
@@ -408,6 +409,28 @@ describe('the trust store', () => {
     // The id list names a device the devices query doesn't back up: nothing new is sealed to.
     await syncDevices([{ userId: 'bob', deviceIds: ['b1', 'b9'] }]);
     expect((await kemKeysOf('bob', { fetch: false })).map((d) => d.deviceId)).toEqual(['b1']);
+  });
+
+  it('removedSince: when this browser first saw a device gone, kept until it comes back', async () => {
+    listed = [withKem('bob', 'b1', 1, 101), withKem('bob', 'b2', 2, 102)];
+    await keyFor('bob', 'b1');
+    expect(await removedSince('bob', 'b1')).toBeUndefined();
+    const before = Date.now();
+    await onDeviceRemoved('bob', 'b1');
+    const at = await removedSince('bob', 'b1');
+    expect(at).toBeGreaterThanOrEqual(before);
+    // Seen gone again later (a refresh): the first time stands.
+    listed = listed.filter((d) => d.id !== 'b1');
+    await refresh('bob', { force: true });
+    expect(await removedSince('bob', 'b1')).toBe(at);
+    listed.push(withKem('bob', 'b2x', 3, 103)); // b2 is gone in a refresh too
+    listed = listed.filter((d) => d.id !== 'b2');
+    await refresh('bob', { force: true });
+    expect(await removedSince('bob', 'b2')).toBeGreaterThanOrEqual(before);
+    // Kept across restarts.
+    stopTrust();
+    startTrust('alice');
+    expect(await removedSince('bob', 'b1')).toBe(at);
   });
 
   it('historyKeyFor: a removed device that was trusted still checks its old messages', async () => {

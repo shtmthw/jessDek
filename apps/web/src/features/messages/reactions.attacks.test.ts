@@ -40,6 +40,8 @@ const world = vi.hoisted(() => ({
 }));
 
 vi.mock('@/features/devices', () => ({
+  removedSince: async () => undefined,
+  REMOVAL_SLACK_MS: 60 * 60_000,
   historyKeyFor: async (_user: string, deviceId: string) => world.trusted.get(deviceId) ?? null,
   isPending: async (_user: string, deviceId: string) => world.pending.has(deviceId),
   onTrustChange: (fn: () => void) => {

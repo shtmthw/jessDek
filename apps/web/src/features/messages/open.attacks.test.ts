@@ -16,6 +16,8 @@ const bob = sign.keygen(crypto.getRandomValues(new Uint8Array(32)));
 const mallory = sign.keygen(crypto.getRandomValues(new Uint8Array(32)));
 
 const world = vi.hoisted(() => ({
+  /** Devices removed, and when this browser learned it (ms). */
+  removed: new Map<string, number>(),
   /** deviceId → public key, for devices this browser trusts (or trusted once). */
   trusted: new Map<string, Uint8Array>(),
   pending: new Set<string>(),
@@ -23,10 +25,18 @@ const world = vi.hoisted(() => ({
   epochs: new Map<string, Uint8Array | string>(),
   epochCalls: 0,
   trustListeners: new Set<() => void>(),
+  /** While set, the trust lookup waits on it (a check caught in flight). */
+  gate: null as null | Promise<void>,
 }));
 
 vi.mock('@/features/devices', () => ({
-  historyKeyFor: async (_user: string, deviceId: string) => world.trusted.get(deviceId) ?? null,
+  removedSince: async (_user: string, deviceId: string) => world.removed.get(deviceId),
+  REMOVAL_SLACK_MS: 60 * 60_000,
+  historyKeyFor: async (_user: string, deviceId: string) => {
+    const key = world.trusted.get(deviceId) ?? null;
+    await world.gate;
+    return key;
+  },
   isPending: async (_user: string, deviceId: string) => world.pending.has(deviceId),
   onTrustChange: (fn: () => void) => {
     world.trustListeners.add(fn);
@@ -40,6 +50,7 @@ vi.mock('./epochs', async () => {
     epochKey: async (_chat: string, owner: string, epoch: number) => {
       world.epochCalls++;
       const got = world.epochs.get(`${owner}/${epoch}`);
+      if (got === 'NETWORK') throw new TypeError('Failed to fetch');
       if (typeof got === 'string') throw new EpochError(got as never);
       if (!got) throw new EpochError('MISSING');
       return { key: got };
@@ -125,6 +136,8 @@ beforeEach(async () => {
   world.pending = new Set();
   world.epochs = new Map([['bob/1', KEY]]);
   world.epochCalls = 0;
+  world.removed = new Map();
+  world.gate = null;
 });
 
 const reason = async (m: ReturnType<typeof row>, chat = 'chat') => {
@@ -279,6 +292,48 @@ describe('fails: it opens, but isn’t a valid message (a sender can seal anythi
     expect(await reason(m)).toBe('UNSHOWABLE');
     world.trustListeners.forEach((fn) => fn());
     expect(peek('chat', m)).toMatchObject({ ok: false, reason: 'UNSHOWABLE' });
+  });
+});
+
+describe('code review of steps 6–8', () => {
+  it('a removed device: what it signed before the removal shows; what it stamps well after is refused', async () => {
+    const m = row(await seal('hi')); // sentAt 1000
+    world.removed.set('bob-phone', 1_000);
+    expect(await reason(m)).toBe('shown');
+    await runSignOutHooks();
+    world.removed.set('bob-phone', 1_000 - 60 * 60_000 - 1); // learned of it over an hour earlier
+    expect(await reason(m)).toBe('UNVERIFIED');
+  });
+
+  it('a key that couldn’t be fetched (the network) is no verdict: nothing kept, the next ask opens it', async () => {
+    vi.useFakeTimers();
+    try {
+      world.epochs.set('bob/1', 'NETWORK');
+      const m = row(await seal('hi'));
+      expect(await reason(m)).toBe('UNVERIFIED');
+      expect(peek('chat', m)).toBeUndefined(); // not kept as "Couldn't be verified"
+      world.epochs.set('bob/1', KEY);
+      expect(await reason(m)).toBe('shown');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a check caught in flight by an approval doesn’t keep its old "pending"', async () => {
+    world.trusted.clear();
+    world.pending.add('bob-phone');
+    const m = row(await seal('hi'));
+    let release!: () => void;
+    world.gate = new Promise((r) => (release = r));
+    const before = openStored('chat', m); // waiting on the trust lookup
+    world.trusted.set('bob-phone', bob.publicKey); // the approval lands meanwhile
+    world.pending.clear();
+    world.trustListeners.forEach((fn) => fn());
+    world.gate = null;
+    release();
+    await before;
+    expect(peek('chat', m)).toBeUndefined(); // the old run's answer wasn't kept
+    expect(await reason(m)).toBe('shown');
   });
 });
 

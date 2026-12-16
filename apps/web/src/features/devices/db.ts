@@ -42,6 +42,12 @@ export interface KnownDevice {
   /** The server stopped listing it (removed, or signed out). */
   removed: boolean;
   /**
+   * When this browser learned it was removed (its own clock, ms). Nothing it signed later than
+   * that (give or take `REMOVAL_SLACK_MS`) is believed: its seed may be in someone else's hands.
+   * Missing while it's listed, and in records from before this existed.
+   */
+  removedAt?: number;
+  /**
    * The server once listed this device id with a different signing key, or with a different KEM
    * key that the device itself signed. Ids are never reused and a device signs one KEM key only,
    * so neither can happen honestly: the device is refused for good, whatever its state.

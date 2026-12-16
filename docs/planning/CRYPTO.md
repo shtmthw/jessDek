@@ -519,6 +519,16 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
 
 ## 4. Known limits
 
+- **A removed device's seed, with a dishonest server, can still pass off backdated content.** A
+  removed device's key stays good for its history (`historyKeyFor`), so a contact's old messages
+  keep verifying after they sign out. To stop its seed being used for new content, each browser
+  keeps when it first saw the device gone (`removedSince`), and refuses an epoch announced, or a
+  message stamped, more than an hour after that (`REMOVAL_SLACK_MS`, for clocks that run ahead).
+  Those times are signed by the device itself, so whoever holds its seed can sign an earlier
+  time, and a dishonest server can deliver such a message; it then shows among that person's
+  older messages. Telling them apart would need a time the server can't choose (a signed
+  checkpoint from another of their devices, say); not built. Reactions carry no signed time and
+  aren't checked this way.
 - **Trust on first look.** The devices a person has when a browser first looks at them (when a chat
   with them opens) are trusted without a check, so a server that was already malicious at that
   moment could slip in a device of its own then. Comparing codes (card, Group info) is the check,

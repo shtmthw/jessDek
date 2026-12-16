@@ -48,6 +48,8 @@ const all = [
 
 // ---- This browser: which device it is, and whom it trusts ----
 const state = vi.hoisted(() => ({
+  /** Devices removed, and when this browser learned it (ms). */
+  removed: new Map<string, number>(),
   me: null as null | { userId: string; deviceId: string },
   trusted: new Set<string>(),
   listeners: new Set<() => void>(),
@@ -61,6 +63,8 @@ const byId = (deviceId: string) => all.find((d) => d.deviceId === deviceId)!;
 const ownDevice = () => byId(state.me!.deviceId);
 
 vi.mock('@/features/devices', () => ({
+  removedSince: async (_user: string, deviceId: string) => state.removed.get(deviceId),
+  REMOVAL_SLACK_MS: 60 * 60_000,
   getDevice: () => {
     if (!state.me) return null;
     const d = byId(state.me.deviceId);
@@ -258,6 +262,7 @@ beforeEach(() => {
   state.synced = [];
   state.kemFetches = 0;
   state.crowd = [];
+  state.removed = new Map();
 });
 
 describe('sending', () => {
@@ -362,6 +367,19 @@ describe('sending, at scale (ultrareview of step 6)', () => {
     expect(err).toMatchObject({ code: 'TOO_MANY_DEVICES' });
     expect((err as Error).message).toMatch(/258 devices.*at most 256/);
     expect(server.creates).toBe(0);
+  });
+});
+
+describe('a removed maker (code review of steps 6–8)', () => {
+  it('what it made before the removal opens; what it says it made well after is refused', async () => {
+    await as(bobPhone, [alicePhone]);
+    const now = Date.now();
+    await plant(alicePhone, 'alice', 1, [alicePhone, bobPhone], now);
+    state.removed.set('alice-phone', now - 2 * 60 * 60_000); // removed two hours before
+    expect(await refusal(epochKey('chat', 'alice', 1))).toBe('REMOVED');
+    state.removed.set('alice-phone', now - 10 * 60_000); // within the slack: a clock a bit ahead
+    trustChanged();
+    expect((await epochKey('chat', 'alice', 1)).epoch).toBe(1);
   });
 });
 

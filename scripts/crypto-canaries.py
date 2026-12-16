@@ -612,6 +612,20 @@ MUTATIONS = [
     ('Scale: open invites don’t count toward the cap', GROUPS, [
         (CONVERSATIONS, '  if (existing.size + open + toInvite.length > MAX_GROUP_MEMBERS) throw groupFull();',
          '  if (existing.size + (void open, 0) + toInvite.length > MAX_GROUP_MEMBERS) throw groupFull();')]),
+    # Code review of steps 6-8: a removed device's later signatures, checks caught by a trust change.
+    ('Review: a removed device’s new epoch is believed', WEB, [
+        (EPOCHS, '  if (gone !== undefined && announcement.issuedAt > gone + REMOVAL_SLACK_MS) {',
+         '  if ((void REMOVAL_SLACK_MS, false) && gone !== undefined) {')]),
+    ('Review: a removed device’s new message is believed', WEB, [
+        (OPEN, '  return gone !== undefined && signedAt > gone + REMOVAL_SLACK_MS;',
+         '  return (void signedAt, void REMOVAL_SLACK_MS, gone !== gone);')]),
+    ('Review: the removal time moves on every refresh', WEB, [
+        (TRUST, '  if (!entry.removed) entry.removedAt = now;', '  entry.removedAt = now;')]),
+    ('Review: a check running across an approval keeps its old answer', WEB, [
+        (OPEN, '  for (const key of [...running.keys()]) {\n    running.delete(key);\n    notify(key);\n  }\n', '')]),
+    ('Review: a network failure is kept as "Couldn’t be verified"', WEB, [
+        (OPEN, '        if (running.get(key) === p) retryLater(key);\n        return refused(\'UNVERIFIED\') as A;',
+         '        const no = refused(\'UNVERIFIED\') as A;\n        if (running.get(key) === p) keep(no);\n        return no;')]),
     ('Messages: the message of any attachment is given to anyone', SERVER, [
         (MESSAGES, '  await requireMember(userId, attachment.message.conversationId);\n  return prisma.message.findUniqueOrThrow({',
          '  return prisma.message.findUniqueOrThrow({')]),
