@@ -7,6 +7,8 @@
 
 **A game-like, private chat app. Direct messages and group chats, end-to-end encrypted with post-quantum cryptography, with character avatars, shareable cards and a deck for meeting people who like what you like.**
 
+**Live at [jessdek.me](https://jessdek.me).**
+
 [![CI](https://github.com/shtmthw/jessDek/actions/workflows/ci.yml/badge.svg)](https://github.com/shtmthw/jessDek/actions/workflows/ci.yml)
 [![Docker Hub](https://img.shields.io/docker/pulls/matthew552/jessdek?label=docker%20hub)](https://hub.docker.com/r/matthew552/jessdek)
 
@@ -52,7 +54,7 @@
 
 ## Quick start
 
-Run it on your own machine with Docker:
+The app is live at [jessdek.me](https://jessdek.me). To run it on your own machine with Docker:
 
 ```bash
 curl -O https://raw.githubusercontent.com/shtmthw/jessDek/master/docker-compose.yml
