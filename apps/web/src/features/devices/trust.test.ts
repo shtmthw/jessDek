@@ -5,7 +5,10 @@ import { checkKemKey, kem, sign, signKemKey } from '@/lib/pqc';
 import { resetDeviceDb, readTrust, type StoredTrust } from './db';
 import {
   addDevice,
+  adoptVouched,
+  applyVouch,
   approve,
+  foundingDevice,
   devicesFor,
   fingerprintFor,
   historyKeyFor,
@@ -25,6 +28,7 @@ import {
   reject,
   setDeviceFetcher,
   setStrict,
+  standingOf,
   startTrust,
   removedSince,
   stopTrust,
@@ -231,6 +235,96 @@ describe('mergeDevices: the trust rules', () => {
   });
 });
 
+describe('the founding device and handing down a removed device’s key', () => {
+  const T = (d: string) => `2026-12-${d}T10:00:00Z`;
+  /** Alice's browser: it first looked at its own account when a1 (oldest) and a2 were listed. */
+  function aliceSees(...devices: Device[]) {
+    const t = empty('alice');
+    mergeDevices(t, 'alice', devices, 1_000, devices.at(-1)!.id);
+    return t;
+  }
+  const NOW = 10_000_000;
+
+  it('the founding device is the oldest listed one this browser trusts', () => {
+    const t = aliceSees(device('alice', 'a2', 2, T('10')), device('alice', 'a1', 1, T('05')));
+    expect(foundingDevice(t, 'alice')).toBe('a1');
+  });
+
+  it('when the founding device is removed, the next oldest takes over', () => {
+    const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a2', 2, T('10')));
+    mergeDevices(t, 'alice', [device('alice', 'a2', 2, T('10'))], 2_000, 'a2');
+    expect(foundingDevice(t, 'alice')).toBe('a2');
+  });
+
+  it('fails: a pending, rejected or changed device is never the founder, however old the server says it is', () => {
+    const t = aliceSees(device('alice', 'a2', 2, T('10')));
+    // Added later, dated earlier by the server: pending here, so not the founder.
+    mergeDevices(t, 'alice', [device('alice', 'a2', 2, T('10')), device('alice', 'old', 9, T('01'))], 2_000, 'a2');
+    expect(t.people.alice!.old!.state).toBe('pending');
+    expect(foundingDevice(t, 'alice')).toBe('a2');
+    t.people.alice!.old!.state = 'rejected';
+    expect(foundingDevice(t, 'alice')).toBe('a2');
+  });
+
+  it('takes a key handed down by the founding device: trusted, removed, at the time handed down', () => {
+    const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')));
+    expect(applyVouch(t, 'a1', 'gone', key(7), NOW - 5_000, NOW)).toBe(true);
+    expect(t.people.alice!.gone).toMatchObject({
+      publicKey: key(7),
+      state: 'trusted',
+      removed: true,
+      removedAt: NOW - 5_000,
+      keyChanged: false,
+      vouchedBy: 'a1',
+    });
+  });
+
+  it('fails: a key handed down by a device that isn’t the founder', () => {
+    const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')));
+    expect(applyVouch(t, 'a3', 'gone', key(7), NOW - 5_000, NOW)).toBe(false);
+    expect(applyVouch(t, 'nobody', 'gone', key(7), NOW - 5_000, NOW)).toBe(false);
+    expect(t.people.alice!.gone).toBeUndefined();
+  });
+
+  it('fails: a device known here is never overwritten, whatever its state', () => {
+    const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')));
+    mergeDevices(t, 'alice', [...[1, 3].map((n) => device('alice', `a${n}`, n, T(n === 1 ? '05' : '19'))), device('alice', 'p', 4, T('20'))], 2_000, 'a3');
+    expect(applyVouch(t, 'a1', 'p', key(7), NOW, NOW)).toBe(false); // pending here
+    expect(applyVouch(t, 'a1', 'a3', key(7), NOW, NOW)).toBe(false); // listed
+    expect(t.people.alice!.p!.publicKey).toEqual(key(4));
+  });
+
+  it('fails: a key another device here already holds, or the founder vouching for itself', () => {
+    const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')));
+    expect(applyVouch(t, 'a1', 'gone', key(3), NOW, NOW)).toBe(false);
+    expect(applyVouch(t, 'a1', 'a1', key(7), NOW, NOW)).toBe(false);
+  });
+
+  it('fails: a removal time far in this browser’s future; a little ahead is taken as now', () => {
+    const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')));
+    expect(applyVouch(t, 'a1', 'far', key(7), NOW + 2 * 60 * 60_000, NOW)).toBe(false);
+    expect(applyVouch(t, 'a1', 'near', key(8), NOW + 60_000, NOW)).toBe(true);
+    expect(t.people.alice!.near!.removedAt).toBe(NOW);
+  });
+
+  it('fails: only for this browser’s own account', () => {
+    const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')));
+    mergeDevices(t, 'bob', [device('bob', 'b1', 5, T('05'))]);
+    const other = { ...t, owner: 'bob' };
+    expect(applyVouch(other, 'a1', 'gone', key(7), NOW, NOW)).toBe(false);
+    expect(t.people.bob!.gone).toBeUndefined();
+  });
+
+  it('a handed-down device stays removed even if the server lists it again', () => {
+    const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')));
+    applyVouch(t, 'a1', 'gone', key(7), NOW - 5_000, NOW);
+    const back = { ...device('alice', 'gone', 7, T('01')) };
+    mergeDevices(t, 'alice', [device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')), back], NOW, 'a3');
+    expect(t.people.alice!.gone).toMatchObject({ removed: true, removedAt: NOW - 5_000 });
+    expect(foundingDevice(t, 'alice')).toBe('a1');
+  });
+});
+
 describe('the trust store', () => {
   let listed: Device[];
   let fetches: string[];
@@ -431,6 +525,30 @@ describe('the trust store', () => {
     stopTrust();
     startTrust('alice');
     expect(await removedSince('bob', 'b1')).toBe(at);
+  });
+
+  it('standingOf: pending, one of your own removed before this browser saw it, or neither', async () => {
+    listed = [device('alice', 'a1', 1), device('bob', 'b1', 2)];
+    await keyFor('alice', 'a1');
+    await keyFor('bob', 'b1');
+    listed.push(device('bob', 'b2', 3));
+    await refresh('bob', { force: true });
+    expect(await standingOf('bob', 'b2')).toBe('pending');
+    expect(await standingOf('alice', 'gone')).toBe('signed-out'); // never listed to this browser
+    expect(await standingOf('bob', 'gone')).toBe('untrusted'); // someone else's: never "signed out"
+    await reject('bob', 'b2');
+    expect(await standingOf('bob', 'b2')).toBe('untrusted');
+  });
+
+  it('a handed-down key answers for history, never for anything new', async () => {
+    listed = [device('alice', 'a1', 1)];
+    await keyFor('alice', 'a1');
+    expect(await adoptVouched('a1', 'gone', key(7), Date.now() - 1_000)).toBe(true);
+    expect(await historyKeyFor('alice', 'gone')).toEqual(key(7));
+    expect(await keyFor('alice', 'gone')).toBeNull();
+    expect(await kemKeyFor('alice', 'gone')).toBeNull();
+    expect(await removedSince('alice', 'gone')).toBeLessThanOrEqual(Date.now());
+    expect(devicesFor('alice').map((d) => d.deviceId)).toEqual(['a1']);
   });
 
   it('historyKeyFor: a removed device that was trusted still checks its old messages', async () => {

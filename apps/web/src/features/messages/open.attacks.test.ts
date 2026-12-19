@@ -21,6 +21,9 @@ const world = vi.hoisted(() => ({
   /** deviceId → public key, for devices this browser trusts (or trusted once). */
   trusted: new Map<string, Uint8Array>(),
   pending: new Set<string>(),
+  /** Own devices removed before this browser saw them, and keys the founding device hands down. */
+  signedOut: new Set<string>(),
+  vouched: new Map<string, Uint8Array>(),
   /** `${owner}/${epoch}` → what the epoch lookup answers: a key, or the reason it can't. */
   epochs: new Map<string, Uint8Array | string>(),
   epochCalls: 0,
@@ -37,12 +40,20 @@ vi.mock('@/features/devices', () => ({
     await world.gate;
     return key;
   },
-  isPending: async (_user: string, deviceId: string) => world.pending.has(deviceId),
+  standingOf: async (_user: string, deviceId: string) =>
+    world.pending.has(deviceId)
+      ? 'pending'
+      : world.signedOut.has(deviceId)
+        ? 'signed-out'
+        : 'untrusted',
   onTrustChange: (fn: () => void) => {
     world.trustListeners.add(fn);
     return () => world.trustListeners.delete(fn);
   },
   onDeviceChange: () => () => {},
+}));
+vi.mock('@/features/devices/vouch', () => ({
+  vouchedKeyFor: async (_user: string, deviceId: string) => world.vouched.get(deviceId) ?? null,
 }));
 vi.mock('./epochs', async () => {
   const { EpochError } = await import('./epochErrors');
@@ -134,6 +145,8 @@ beforeEach(async () => {
   await runSignOutHooks();
   world.trusted = new Map([['bob-phone', bob.publicKey]]);
   world.pending = new Set();
+  world.signedOut = new Set();
+  world.vouched = new Map();
   world.epochs = new Map([['bob/1', KEY]]);
   world.epochCalls = 0;
   world.removed = new Map();
@@ -181,6 +194,31 @@ describe('fails: a message that shouldn’t be shown', () => {
     world.trustListeners.forEach((fn) => fn());
     expect(peek('chat', m)).toBeUndefined(); // looked at again
     expect(await reason(m)).toBe('shown');
+  });
+
+  it('from one of your own devices removed before this browser saw it: says so, not "approve"', async () => {
+    world.trusted.clear();
+    world.signedOut.add('bob-phone');
+    expect(await reason(row(await seal('hi')))).toBe('SIGNED_OUT');
+  });
+
+  it('from such a device, once the founding device hands its key down: shown', async () => {
+    world.trusted.clear();
+    world.vouched.set('bob-phone', bob.publicKey);
+    expect(await reason(row(await seal('hi')))).toBe('shown');
+  });
+
+  it('attack: a handed-down key doesn’t pass another device’s forgery', async () => {
+    world.trusted.clear();
+    world.vouched.set('bob-phone', bob.publicKey);
+    expect(await reason(row(await seal('hi', {}, mallory)))).toBe('UNVERIFIED');
+  });
+
+  it('from a handed-down device, stamped well after its removal: refused', async () => {
+    world.trusted.clear();
+    world.vouched.set('bob-phone', bob.publicKey);
+    world.removed.set('bob-phone', 1_000 - 2 * 60 * 60_000); // sentAt is 1000
+    expect(await reason(row(await seal('hi')))).toBe('UNVERIFIED');
   });
 
   it('signed by a device other than the one it names (the server’s own forgery)', async () => {
@@ -242,9 +280,20 @@ describe('fails: no key to open it with', () => {
     expect(await reason(row(await seal('hi')))).toBe('EARLIER');
   });
 
-  it('under an epoch made by a device that isn’t trusted: held back as pending', async () => {
-    world.epochs.set('bob/1', 'UNTRUSTED');
+  it('under an epoch made by a device waiting for approval: held back as pending', async () => {
+    world.epochs.set('bob/1', 'PENDING');
     expect(await reason(row(await seal('hi')))).toBe('PENDING');
+  });
+
+  it('under an epoch made by a device that can’t be approved: never asks for approval', async () => {
+    // The phone's bug (2026-12-19): an unknown maker read "Approve … new device".
+    world.epochs.set('bob/1', 'UNTRUSTED');
+    expect(await reason(row(await seal('hi')))).toBe('UNVERIFIED');
+  });
+
+  it('under an epoch made by one of your own devices removed before this browser saw it', async () => {
+    world.epochs.set('bob/1', 'SIGNED_OUT');
+    expect(await reason(row(await seal('hi')))).toBe('SIGNED_OUT');
   });
 
   it('under an epoch the server doesn’t have, or that fails its checks', async () => {

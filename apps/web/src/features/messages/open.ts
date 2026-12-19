@@ -1,12 +1,14 @@
 import { fromBase64 } from '@/features/devices/api';
 import {
   historyKeyFor,
-  isPending,
   onDeviceChange,
   onTrustChange,
   REMOVAL_SLACK_MS,
   removedSince,
+  standingOf,
+  type Standing,
 } from '@/features/devices';
+import { vouchedKeyFor } from '@/features/devices/vouch';
 import type { Attachment } from '@/lib/gql';
 import { onSignOut } from '@/lib/sessionHooks';
 import { EpochError } from './epochErrors';
@@ -25,7 +27,9 @@ import type { MessageWhere, SealedMessage } from './seal';
  * Each stored message goes through five checks, in this order, and stops at the first that fails:
  *
  * 1. **Is the sending device trusted here?** `historyKeyFor`: a device this browser trusted, even
- *    one that has been removed since, so a contact's history survives their signing out.
+ *    one that has been removed since, so a contact's history survives their signing out. For one
+ *    of your own devices removed before this browser saw it, the founding device may hand its key
+ *    down (`vouchedKeyFor`, devices/vouch.ts).
  * 2. **Is the signature right?** ML-DSA-87, over the place this browser checked, *before* anything
  *    is fetched or decrypted for it, so a forgery stops here.
  * 3. **Is there an epoch key for it?** This device's envelope for the sender's epoch, checked
@@ -50,8 +54,13 @@ import type { MessageWhere, SealedMessage } from './seal';
 
 /** Why a message can't be shown, in words a person gets (messages.ts has them). */
 export type Unreadable =
-  /** Its sender's device is waiting for this browser's approval. */
+  /** Its sender's device, or the one that made its key, is waiting for this browser's approval. */
   | 'PENDING'
+  /**
+   * One of your own devices sent it, or made its key, and was removed before this browser saw it,
+   * and your founding device hasn't handed its key down (it isn't online, or never knew it).
+   */
+  | 'SIGNED_OUT'
   /** The signature, or the key it should be checked against, isn't there. */
   | 'UNVERIFIED'
   /** Sent before this device could read the chat: no key for it was ever sealed to this device. */
@@ -170,11 +179,15 @@ onSignOut(() => {
 
 const refused = (reason: Unreadable): { ok: false; reason: Unreadable } => ({ ok: false, reason });
 
+/** Why there's no key, in the words a person gets. Only `pending` can be fixed by approving. */
+const reasonOf = (standing: Standing): Unreadable =>
+  standing === 'pending' ? 'PENDING' : standing === 'signed-out' ? 'SIGNED_OUT' : 'UNVERIFIED';
+
 /** Check 1: the trust store's key for a device, or why there is none. */
 async function trustedKey(userId: string, deviceId: string): Promise<Uint8Array | Unreadable> {
-  const key = await historyKeyFor(userId, deviceId);
+  const key = (await historyKeyFor(userId, deviceId)) ?? (await vouchedKeyFor(userId, deviceId));
   if (key) return key;
-  return (await isPending(userId, deviceId)) ? 'PENDING' : 'UNVERIFIED';
+  return reasonOf(await standingOf(userId, deviceId));
 }
 
 /** Check 3: this device's copy of `owner`'s epoch key for the chat, or why there is none. */
@@ -188,7 +201,10 @@ async function epochKeyOf(
   } catch (err) {
     if (err instanceof EpochError) {
       if (err.code === 'NO_ENVELOPE') return 'EARLIER';
-      if (err.code === 'UNTRUSTED') return 'PENDING';
+      // Only a maker that waits for approval here can be approved: an unknown, refused or
+      // changed one can't, so it never asks for that.
+      if (err.code === 'PENDING') return 'PENDING';
+      if (err.code === 'SIGNED_OUT') return 'SIGNED_OUT';
       return 'UNVERIFIED';
     }
     throw new Passing(); // the key couldn't be fetched: not a verdict on the message

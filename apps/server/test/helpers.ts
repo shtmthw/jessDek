@@ -22,6 +22,7 @@ import { clearPeers } from '../src/services/peers.js';
 import { resetDeviceState } from '../src/services/devices.js';
 import { resetEpochState } from '../src/services/epochs.js';
 import { resetHistoryState } from '../src/services/history.js';
+import { resetVouchState } from '../src/services/vouch.js';
 import { clearSessionSockets } from '../src/services/sessions.js';
 
 /** A signed-in cookie → the device it registered, so one session never registers two. */
@@ -59,6 +60,7 @@ export async function resetDb() {
   resetDeviceState();
   resetEpochState();
   resetHistoryState();
+  resetVouchState();
 }
 
 export interface GqlResult<T = Record<string, any>> {

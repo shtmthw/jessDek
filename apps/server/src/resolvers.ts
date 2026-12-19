@@ -10,6 +10,7 @@ import * as deck from './services/deck.js';
 import * as devices from './services/devices.js';
 import * as epochs from './services/epochs.js';
 import * as history from './services/history.js';
+import * as vouch from './services/vouch.js';
 import * as media from './services/media.js';
 import * as messages from './services/messages.js';
 import * as reactions from './services/reactions.js';
@@ -275,6 +276,10 @@ export const resolvers = {
     ) => history.requestHistory(ctx, args.conversationId, args.ownerId, args.epoch),
     sendHistory: (_: unknown, { input }: { input: unknown }, ctx: Context) =>
       history.sendHistory(ctx, input),
+    requestDeviceVouch: (_: unknown, { deviceId }: { deviceId: string }, ctx: Context) =>
+      vouch.requestDeviceVouch(ctx, deviceId),
+    sendDeviceVouch: (_: unknown, { input }: { input: unknown }, ctx: Context) =>
+      vouch.sendDeviceVouch(ctx, input),
     removeDevice: (_: unknown, { id }: { id: string }, ctx: Context) =>
       devices.removeDevice(requireUser(ctx), id),
     markRead: (_: unknown, { conversationId }: { conversationId: string }, ctx: Context) =>

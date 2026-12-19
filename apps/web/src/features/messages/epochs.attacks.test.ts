@@ -53,6 +53,12 @@ const state = vi.hoisted(() => ({
   removed: new Map<string, number>(),
   me: null as null | { userId: string; deviceId: string },
   trusted: new Set<string>(),
+  /** Devices waiting for approval here, and own devices removed before this browser saw them. */
+  pending: new Set<string>(),
+  signedOut: new Set<string>(),
+  /** deviceId → the key the founding device hands down for it (devices/vouch.ts), and asks. */
+  vouched: new Map<string, Uint8Array>(),
+  vouchAsks: [] as string[],
   listeners: new Set<() => void>(),
   /** What each `syncDevices` call was given, and how `kemKeysOf` was asked. */
   synced: [] as { userId: string; deviceIds: string[] }[][],
@@ -108,6 +114,18 @@ vi.mock('@/features/devices', () => ({
     return () => state.listeners.delete(fn);
   },
   onDeviceChange: () => () => {},
+  standingOf: async (_user: string, deviceId: string) =>
+    state.pending.has(deviceId)
+      ? 'pending'
+      : state.signedOut.has(deviceId)
+        ? 'signed-out'
+        : 'untrusted',
+}));
+vi.mock('@/features/devices/vouch', () => ({
+  vouchedKeyFor: async (_user: string, deviceId: string) => {
+    state.vouchAsks.push(deviceId);
+    return state.vouched.get(deviceId) ?? null;
+  },
 }));
 
 // ---- The server ----
@@ -239,6 +257,10 @@ async function as(d: TestDevice, trusts: Pick<TestDevice, 'deviceId'>[]) {
   await runSignOutHooks();
   state.me = { userId: d.userId, deviceId: d.deviceId };
   state.trusted = new Set(trusts.map((t) => t.deviceId));
+  state.pending = new Set();
+  state.signedOut = new Set();
+  state.vouched = new Map();
+  state.vouchAsks = [];
 }
 const trustChanged = () => state.listeners.forEach((l) => l());
 
@@ -433,12 +455,64 @@ describe('attack: the server lies about epochs', () => {
 
   it('an epoch from a device Bob hasn’t approved waits, and opens once it’s approved', async () => {
     const { made } = await plant(aliceLaptop, 'alice', 1, [bobPhone]);
-    await as(bobPhone, [alicePhone]); // Alice's laptop is pending here
-    expect(await refusal(epochKey('chat', 'alice', 1))).toBe('UNTRUSTED');
-    expect(await refusal(epochKey('chat', 'alice', 1))).toBe('UNTRUSTED'); // kept, no refetch storm
+    await as(bobPhone, [alicePhone]);
+    state.pending.add('alice-laptop'); // Alice's laptop is pending here
+    expect(await refusal(epochKey('chat', 'alice', 1))).toBe('PENDING');
+    expect(await refusal(epochKey('chat', 'alice', 1))).toBe('PENDING'); // kept, no refetch storm
+    state.pending.clear();
     state.trusted.add('alice-laptop');
     trustChanged();
     expect((await epochKey('chat', 'alice', 1)).key).toEqual(made.key);
+  });
+
+  it('an epoch from a device that isn’t waiting for approval is never called pending', async () => {
+    // Unknown here, and not one of this browser's own account's devices: approving can't help.
+    await plant(aliceLaptop, 'alice', 1, [bobPhone]);
+    await as(bobPhone, [alicePhone]);
+    expect(await refusal(epochKey('chat', 'alice', 1))).toBe('UNTRUSTED');
+  });
+});
+
+describe('an epoch made by one of your own devices that was removed before this browser saw it', () => {
+  it('reads as signed out while the founding device hasn’t handed its key down', async () => {
+    // Bob's laptop made the epoch and was then signed out; Bob's phone never saw it.
+    await plant(bobLaptop, 'bob', 1, [bobPhone, alicePhone]);
+    await as(bobPhone, [alicePhone]);
+    state.signedOut.add('bob-laptop');
+    expect(await refusal(epochKey('chat', 'bob', 1))).toBe('SIGNED_OUT');
+    expect(state.vouchAsks).toEqual(['bob-laptop']);
+  });
+
+  it('opens once the founding device hands the key down, and is still checked against it', async () => {
+    const { made } = await plant(bobLaptop, 'bob', 1, [bobPhone, alicePhone]);
+    await as(bobPhone, [alicePhone]);
+    state.vouched.set('bob-laptop', bobLaptop.signing.publicKey);
+    expect((await epochKey('chat', 'bob', 1)).key).toEqual(made.key);
+  });
+
+  it('attack: a key handed down for the removed device doesn’t make someone else’s epoch pass', async () => {
+    // The server serves Mallory's epoch as the removed laptop's: the handed-down key refuses it.
+    await plant(mallory, 'bob', 1, [bobPhone]);
+    server.serve = (row) => ({ ...forDevice(row as Row), creatorDeviceId: 'bob-laptop' });
+    await as(bobPhone, [alicePhone]);
+    state.vouched.set('bob-laptop', bobLaptop.signing.publicKey);
+    expect(await refusal(epochKey('chat', 'bob', 1))).toBe('SIGNATURE');
+  });
+
+  it('a removed device’s epoch announced well after its removal is still refused', async () => {
+    const hour = 60 * 60_000;
+    await plant(bobLaptop, 'bob', 1, [bobPhone], Date.now());
+    await as(bobPhone, [alicePhone]);
+    state.vouched.set('bob-laptop', bobLaptop.signing.publicKey);
+    state.removed.set('bob-laptop', Date.now() - 3 * hour); // the time handed down with it
+    expect(await refusal(epochKey('chat', 'bob', 1))).toBe('REMOVED');
+  });
+
+  it('a helper answering a history request, or a send, never asks for a key to be handed down', async () => {
+    await plant(bobLaptop, 'bob', 1, [bobPhone]);
+    await as(bobPhone, [alicePhone]);
+    await sendingEpoch('chat').catch(() => undefined);
+    expect(state.vouchAsks).toEqual([]);
   });
 
   it('another epoch, or another chat’s, served for the one asked for is refused', async () => {

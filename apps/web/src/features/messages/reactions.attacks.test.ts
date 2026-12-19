@@ -44,6 +44,8 @@ vi.mock('@/features/devices', () => ({
   REMOVAL_SLACK_MS: 60 * 60_000,
   historyKeyFor: async (_user: string, deviceId: string) => world.trusted.get(deviceId) ?? null,
   isPending: async (_user: string, deviceId: string) => world.pending.has(deviceId),
+  standingOf: async (_user: string, deviceId: string) =>
+    world.pending.has(deviceId) ? 'pending' : 'untrusted',
   onTrustChange: (fn: () => void) => {
     world.trustListeners.add(fn);
     return () => world.trustListeners.delete(fn);
@@ -52,6 +54,7 @@ vi.mock('@/features/devices', () => ({
   getDevice: () => ({ userId: 'me', deviceId: 'my-laptop' }),
   signMessage: (bytes: Uint8Array) => world.signer!(bytes),
 }));
+vi.mock('@/features/devices/vouch', () => ({ vouchedKeyFor: async () => null }));
 vi.mock('./epochs', async () => {
   const { EpochError } = await import('./epochErrors');
   return {

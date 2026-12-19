@@ -41,8 +41,10 @@ export {
   refresh as refreshDevices,
   reject,
   setStrict,
+  standingOf,
   verify,
   type DeviceEntry,
+  type Standing,
   type TrustState,
 } from './trust';
 

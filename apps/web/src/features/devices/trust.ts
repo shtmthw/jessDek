@@ -145,6 +145,9 @@ function applyDevice(
     entry.keyChanged = true;
     return first;
   }
+  // A device known here only from a vouch was removed when it was vouched for: the server listing
+  // it again can't bring it back for anything new.
+  if (entry.vouchedBy) return false;
   entry.removed = false;
   delete entry.removedAt;
   return applyKem(entry, d, checkKem);
@@ -365,6 +368,125 @@ export async function isPending(userId: string, deviceId: string): Promise<boole
   if (!owner) return false;
   const entry = await lookup(userId, deviceId);
   return entry !== undefined && entry.state === 'pending' && !entry.keyChanged;
+}
+
+/**
+ * Why `historyKeyFor` has no key for a device: it waits for approval here (`pending`); it is one of
+ * this account's own devices that this browser never saw and the server no longer lists
+ * (`signed-out`: removed before this browser looked); or anything else (`untrusted`: unknown,
+ * rejected, key changed). Only for the words on screen: none of it makes a key trusted.
+ */
+export type Standing = 'pending' | 'signed-out' | 'untrusted';
+
+export async function standingOf(userId: string, deviceId: string): Promise<Standing> {
+  if (!owner) return 'untrusted';
+  const entry = await lookup(userId, deviceId);
+  if (entry) return entry.state === 'pending' && !entry.keyChanged ? 'pending' : 'untrusted';
+  return userId === owner ? 'signed-out' : 'untrusted';
+}
+
+/**
+ * The founding device of `userId`'s account as `trust` sees it: the oldest device the server lists
+ * (by when it was registered), among those this browser trusts, never removed or changed. The one
+ * device allowed to hand a removed device's key down to a newer one (`applyVouch`). When it is
+ * removed, the next oldest takes over, and only what that one knew can be handed down: losing the
+ * device that knew a key loses what it signed (the user's decision, 2026-12-19).
+ *
+ * Only a device this browser already trusts can be the founder, so the server's dates can at most
+ * choose among devices trusted here; they can't make an untrusted one a founder.
+ */
+export function foundingDevice(trust: StoredTrust, userId: string): string | null {
+  let best: [string, KnownDevice] | null = null;
+  for (const [id, e] of Object.entries(trust.people[userId] ?? {})) {
+    if (!usable(e)) continue;
+    if (!best || e.createdAt < best[1].createdAt || (e.createdAt === best[1].createdAt && id < best[0]))
+      best = [id, e];
+  }
+  return best?.[0] ?? null;
+}
+
+/**
+ * Applies a vouch (devices/vouch.ts) to `trust`, in place: `voucherId` says this account's device
+ * `deviceId`, which this browser never saw, had `publicKey` and was removed at `removedAt`. The
+ * caller has checked the voucher's signature against the key kept here. Taken only when all hold:
+ *
+ * - it is about `trust.owner`'s own account, and `voucherId` is that account's founding device
+ *   here (`foundingDevice`): trusted, listed, never changed;
+ * - `deviceId` is unknown here (a known device is never overwritten, whatever its state), and no
+ *   device here holds `publicKey` already (a key is registered once);
+ * - `removedAt` isn't further ahead of this browser's clock than `REMOVAL_SLACK_MS` (and is
+ *   kept as now at the latest).
+ *
+ * The device is then kept as trusted **and removed**: `historyKeyFor` answers for what it signed
+ * before `removedAt` (plus `REMOVAL_SLACK_MS`), and nothing new ever goes to or comes from it
+ * (`keyFor`, `kemKeyFor` and `kemKeysOf` refuse removed devices). Returns whether it was taken.
+ */
+export function applyVouch(
+  trust: StoredTrust,
+  voucherId: string,
+  deviceId: string,
+  publicKey: Uint8Array,
+  removedAt: number,
+  now = Date.now(),
+): boolean {
+  const people = trust.people[trust.owner];
+  if (!people || foundingDevice(trust, trust.owner) !== voucherId || voucherId === deviceId)
+    return false;
+  if (people[deviceId] || Object.values(people).some((e) => sameKey(e.publicKey, publicKey)))
+    return false;
+  // The founding device's clock may run a little ahead of this one: within the slack, the time is
+  // taken as now (never later); further ahead, the vouch isn't believed.
+  if (!Number.isSafeInteger(removedAt) || removedAt < 0 || removedAt > now + REMOVAL_SLACK_MS)
+    return false;
+  people[deviceId] = {
+    publicKey,
+    state: 'trusted',
+    firstSeen: now,
+    createdAt: '',
+    removed: true,
+    removedAt: Math.min(removedAt, now),
+    keyChanged: false,
+    vouchedBy: voucherId,
+  };
+  return true;
+}
+
+/** `applyVouch`, saved. The founding device is checked again on the latest copy. */
+export async function adoptVouched(
+  voucherId: string,
+  deviceId: string,
+  publicKey: Uint8Array,
+  removedAt: number,
+): Promise<boolean> {
+  let taken = false;
+  await update((t) => {
+    taken = applyVouch(t, voucherId, deviceId, publicKey, removedAt);
+  });
+  return taken;
+}
+
+/**
+ * What this browser can vouch for, if it is the founding device of its own account (its own view):
+ * a removed device of this account that it trusted, never changed, with a removal time. Null
+ * otherwise. Never fetches.
+ */
+export async function handDown(
+  deviceId: string,
+): Promise<{ publicKey: Uint8Array; removedAt: number } | null> {
+  const own = getDevice();
+  if (!owner || !own || own.userId !== owner || deviceId === own.deviceId) return null;
+  const trust = await store();
+  if (foundingDevice(trust, owner) !== own.deviceId) return null;
+  const e = trust.people[owner]?.[deviceId];
+  if (!e || e.state !== 'trusted' || e.keyChanged || !e.removed || e.removedAt === undefined)
+    return null;
+  return { publicKey: e.publicKey, removedAt: e.removedAt };
+}
+
+/** Whether `deviceId` is this account's founding device as this browser sees it now. */
+export async function isFoundingDevice(deviceId: string): Promise<boolean> {
+  if (!owner) return false;
+  return foundingDevice(await store(), owner) === deviceId;
 }
 
 /**

@@ -212,6 +212,10 @@ export const typeDefs = /* GraphQL */ `
     requestHistory(conversationId: ID!, ownerId: ID!, epoch: Int!): ID!
     "Live connection only. Answers a history request with the epoch key re-wrapped for the asking device, signed by the answering device. The asking device checks the answerer is its own trusted device and that the key matches the epoch's commitment."
     sendHistory(input: HistoryAnswerInput!): Boolean!
+    "Live connection only. Asks this browser's own other online devices to vouch for one of this account's removed devices: its key, signed by a device that trusted it. Returns the request id."
+    requestDeviceVouch(deviceId: ID!): ID!
+    "Live connection only. Answers a vouch request with the removed device's key and when this device saw it removed, signed by this device. The asking device checks the answerer is its own trusted, listed device."
+    sendDeviceVouch(input: DeviceVouchInput!): Boolean!
     "Live connection only. Passes a WebRTC signal to a device taking part in a live media request."
     sendSignal(input: SignalInput!): Boolean!
     "Live connection only. Opens an in-memory relay to a holder when a direct connection isn't possible. Returns the relay id. The two browsers encrypt everything they send through it, with a key the server never sees."
@@ -515,6 +519,8 @@ export const typeDefs = /* GraphQL */ `
     | MediaSignal
     | HistoryRequested
     | HistoryOffered
+    | DeviceVouchRequested
+    | DeviceVouchOffered
     | UserUpdated
     | ReactionChanged
     | InviteChanged
@@ -613,6 +619,44 @@ export const typeDefs = /* GraphQL */ `
     fromPeerId: ID!
     "The answering tab's device, stamped by the server: checked against this account's trusted devices."
     fromDeviceId: ID!
+  }
+
+  "Live connection only: one of your own devices asks another of yours to vouch for one of your removed devices it never saw."
+  type DeviceVouchRequested {
+    requestId: ID!
+    "The removed device to vouch for."
+    deviceId: ID!
+    fromUserId: ID!
+    fromPeerId: ID!
+    "The asking tab's device: the statement names it."
+    fromDeviceId: ID!
+  }
+
+  "Live connection only: your other device's answer: the removed device's key and when it saw it removed, signed by the answering device."
+  type DeviceVouchOffered {
+    requestId: ID!
+    deviceId: ID!
+    "Base64, 2592 bytes: the removed device's ML-DSA-87 public key as the answering device kept it."
+    publicKey: String!
+    "When the answering device learned of the removal, by its clock (ms, as digits)."
+    removedAt: String!
+    "Base64, 4627 bytes: the answering device's ML-DSA-87 signature over the vouch statement."
+    signature: String!
+    fromUserId: ID!
+    fromPeerId: ID!
+    "The answering tab's device, stamped by the server: checked against this account's trusted devices."
+    fromDeviceId: ID!
+  }
+
+  input DeviceVouchInput {
+    requestId: ID!
+    toPeerId: ID!
+    "Base64, 2592 bytes: the removed device's public key."
+    publicKey: String!
+    "When this device learned of the removal (ms, as digits)."
+    removedAt: String!
+    "Base64, 4627 bytes: this device's ML-DSA-87 signature over the vouch statement."
+    signature: String!
   }
 
   input HistoryAnswerInput {

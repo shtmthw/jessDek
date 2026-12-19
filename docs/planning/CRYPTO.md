@@ -358,11 +358,15 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     duration and preview; names made safe), because a sender can seal anything. A photo that carries
     a duration or a poster, and a message with no text and no files, are refused as well.
   - **What a person sees instead of a message** it can't show: *Approve Bob's new device to read
-    this* (the sender's device, or the one that made its key, waits for approval; shown the moment it
-    is approved: refusals that can pass are forgotten when trust changes), *Sent before this device
-    was set up* (no envelope was ever sealed to this device), *Couldn't be verified* (no trusted key,
-    bad signature, no epoch key, doesn't open) and *Couldn't be shown* (it checked out but isn't a
-    valid message; never looked at again). Results are kept in memory per page load, keyed by
+    this* (the sender's device, or the one that made its key, waits for approval here, and only
+    then: an unknown, refused or changed device can't be approved, so it never says this; shown the
+    moment it is approved: refusals that can pass are forgotten when trust changes), *Sent from a
+    device that's no longer signed in* (one of your own devices sent it or made its key, was removed
+    before this browser saw it, and your founding device hasn't handed its key down, below), *Sent
+    before this device was set up* (no envelope was ever sealed to this device), *Couldn't be
+    verified* (no trusted key, bad signature, no epoch key, doesn't open) and *Couldn't be shown*
+    (it checked out but isn't a valid message; never looked at again). The words come from why
+    there was no key (`standingOf` in trust.ts); they never make a key trusted. Results are kept in memory per page load, keyed by
     everything the row says (so a row changed under the same id is checked again), and forgotten at
     sign-out. A message this browser sealed itself is remembered as sent, but only when the server
     stored exactly the bytes it made.
@@ -372,7 +376,8 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     key changed, and a removed device is still refused for everything new (`keyFor`, `kemKeyFor`).
     Epochs are checked the same way (`epochs.ts` uses it), since the device that made an epoch may
     be gone. A device whose browser never saw it before it was removed has no kept key here, so its
-    messages read *Couldn't be verified* (the cost of a new browser).
+    messages read *Couldn't be verified* (the cost of a new browser), unless it was one of your own
+    devices and your founding device hands its key down (below).
   - **Off the main thread.** Checking the signature (about 3 ms) and opening run in a module worker
     (`openWorker.ts`, `opener.ts`), which gets the stored bytes, the place and the keys in each
     request, keeps nothing and clears the epoch key it was handed; without Worker support it is the
@@ -566,6 +571,52 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   `epochs.ts` (the fallback when there's no envelope of one's own, `onHistoryRequested` /
   `onHistoryOffered`). Tests: `epochKeys.history.test.ts`, `epochs.attacks.test.ts` ("history"), the
   server's `test/history.attacks.test.ts`, and `e2e/tests/history.spec.ts` (Chromium and Firefox).
+- **Removed devices on a new device, as built (2026-12-19):** a browser you sign in on after another
+  of your browsers was removed never saw that browser's signing key. Everything that browser signed
+  then fails check 1 (its messages), and so does every epoch it made, including the ones your other
+  devices went on sending under (an account's devices share one epoch per chat while its
+  recipients stay the same). Approving can't help: approval only covers devices the server lists.
+  - **The founding device hands the key down** (the user's decision, 2026-12-19). The *founding
+    device* is the oldest device of the account the server lists (by registration time) among those
+    this browser trusts, never removed or changed (`foundingDevice` in trust.ts). When it is
+    removed, the next oldest takes over, and only what that one knew can be handed down: losing the
+    device that knew a key loses what it signed, by design.
+  - **How.** A reader that meets one of its own account's devices it never saw, and that the server
+    no longer lists (`standingOf` says `signed-out`), asks its own other online tabs about it
+    (`vouchedKeyFor` in `devices/vouch.ts`; `requestDeviceVouch`). The founding device answers only
+    a device of its own account it trusts, and only about a removed device it trusted, never
+    changed, with a removal time (`handDown`): it signs a *vouch*, in the `'message'` context under
+    its own label `jessdek/v1/device-vouch`, over the account, the removed device's id and signing
+    key, when it saw it removed, its own device id and the asker's (`vouchStatement`). The asker
+    takes it only if the signature checks out against the key its own trust store keeps for the
+    answering device (`keyFor`: trusted, listed, never changed), that device is the founding device
+    by its own store, the device vouched for is unknown here (a known device is never overwritten,
+    whatever its state), no device here already holds that key, and the removal time isn't more
+    than `REMOVAL_SLACK_MS` ahead of its clock (`applyVouch`). The key is then kept as **trusted and
+    removed**, at the founding device's removal time (never later than now): `historyKeyFor` answers
+    for what it signed before then, `removedSince` still refuses what it signed after (plus the
+    slack), and `keyFor`, `kemKeyFor` and `kemKeysOf` refuse it for anything new. A device known
+    only from a vouch stays removed even if the server lists it again. Once the key is in, the
+    epochs it made open as usual, by envelope or by history (step 11).
+  - **The server only routes** (`apps/server/src/services/vouch.ts`): only a device of the asker's
+    own account that has been removed may be asked about; the question goes to the asker's own
+    other tabs; only those may answer, only the request they were asked, and only exact shapes (a
+    2592-byte key, a 4627-byte signature, a time as digits). It stamps who answered. Like history,
+    it is live and in memory: the founding device has to be online when the new one asks; with no
+    answer within 4 s the message reads *Sent from a device that's no longer signed in*, and is
+    looked at again a minute later or after a trust change.
+  - **What it trusts:** the founding device as this browser sees it. That device was itself trusted
+    on first look (or approved, or compared), so a vouch adds no new root of trust: whoever controls
+    a trusted device of yours can already sign messages as you. What it adds is reach: a stolen
+    founding device can put a made-up "removed device" key into a new browser's history, but only
+    for your own account, never for a device that browser knows, and nothing it vouches for is
+    ever used to send or to encrypt to.
+  - Tests: `devices/trust.test.ts` (who the founder is, what `applyVouch` takes and refuses,
+    `standingOf`, a handed-down key for history only), `devices/vouch.test.ts` (real signatures:
+    a forged, swapped, replayed or untrusted answer; who the founder answers),
+    `messages/open.attacks.test.ts` and `epochs.attacks.test.ts` (the words on screen, a
+    handed-down key opening what the removed device signed and nothing it didn't, the removal
+    time), the server's `test/vouch.attacks.test.ts`, and the "Vouch:" canaries (**not run yet**).
 - **Server features that read message text move into the browser** (chat-list previews, request
   previews, anything else that reads a body today). As built in step 6: the server sends the newest
   sealed message, and the browser opens it.

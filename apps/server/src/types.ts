@@ -63,6 +63,27 @@ export type ServerEvent =
       fromDeviceId: string;
     }
   | {
+      __typename: 'DeviceVouchRequested';
+      toPeerId: string;
+      requestId: string;
+      deviceId: string;
+      fromUserId: string;
+      fromPeerId: string;
+      fromDeviceId: string;
+    }
+  | {
+      __typename: 'DeviceVouchOffered';
+      toPeerId: string;
+      requestId: string;
+      deviceId: string;
+      publicKey: string;
+      removedAt: string;
+      signature: string;
+      fromUserId: string;
+      fromPeerId: string;
+      fromDeviceId: string;
+    }
+  | {
       __typename: 'MediaRequested';
       toPeerId: string;
       requestId: string;

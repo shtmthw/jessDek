@@ -59,6 +59,11 @@ export interface KnownDevice {
    * before this existed, which reads as not verified.
    */
   verified?: boolean;
+  /**
+   * This browser never saw the device: the account's founding device vouched for its key after it
+   * was removed (trust.ts `applyVouch`). Such a device is always `removed`.
+   */
+  vouchedBy?: string;
 }
 
 /** One signed-in user's view of everyone's devices: userId → deviceId → what's known. */

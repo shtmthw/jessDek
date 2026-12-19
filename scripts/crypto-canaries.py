@@ -60,7 +60,8 @@ WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.t
 SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/sessions.test.ts',
                           'test/abuse.test.ts', 'test/relay.attacks.test.ts', 'test/messageIds.attacks.test.ts',
                           'test/epochs.attacks.test.ts', 'test/messages.attacks.test.ts',
-                          'test/reactions.attacks.test.ts', 'test/history.attacks.test.ts'])
+                          'test/reactions.attacks.test.ts', 'test/history.attacks.test.ts',
+                          'test/vouch.attacks.test.ts'])
 # The group size cap (it bounds the devices one epoch must reach): run on its own, the file is slow.
 GROUPS = ('apps/server', ['test/requests.test.ts'])
 
@@ -85,6 +86,8 @@ EPOCH_KEYS = 'apps/web/src/features/messages/epochKeys.ts'
 EPOCHS = 'apps/web/src/features/messages/epochs.ts'
 SERVER_EPOCHS = 'apps/server/src/services/epochs.ts'
 HISTORY = 'apps/server/src/services/history.ts'
+SERVER_VOUCH = 'apps/server/src/services/vouch.ts'
+VOUCH = 'apps/web/src/features/devices/vouch.ts'
 CONVERSATIONS = 'apps/server/src/services/conversations.ts'
 REQUESTS = 'apps/server/src/services/requests.ts'
 SEAL = 'apps/web/src/features/messages/seal.ts'
@@ -365,8 +368,8 @@ MUTATIONS = [
         (EPOCH_KEYS, '    place.creatorDeviceId,\n    userId,\n    deviceId,\n  );',
          "    place.creatorDeviceId,\n    userId,\n    '',\n  );")]),
     ('Epochs: the maker is looked up under the owner the server claims', WEB, [
-        (EPOCHS, '  const makerKey = await historyKeyFor(ownerId, row.creatorDeviceId);',
-         '  const makerKey = await historyKeyFor(row.userId, row.creatorDeviceId);')]),
+        (EPOCHS, '    (await historyKeyFor(ownerId, row.creatorDeviceId)) ??',
+         '    (await historyKeyFor(row.userId, row.creatorDeviceId)) ??')]),
     ('Epochs: an epoch is sent under whatever devices it was sealed to', WEB, [
         (EPOCHS, '    sameRecipients(epoch.recipients, recipients) &&\n', '    (void sameRecipients, true) &&\n')]),
     # Epoch keys: the server's checks (test/epochs.attacks.test.ts).
@@ -400,6 +403,37 @@ MUTATIONS = [
          '  void sign;')]),
     ('History: a new device accepts the key in any answer (the commitment isn’t checked)', WEB, [
         (EPOCHS, '  if (!matchesCommitment(key, place, announcement)) {\n    key.fill(0);\n    return;\n  }\n', '')]),
+    # Removed devices on a new device: the founding device hands a key down (CRYPTO.md §3).
+    ('Vouch: an answer’s signature isn’t checked', WEB, [
+        (VOUCH, "  if (!sign.verify('message', signature, statement, voucherKey)) return;", '  void sign;')]),
+    ('Vouch: an answer from a device this browser doesn’t trust is taken', WEB, [
+        (VOUCH, '  if (!voucherKey || !publicKey || !signature || !TIME.test(event.removedAt)) return;',
+         '  if (!publicKey || !signature || !TIME.test(event.removedAt)) return;')]),
+    ('Vouch: any trusted device of the account may hand a key down, not only the founder', WEB, [
+        (TRUST, '  if (!people || foundingDevice(trust, trust.owner) !== voucherId || voucherId === deviceId)',
+         '  if (!people || !usable(people[voucherId]) || voucherId === deviceId)')]),
+    ('Vouch: a pending device can be the founder', WEB, [
+        (TRUST, '    if (!usable(e)) continue;\n    if (!best',
+         "    if (e.removed || e.keyChanged || e.state === 'rejected') continue;\n    if (!best")]),
+    ('Vouch: a vouch overwrites a device known here', WEB, [
+        (TRUST, '  if (people[deviceId] || Object.values(people).some((e) => sameKey(e.publicKey, publicKey)))',
+         '  if (Object.values(people).some((e) => sameKey(e.publicKey, publicKey)))')]),
+    ('Vouch: a handed-down device is usable for new things', WEB, [
+        (TRUST, "    createdAt: '',\n    removed: true,", "    createdAt: '',\n    removed: false,")]),
+    ('Vouch: any removal time is taken', WEB, [
+        (TRUST, '    removedAt: Math.min(removedAt, now),', '    removedAt: removedAt + 365 * 24 * 60 * 60_000,')]),
+    ('Vouch: a handed-down device comes back when the server lists it again', WEB, [
+        (TRUST, '  if (entry.vouchedBy) return false;\n', '')]),
+    ('Vouch: the founding device answers devices it doesn’t trust', WEB, [
+        (VOUCH, '  if (!(await keyFor(own.userId, event.fromDeviceId))) return; // not one we trust (yet)\n', '')]),
+    ('Vouch: any device may answer a request', SERVER, [
+        (SERVER_VOUCH, '  if (\n    request.requesterUserId !== userId ||\n    !request.candidates.has(fromPeerId) ||\n    answer.toPeerId !== request.requesterPeerId\n  )\n    throw fail(\'FORBIDDEN\', \'You can’t answer that here\');\n', '')]),
+    ('Vouch: anyone’s device, or a listed one, can be asked about', SERVER, [
+        (SERVER_VOUCH, '    where: { id, userId, removedAt: { not: null } },', '    where: { id },')]),
+    # Removed devices: the words on screen (CRYPTO.md §3).
+    ('Open: an epoch maker that can’t be approved asks for approval', WEB, [
+        (OPEN, "      if (err.code === 'PENDING') return 'PENDING';",
+         "      if (err.code === 'PENDING' || err.code === 'UNTRUSTED') return 'PENDING';")]),
     # Sealing and signing a message (CRYPTO.md §3, message encryption step 4).
     ('Messages: the signature isn’t checked', WEB, [
         (SEAL, "  if (!sign.verify('message', stored.signature, signedBytes(where, stored), senderKey))\n    throw new OpenError('SIGNATURE');",

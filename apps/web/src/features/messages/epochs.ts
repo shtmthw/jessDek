@@ -10,8 +10,10 @@ import {
   REMOVAL_SLACK_MS,
   removedSince,
   signMessage,
+  standingOf,
   syncDevices,
 } from '@/features/devices';
+import { vouchedKeyFor } from '@/features/devices/vouch';
 import {
   ADD_KEY_ENVELOPES,
   CREATE_KEY_EPOCH,
@@ -146,7 +148,20 @@ async function open(
   // Not `keyFor`: the device that made an epoch may have been removed since (it signed out), and
   // what it made while trusted must stay readable. A removed device makes no new epochs: the
   // server refuses its session, and nobody seals to a device this browser no longer trusts.
-  const makerKey = await historyKeyFor(ownerId, row.creatorDeviceId);
+  //
+  // A maker this browser never saw because it was removed first (one of your own devices): your
+  // founding device may hand its key down (devices/vouch.ts). Not when we are a helper or sending
+  // (`history` false): only a reader asks.
+  const makerKey =
+    (await historyKeyFor(ownerId, row.creatorDeviceId)) ??
+    (history ? await vouchedKeyFor(ownerId, row.creatorDeviceId) : null);
+  if (!makerKey) {
+    // Why, so the words on screen are true: only a maker waiting for approval can be approved.
+    const standing = await standingOf(ownerId, row.creatorDeviceId);
+    throw new EpochError(
+      standing === 'pending' ? 'PENDING' : standing === 'signed-out' ? 'SIGNED_OUT' : 'UNTRUSTED',
+    );
+  }
   let key: Uint8Array;
   let announcement: Announcement;
   try {

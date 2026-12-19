@@ -259,6 +259,8 @@ export type ChatEvent =
   | MediaSignalEvent
   | HistoryRequestedEvent
   | HistoryOfferedEvent
+  | DeviceVouchRequestedEvent
+  | DeviceVouchOfferedEvent
   /** A device was registered by you or someone who can see your devices (and you theirs). */
   | { __typename: 'DeviceAdded'; device: Device }
   /** A device from before KEM keys published its KEM key (nothing else about a device changes). */
@@ -317,6 +319,34 @@ export interface HistoryRequestedEvent {
   fromUserId: string;
   fromPeerId: string;
   /** The asking device: the key is re-wrapped for this device's KEM key. */
+  fromDeviceId: string;
+}
+
+/** One of this account's own devices asks the others about a removed device it never saw. */
+export interface DeviceVouchRequestedEvent {
+  __typename: 'DeviceVouchRequested';
+  requestId: string;
+  deviceId: string;
+  fromUserId: string;
+  fromPeerId: string;
+  /** The asking device: the vouch names it. */
+  fromDeviceId: string;
+}
+
+/** An answer to a vouch request: the removed device's key and when it was seen removed, signed. */
+export interface DeviceVouchOfferedEvent {
+  __typename: 'DeviceVouchOffered';
+  requestId: string;
+  deviceId: string;
+  /** Base64, 2592 bytes: the removed device's ML-DSA-87 public key. */
+  publicKey: string;
+  /** When the answering device learned of the removal, by its clock (ms, as digits). */
+  removedAt: string;
+  /** Base64, 4627 bytes: the answering device's ML-DSA-87 signature over the vouch statement. */
+  signature: string;
+  fromUserId: string;
+  fromPeerId: string;
+  /** The answering device, stamped by the server. */
   fromDeviceId: string;
 }
 
@@ -1233,6 +1263,30 @@ export const SEND_HISTORY: Doc<
   }
 `;
 
+// ---- Removed devices on a new device ----
+export const REQUEST_DEVICE_VOUCH: Doc<{ requestDeviceVouch: string }, { deviceId: string }> = gql`
+  mutation RequestDeviceVouch($deviceId: ID!) {
+    requestDeviceVouch(deviceId: $deviceId)
+  }
+`;
+
+export const SEND_DEVICE_VOUCH: Doc<
+  { sendDeviceVouch: boolean },
+  {
+    input: {
+      requestId: string;
+      toPeerId: string;
+      publicKey: string;
+      removedAt: string;
+      signature: string;
+    };
+  }
+> = gql`
+  mutation SendDeviceVouch($input: DeviceVouchInput!) {
+    sendDeviceVouch(input: $input)
+  }
+`;
+
 // ---- Subscription ----
 export const EVENTS: Doc<{ events: ChatEvent }> = gql`
   subscription Events {
@@ -1322,6 +1376,23 @@ export const EVENTS: Doc<{ events: ChatEvent }> = gql`
         ownerId
         epoch
         envelope
+        signature
+        fromUserId
+        fromPeerId
+        fromDeviceId
+      }
+      ... on DeviceVouchRequested {
+        requestId
+        deviceId
+        fromUserId
+        fromPeerId
+        fromDeviceId
+      }
+      ... on DeviceVouchOffered {
+        requestId
+        deviceId
+        publicKey
+        removedAt
         signature
         fromUserId
         fromPeerId

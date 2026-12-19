@@ -25,6 +25,7 @@ import {
 } from '@/features/media';
 import { onPresence, onReconnect } from '@/features/media/downloads';
 import { forgetConversation } from '@/features/media/store';
+import { onDeviceVouchOffered, onDeviceVouchRequested } from '@/features/devices/vouch';
 import { onHistoryOffered, onHistoryRequested } from '@/features/messages/epochs';
 import {
   appendMessage,
@@ -274,6 +275,15 @@ export function EventsProvider({ children }: { children: ReactNode }) {
         case 'HistoryOffered':
           // One of your own other devices answered your request: verify it and open the message.
           void onHistoryOffered(event);
+          break;
+        case 'DeviceVouchRequested':
+          // A new device of your own asks about a removed one it never saw: the founding device
+          // hands its key down.
+          void onDeviceVouchRequested(event);
+          break;
+        case 'DeviceVouchOffered':
+          // Your founding device answered: check it, and open what that device signed.
+          void onDeviceVouchOffered(event);
           break;
         case 'DeviceAdded': {
           void onDeviceAdded(event.device);

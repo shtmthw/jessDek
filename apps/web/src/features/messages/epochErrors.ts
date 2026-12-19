@@ -4,7 +4,9 @@
  */
 export type EpochFailure =
   | 'MISSING' // the server has no such epoch
-  | 'UNTRUSTED' // the device that made it isn't trusted here (unknown, pending, rejected, changed)
+  | 'UNTRUSTED' // the device that made it isn't trusted here (unknown, rejected, changed)
+  | 'PENDING' // the device that made it is waiting for approval here
+  | 'SIGNED_OUT' // one of your own devices made it and was removed before this browser saw it
   | 'SIGNATURE' // the announcement's signature doesn't check out
   | 'MALFORMED' // the announcement doesn't decode
   | 'PLACE' // it's for another chat, owner, epoch or device than the one asked for
