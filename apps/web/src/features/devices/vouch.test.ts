@@ -36,7 +36,8 @@ vi.mock('./identity', () => ({
 }));
 vi.mock('./trust', () => ({
   keyFor: async (_user: string, deviceId: string) => world.trusted.get(deviceId) ?? null,
-  standingOf: async (_user: string, deviceId: string) => world.standing.get(deviceId) ?? 'untrusted',
+  standingOf: async (_user: string, deviceId: string) =>
+    world.standing.get(deviceId) ?? 'untrusted',
   adoptVouched: async (...args: unknown[]) => {
     world.adopted.push(args);
     return world.adoptOk;
@@ -57,8 +58,13 @@ vi.mock('@/features/media/wsRequest', () => ({
   },
 }));
 
-const { vouchedKeyFor, onDeviceVouchOffered, onDeviceVouchRequested, vouchStatement, VOUCH_WAIT_MS } =
-  await import('./vouch');
+const {
+  vouchedKeyFor,
+  onDeviceVouchOffered,
+  onDeviceVouchRequested,
+  vouchStatement,
+  VOUCH_WAIT_MS,
+} = await import('./vouch');
 const { runSignOutHooks } = await import('@/lib/sessionHooks');
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');

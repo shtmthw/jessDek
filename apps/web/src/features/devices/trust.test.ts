@@ -259,7 +259,13 @@ describe('the founding device and handing down a removed device’s key', () => 
   it('fails: a pending, rejected or changed device is never the founder, however old the server says it is', () => {
     const t = aliceSees(device('alice', 'a2', 2, T('10')));
     // Added later, dated earlier by the server: pending here, so not the founder.
-    mergeDevices(t, 'alice', [device('alice', 'a2', 2, T('10')), device('alice', 'old', 9, T('01'))], 2_000, 'a2');
+    mergeDevices(
+      t,
+      'alice',
+      [device('alice', 'a2', 2, T('10')), device('alice', 'old', 9, T('01'))],
+      2_000,
+      'a2',
+    );
     expect(t.people.alice!.old!.state).toBe('pending');
     expect(foundingDevice(t, 'alice')).toBe('a2');
     t.people.alice!.old!.state = 'rejected';
@@ -288,7 +294,16 @@ describe('the founding device and handing down a removed device’s key', () => 
 
   it('fails: a device known here is never overwritten, whatever its state', () => {
     const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')));
-    mergeDevices(t, 'alice', [...[1, 3].map((n) => device('alice', `a${n}`, n, T(n === 1 ? '05' : '19'))), device('alice', 'p', 4, T('20'))], 2_000, 'a3');
+    mergeDevices(
+      t,
+      'alice',
+      [
+        ...[1, 3].map((n) => device('alice', `a${n}`, n, T(n === 1 ? '05' : '19'))),
+        device('alice', 'p', 4, T('20')),
+      ],
+      2_000,
+      'a3',
+    );
     expect(applyVouch(t, 'a1', 'p', key(7), NOW, NOW)).toBe(false); // pending here
     expect(applyVouch(t, 'a1', 'a3', key(7), NOW, NOW)).toBe(false); // listed
     expect(t.people.alice!.p!.publicKey).toEqual(key(4));
@@ -319,7 +334,13 @@ describe('the founding device and handing down a removed device’s key', () => 
     const t = aliceSees(device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')));
     applyVouch(t, 'a1', 'gone', key(7), NOW - 5_000, NOW);
     const back = { ...device('alice', 'gone', 7, T('01')) };
-    mergeDevices(t, 'alice', [device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')), back], NOW, 'a3');
+    mergeDevices(
+      t,
+      'alice',
+      [device('alice', 'a1', 1, T('05')), device('alice', 'a3', 3, T('19')), back],
+      NOW,
+      'a3',
+    );
     expect(t.people.alice!.gone).toMatchObject({ removed: true, removedAt: NOW - 5_000 });
     expect(foundingDevice(t, 'alice')).toBe('a1');
   });

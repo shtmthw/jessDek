@@ -5,7 +5,17 @@ import { createClient, type Client as WsClient } from 'graphql-ws';
 import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/db.js';
-import { Client, newApp, registerDevice, resetDb, settle, signIn, signUp, types, until } from './helpers.js';
+import {
+  Client,
+  newApp,
+  registerDevice,
+  resetDb,
+  settle,
+  signIn,
+  signUp,
+  types,
+  until,
+} from './helpers.js';
 
 /**
  * Vouching for a removed device (CRYPTO.md §3, "Removed devices on a new device"), attacked through
@@ -69,7 +79,11 @@ function listen(cookie: string, peerId: string = randomUUID()): Peer {
   sockets.push(client);
   client.subscribe(
     { query: VOUCH },
-    { next: (r) => peer.events.push(r.data!.events), error: () => undefined, complete: () => undefined },
+    {
+      next: (r) => peer.events.push(r.data!.events),
+      error: () => undefined,
+      complete: () => undefined,
+    },
   );
   peer.request = (query, variables = {}) =>
     new Promise((resolve, reject) => {
@@ -88,7 +102,12 @@ function listen(cookie: string, peerId: string = randomUUID()): Peer {
 }
 
 async function setup() {
-  const [alice, bob1, bob2, bobOld] = [new Client(app), new Client(app), new Client(app), new Client(app)];
+  const [alice, bob1, bob2, bobOld] = [
+    new Client(app),
+    new Client(app),
+    new Client(app),
+    new Client(app),
+  ];
   await signUp(alice, 'alice');
   await signUp(bob1, 'bob');
   await signIn(bob2, 'bob'); // Bob's new browser
@@ -104,7 +123,14 @@ const give = `mutation($i: DeviceVouchInput!) { sendDeviceVouch(input: $i) }`;
 const key = () => randomBytes(2592).toString('base64');
 const signature = () => randomBytes(4627).toString('base64');
 const answer = (requestId: string, toPeerId: string, over: Record<string, unknown> = {}) => ({
-  i: { requestId, toPeerId, publicKey: key(), removedAt: '1766160000000', signature: signature(), ...over },
+  i: {
+    requestId,
+    toPeerId,
+    publicKey: key(),
+    removedAt: '1766160000000',
+    signature: signature(),
+    ...over,
+  },
 });
 const code = (res: any) => res.errors?.[0]?.extensions?.code;
 

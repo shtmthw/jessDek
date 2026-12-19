@@ -413,8 +413,8 @@ MUTATIONS = [
         (TRUST, '  if (!people || foundingDevice(trust, trust.owner) !== voucherId || voucherId === deviceId)',
          '  if (!people || !usable(people[voucherId]) || voucherId === deviceId)')]),
     ('Vouch: a pending device can be the founder', WEB, [
-        (TRUST, '    if (!usable(e)) continue;\n    if (!best',
-         "    if (e.removed || e.keyChanged || e.state === 'rejected') continue;\n    if (!best")]),
+        (TRUST, '    if (!usable(e)) continue;\n    if (\n      !best',
+         "    if (e.removed || e.keyChanged || e.state === 'rejected') continue;\n    if (\n      !best")]),
     ('Vouch: a vouch overwrites a device known here', WEB, [
         (TRUST, '  if (people[deviceId] || Object.values(people).some((e) => sameKey(e.publicKey, publicKey)))',
          '  if (Object.values(people).some((e) => sameKey(e.publicKey, publicKey)))')]),

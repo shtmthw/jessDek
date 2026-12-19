@@ -399,7 +399,11 @@ export function foundingDevice(trust: StoredTrust, userId: string): string | nul
   let best: [string, KnownDevice] | null = null;
   for (const [id, e] of Object.entries(trust.people[userId] ?? {})) {
     if (!usable(e)) continue;
-    if (!best || e.createdAt < best[1].createdAt || (e.createdAt === best[1].createdAt && id < best[0]))
+    if (
+      !best ||
+      e.createdAt < best[1].createdAt ||
+      (e.createdAt === best[1].createdAt && id < best[0])
+    )
       best = [id, e];
   }
   return best?.[0] ?? null;

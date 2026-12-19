@@ -128,7 +128,12 @@ export function sendDeviceVouch(ctx: Context, input: unknown): boolean {
   )
     throw fail('FORBIDDEN', 'You can’t answer that here');
 
-  decodeBytes(answer.publicKey, 'publicKey', { exact: DEVICE_KEY_BYTES }, 'That isn’t a device key');
+  decodeBytes(
+    answer.publicKey,
+    'publicKey',
+    { exact: DEVICE_KEY_BYTES },
+    'That isn’t a device key',
+  );
   decodeBytes(
     answer.signature,
     'signature',
