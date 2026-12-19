@@ -47,6 +47,7 @@ else:
           flush=True)
 WEB = ('apps/web', ['src/lib/pqc.attacks.test.ts', 'src/features/media/attacks.test.ts',
                     'src/features/media/serve.attacks.test.ts', 'src/features/devices/trust.test.ts',
+                    'src/features/devices/vouch.test.ts',
                     'src/features/messages/epochKeys.attacks.test.ts',
                     'src/features/messages/epochKeys.history.test.ts',
                     'src/features/messages/epochs.attacks.test.ts',
