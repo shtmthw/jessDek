@@ -1,5 +1,5 @@
-import { useMutation } from '@apollo/client';
-import { Eye, EyeOff, ShieldAlert } from 'lucide-react';
+import { useApolloClient, useMutation } from '@apollo/client';
+import { Dices, Eye, EyeOff, ShieldAlert } from 'lucide-react';
 import { AnimatePresence, motion, useAnimate } from 'motion/react';
 import { useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router';
@@ -7,10 +7,11 @@ import { Button } from '@/components/Button';
 import { Field, Input } from '@/components/Input';
 import { Logo } from '@/components/Logo';
 import { Segmented } from '@/components/Segmented';
-import { ME, SIGN_IN, SIGN_UP } from '@/lib/gql';
+import { ME, SIGN_IN, SIGN_UP, UPDATE_AVATAR, UPDATE_CARD, type Viewer } from '@/lib/gql';
 import { INSECURE_BODY, INSECURE_TITLE, isInsecureContext } from '@/lib/insecure';
 import { prefersReducedMotion } from '@/lib/media';
 import { exit, spring } from '@/lib/motion';
+import { randomGuest } from './guest';
 import { validateSignIn, validateSignUp } from './validation';
 
 type Mode = 'signin' | 'signup';
@@ -54,6 +55,7 @@ function InsecureNotice() {
 
 export function AuthPage() {
   const navigate = useNavigate();
+  const client = useApolloClient();
   // A shared card's "Create an account" arrives here asking for the sign-up form.
   const { state } = useLocation() as { state: { auth?: Mode } | null };
   const [mode, setMode] = useState<Mode>(state?.auth === 'signup' ? 'signup' : 'signin');
@@ -65,7 +67,10 @@ export function AuthPage() {
 
   const [signIn, signInState] = useMutation(SIGN_IN);
   const [signUp, signUpState] = useMutation(SIGN_UP);
-  const loading = signInState.loading || signUpState.loading;
+  const [saveAvatar] = useMutation(UPDATE_AVATAR);
+  const [saveCard] = useMutation(UPDATE_CARD);
+  const [guestLoading, setGuestLoading] = useState(false);
+  const loading = signInState.loading || signUpState.loading || guestLoading;
 
   const set = (key: keyof typeof values) => (e: { target: { value: string } }) => {
     setValues((v) => ({ ...v, [key]: e.target.value }));
@@ -129,6 +134,54 @@ export function AuthPage() {
       if (field && field in values) setErrors({ [field]: message });
       else setFormError(message);
       reject();
+    }
+  }
+
+  /**
+   * A made-up account: random name, avatar and a filled-in card. Signed in only once all of it is
+   * saved, so the app never shows the guest with the default look.
+   */
+  async function continueAsGuest() {
+    if (loading) return;
+    setGuestLoading(true);
+    setErrors({});
+    setFormError(null);
+    try {
+      let viewer: Viewer | null = null;
+      // A clash with an existing name is unlikely (10,000 numbers per pair); try a few more.
+      for (let attempt = 0; !viewer; attempt += 1) {
+        const guest = randomGuest();
+        try {
+          const { data } = await signUp({
+            variables: {
+              input: {
+                username: guest.username,
+                email: guest.email,
+                password: guest.password,
+                displayName: guest.displayName,
+              },
+            },
+          });
+          if (!data) throw new Error('No account came back');
+          viewer = data.signUp;
+          // The account exists from here on: a failed look keeps the default one, nothing worse.
+          const avatar = await saveAvatar({
+            variables: { input: { avatar: guest.avatar, avatarColor: guest.avatarColor } },
+          }).catch(() => null);
+          if (avatar?.data) viewer = avatar.data.updateAvatar;
+          await saveCard({ variables: { input: { recipe: guest.card } } }).catch(() => null);
+        } catch (err) {
+          if (attempt < 3 && describeError(err).field === 'username') continue;
+          throw err;
+        }
+      }
+      navigate('/', { replace: true });
+      client.writeQuery({ query: ME, data: { me: viewer } });
+    } catch (err) {
+      setFormError(describeError(err).message);
+      reject();
+    } finally {
+      setGuestLoading(false);
     }
   }
 
@@ -293,9 +346,36 @@ export function AuthPage() {
                   </motion.p>
                 ) : null}
 
-                <Button type="submit" loading={loading} className="w-full">
+                <Button
+                  type="submit"
+                  loading={signInState.loading || signUpState.loading}
+                  disabled={guestLoading}
+                  className="w-full"
+                >
                   {mode === 'signin' ? 'Sign in' : 'Create account'}
                 </Button>
+
+                <div className="flex items-center gap-3 text-xs text-muted-foreground" aria-hidden>
+                  <span className="h-px flex-1 bg-border" />
+                  or
+                  <span className="h-px flex-1 bg-border" />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Button
+                    variant="outline"
+                    loading={guestLoading}
+                    disabled={signInState.loading || signUpState.loading}
+                    onClick={() => void continueAsGuest()}
+                    className="w-full"
+                  >
+                    <Dices className="size-4" aria-hidden />
+                    Continue as guest
+                  </Button>
+                  <p className="text-center text-xs text-muted-foreground">
+                    A random name, avatar and card. You can change them later.
+                  </p>
+                </div>
               </motion.div>
             </form>
           </div>
