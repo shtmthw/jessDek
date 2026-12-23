@@ -276,7 +276,13 @@ function Refused({
     },
     banned: {
       title: 'You can’t use Roulette for now',
-      text: ['People you met here reported you.', again].filter(Boolean).join(' '),
+      // Also seen by someone whose ban was made by hand, or by another guest at a banned address.
+      text: [
+        'This follows reports about chats from here, or a decision by whoever runs this site.',
+        again,
+      ]
+        .filter(Boolean)
+        .join(' '),
     },
   }[code] as { title: string; text?: string };
 
