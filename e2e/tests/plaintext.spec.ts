@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import { e2eDatabaseUrl } from '../server';
 import { attach, send, signUp, startDirect, unique } from './helpers';
+import { meet, say, startRoulette } from './roulette';
 
 const PHOTO = fileURLToPath(new URL('../fixtures/photo-gps.jpg', import.meta.url));
 const log = (page: Page) => page.getByRole('log', { name: 'Messages' });
@@ -163,4 +164,42 @@ test('plaintext never reaches the database or the socket', async ({ browser }) =
 
   await aCtx.close();
   await bCtx.close();
+});
+
+/**
+ * The same for Roulette (CRYPTO.md §5): what two strangers say is in no table and on no socket, until
+ * one of them chooses to send it along with a report. The report is also the control: the same
+ * search does find the string once it's there.
+ */
+test('Roulette text reaches the server only in a report', async ({ browser }) => {
+  const frames: string[] = [];
+  const pages: Page[] = [];
+  for (let i = 0; i < 2; i++) {
+    const page = await (await browser.newContext()).newPage();
+    page.on('websocket', (ws) => {
+      ws.on('framesent', (f) => frames.push(String(f.payload)));
+      ws.on('framereceived', (f) => frames.push(String(f.payload)));
+    });
+    await startRoulette(page);
+    pages.push(page);
+  }
+  const [a, b] = pages as [Page, Page];
+  await meet(a, b);
+  const secret = `r5canary${randomBytes(9).toString('hex')}`;
+  await say(a, secret);
+  await expect(log(b).getByText(secret)).toBeVisible();
+
+  const needles = [secret, Buffer.from(secret).toString('base64')];
+  for (const needle of needles) expect(dumpDatabase()).not.toContain(needle);
+  const socket = frames.join('\n');
+  expect(socket).toContain('"matched"'); // the capture really saw this socket
+  for (const needle of needles) expect(socket).not.toContain(needle);
+
+  await b.getByRole('button', { name: 'Report' }).click();
+  await b.getByRole('radio', { name: 'Something else' }).check();
+  await b.getByRole('button', { name: 'Send report' }).click();
+  await expect(b.getByText('Report sent')).toBeVisible();
+  expect(dumpDatabase()).toContain(secret);
+
+  for (const page of pages) await page.context().close();
 });

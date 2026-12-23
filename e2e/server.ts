@@ -28,6 +28,8 @@ export function webServer(port: number, databaseUrl: string) {
       PASSWORD_PEPPER: e2ePepper,
       // Every test signs up its own people from 127.0.0.1, far past the default 20 an hour.
       SIGNUPS_PER_HOUR: '100000',
+      ROULETTE_ENABLED: 'true',
+      GUESTS_PER_HOUR: '100000',
       // No external STUN in CI: browsers on one machine connect over host candidates.
       ICE_SERVERS: '[]',
     },
@@ -43,7 +45,7 @@ export function resetDatabase(databaseUrl: string) {
     stdio: 'pipe',
   });
   execSync(
-    `npx prisma db execute --schema apps/server/prisma/schema.prisma --stdin <<< 'TRUNCATE "Attachment","Message","ConversationMember","Conversation","User" CASCADE;'`,
+    `npx prisma db execute --schema apps/server/prisma/schema.prisma --stdin <<< 'TRUNCATE "Attachment","Message","ConversationMember","Conversation","User","RouletteReport","RouletteBan" CASCADE;'`,
     { cwd: root, env, stdio: 'pipe', shell: '/bin/bash' },
   );
 }

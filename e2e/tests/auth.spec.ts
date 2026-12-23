@@ -87,42 +87,25 @@ test('signing out ends the session on the server: a saved copy of the cookie get
   expect(await me()).toBeNull();
 });
 
-test('a guest gets a random name, avatar and a filled-in card', async ({ page }) => {
+test('the sign-in page leads to Roulette without making an account', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Continue as guest' }).click();
-  await expect(page.getByRole('dialog', { name: 'Welcome to jessDek' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('heading', { name: 'Chats' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /guest/i })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Try Roulette' }).click();
+  await expect(page).toHaveURL(/\/roulette$/);
+  await page.getByText('I’m 18 or over').click();
+  await page.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(page.getByText('Looking for someone…')).toBeVisible();
 
+  // Nobody is signed in: the rest of the app still asks for that.
   const me = await page.evaluate(async () => {
     const res = await fetch('/graphql', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ query: '{ me { username displayName avatar } }' }),
+      body: JSON.stringify({ query: '{ me { username } }' }),
     });
-    return (await res.json()).data.me as { username: string; displayName: string; avatar: string };
+    return ((await res.json()) as { data: { me: unknown } }).data.me;
   });
-  expect(me.username).toMatch(/^[a-z]+_[a-z]+\d{4}$/);
-  expect(me.displayName).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+$/);
-  expect(me.avatar).toBeTruthy();
-
-  const card = await page.evaluate(async (username) => {
-    const res = await fetch('/graphql', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        query: 'query($u: String!) { card(username: $u) { recipe } }',
-        variables: { u: username },
-      }),
-    });
-    return (await res.json()).data.card as { recipe: string };
-  }, me.username);
-  const recipe = JSON.parse(card.recipe) as {
-    about: string;
-    interests: unknown[];
-    stickers: unknown[];
-  };
-  expect(recipe.about.length).toBeGreaterThan(0);
-  expect(recipe.interests.length).toBeGreaterThanOrEqual(3);
-  expect(recipe.stickers.length).toBeGreaterThanOrEqual(2);
+  expect(me).toBeNull();
+  await page.goto('/discover');
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
 });
