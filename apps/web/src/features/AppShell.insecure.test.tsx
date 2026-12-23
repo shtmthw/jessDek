@@ -29,6 +29,7 @@ vi.mock('./card/lazy', () => ({
   DeckCardPage: () => null,
   DeckFanPage: () => null,
   DiscoverFront: () => null,
+  RoulettePage: () => null,
   SettingsPage: () => null,
   SignedInCardPage: () => null,
   prefetchScreens: () => undefined,

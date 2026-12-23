@@ -1,5 +1,5 @@
-import type { Seat } from '../session';
-import type { Round, SecretGame } from './types';
+import type { Seat } from '../../session';
+import type { Round, SecretGame } from '../types';
 
 export const WINS = 3;
 export const RPS_PICKS = ['rock', 'paper', 'scissors'] as const;

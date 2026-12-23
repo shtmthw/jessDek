@@ -1,4 +1,4 @@
-import type { Round, SecretGame } from './types';
+import type { Round, SecretGame } from '../types';
 
 export const QUESTIONS_PER_GAME = 10;
 

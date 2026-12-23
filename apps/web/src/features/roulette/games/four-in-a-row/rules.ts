@@ -1,5 +1,5 @@
-import type { Seat } from '../session';
-import type { TurnGame } from './types';
+import type { Seat } from '../../session';
+import type { TurnGame } from '../types';
 
 export const COLUMNS = 7;
 export const ROWS = 6;

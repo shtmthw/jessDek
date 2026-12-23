@@ -12,7 +12,7 @@ import { AppShell } from './features/AppShell';
 import { AuthPage } from './features/auth/AuthPage';
 import { CardDialogProvider } from './features/card/CardDialogProvider';
 import { matchCardPath } from './features/card/CardRoute';
-import { PublicCardPage } from './features/card/lazy';
+import { PublicCardPage, RoulettePage } from './features/card/lazy';
 import { EventsProvider } from './features/realtime/EventsProvider';
 import { ViewerProvider } from './features/session/ViewerProvider';
 
@@ -71,6 +71,14 @@ export default function App() {
     screen = (
       <Suspense fallback={<Splash />}>
         <PublicCardPage username={cardName} />
+      </Suspense>
+    );
+  } else if (!data?.me && /^\/roulette\/?$/.test(pathname)) {
+    // Roulette is the one thing a visitor can do without an account.
+    key = 'roulette';
+    screen = (
+      <Suspense fallback={<Splash />}>
+        <RoulettePage />
       </Suspense>
     );
   } else if (!data?.me) {

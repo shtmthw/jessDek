@@ -1,5 +1,5 @@
 import type { Seat } from '../session';
-import type { FourState } from './fourInARow';
+import type { FourState } from './four-in-a-row/rules';
 import { GAMES } from './registry';
 import { commitment, createTable, INVITE_MS, REVEAL_MS, type Table } from './table';
 

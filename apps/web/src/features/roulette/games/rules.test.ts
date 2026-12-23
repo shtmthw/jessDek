@@ -1,7 +1,13 @@
 import type { Seat } from '../session';
-import { COLUMNS, fourInARow, ROWS, type FourState } from './fourInARow';
-import { rockPaperScissors, roundWinner, score } from './rockPaperScissors';
-import { matched, QUESTIONS, QUESTIONS_PER_GAME, questionsFor, thisOrThat } from './thisOrThat';
+import { COLUMNS, fourInARow, ROWS, type FourState } from './four-in-a-row/rules';
+import { rockPaperScissors, roundWinner, score } from './rock-paper-scissors/rules';
+import {
+  matched,
+  QUESTIONS,
+  QUESTIONS_PER_GAME,
+  questionsFor,
+  thisOrThat,
+} from './this-or-that/rules';
 
 /** Plays columns in turn, starting with seat a; every one must be allowed. */
 function drop(columns: number[], first: Seat = 'a'): FourState {

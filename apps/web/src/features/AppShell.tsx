@@ -1,5 +1,5 @@
 import { useQuery } from '@apollo/client';
-import { Compass, Settings, SquarePen } from 'lucide-react';
+import { Compass, Dices, Settings, SquarePen } from 'lucide-react';
 import {
   AnimatePresence,
   animate,
@@ -39,7 +39,7 @@ import { Logo } from '@/components/Logo';
 import { Wordmark } from '@/components/Wordmark';
 import { cn } from '@/lib/cn';
 import { hasTray } from '@/features/media/trayStore';
-import { CONVERSATIONS } from '@/lib/gql';
+import { CONVERSATIONS, ROULETTE } from '@/lib/gql';
 import {
   COMPOSER_ID,
   SEARCH_ID,
@@ -69,6 +69,7 @@ import {
   DeckFanPage,
   DiscoverFront,
   prefetchScreens,
+  RoulettePage,
   SettingsPage,
   SignedInCardPage,
 } from './card/lazy';
@@ -80,6 +81,15 @@ const WelcomeDialog = lazy(() =>
 );
 
 const SWIPE_EDGE_PX = 28;
+
+/** An icon in the list's header that opens a page. */
+const headerLink = ({ isActive }: { isActive: boolean }) =>
+  cn(
+    'inline-flex size-11 items-center justify-center rounded-xl transition-colors md:size-9',
+    isActive
+      ? 'bg-brand/10 text-brand-text'
+      : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+  );
 
 // Visual-QA pages for every photo and video state and every avatar item. Dev builds only; production drops them.
 const DevMedia = import.meta.env.DEV ? lazy(() => import('./chat/media/DevGallery')) : null;
@@ -149,6 +159,7 @@ function PaneRoutes({ location, onNewChat }: { location?: Location; onNewChat: (
         <Route path="/discover" element={<DiscoverFront />} />
         <Route path="/discover/deck" element={<DeckFanPage />} />
         <Route path="/discover/deck/:username" element={<DeckCardPage />} />
+        <Route path="/roulette" element={<RoulettePage />} />
         <Route path="/:handle" element={<SignedInCardPage />} />
         {DevMedia ? (
           <Route
@@ -268,6 +279,7 @@ export function AppShell() {
     matchPath('/requests', location.pathname) ||
     matchPath('/invite/:id', location.pathname) ||
     matchPath('/settings/*', location.pathname) ||
+    matchPath('/roulette', location.pathname) ||
     matchCardPath(location.pathname) ||
     /^\/discover(\/|$)/.test(location.pathname) ||
     (import.meta.env.DEV && matchPath('/dev/*', location.pathname)),
@@ -310,6 +322,7 @@ export function AppShell() {
   }, [width, paneX]);
 
   const { data } = useQuery(CONVERSATIONS, { fetchPolicy: 'cache-first' });
+  const { data: server } = useQuery(ROULETTE, { fetchPolicy: 'cache-first' });
   // Message requests to you wait under Requests: they aren't chats yet.
   const conversations = useMemo(
     () => data?.conversations.filter((c) => !isIncomingRequest(c)),
@@ -400,18 +413,21 @@ export function AppShell() {
                 <span className="sr-only">Chats</span>
               </h1>
               <div className="-mr-1.5 flex items-center gap-1">
+                {server?.roulette.enabled ? (
+                  <NavLink
+                    to="/roulette"
+                    aria-label="Roulette"
+                    title="Roulette: meet someone new"
+                    className={headerLink}
+                  >
+                    <Dices className="size-5" />
+                  </NavLink>
+                ) : null}
                 <NavLink
                   to="/discover"
                   aria-label="Discover"
                   title="Discover people who share your interests"
-                  className={({ isActive }) =>
-                    cn(
-                      'inline-flex size-11 items-center justify-center rounded-xl transition-colors md:size-9',
-                      isActive
-                        ? 'bg-brand/10 text-brand-text'
-                        : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-                    )
-                  }
+                  className={headerLink}
                 >
                   <Compass className="size-5" />
                 </NavLink>

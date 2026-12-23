@@ -11,6 +11,7 @@ const load = {
   cardPages: () => import('./CardPages'),
   cardDialog: () => import('./CardDialog'),
   discover: () => import('../discover/pages'),
+  roulette: () => import('../roulette/RoulettePage'),
 };
 
 export const CardStudio = lazy(() => load.cardStudio().then((m) => ({ default: m.CardStudio })));
@@ -28,6 +29,7 @@ export const CardDialog = lazy(() => load.cardDialog().then((m) => ({ default: m
 export const DiscoverFront = lazy(() =>
   load.discover().then((m) => ({ default: m.DiscoverFront })),
 );
+export const RoulettePage = lazy(() => load.roulette().then((m) => ({ default: m.RoulettePage })));
 export const DeckFanPage = lazy(() => load.discover().then((m) => ({ default: m.DeckFanPage })));
 export const DeckCardPage = lazy(() => load.discover().then((m) => ({ default: m.DeckCardPage })));
 

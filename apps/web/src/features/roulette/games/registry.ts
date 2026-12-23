@@ -1,6 +1,6 @@
-import { fourInARow } from './fourInARow';
-import { rockPaperScissors } from './rockPaperScissors';
-import { thisOrThat } from './thisOrThat';
+import { fourInARow } from './four-in-a-row/rules';
+import { rockPaperScissors } from './rock-paper-scissors/rules';
+import { thisOrThat } from './this-or-that/rules';
 import type { Game } from './types';
 
 /** Every minigame, in the order Play shows them. */

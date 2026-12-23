@@ -633,6 +633,23 @@ export const SIGN_OUT: Doc<{ signOut: boolean }> = gql`
   }
 `;
 
+/** Whether this server runs Roulette, and how many people are in it. Works signed out. */
+export const ROULETTE: Doc<{ roulette: { enabled: boolean; online: number } }> = gql`
+  query Roulette {
+    roulette {
+      enabled
+      online
+    }
+  }
+`;
+
+/** Lets this browser into Roulette without an account (a cookie for a day). Signs nobody in. */
+export const GUEST_PASS: Doc<{ guestPass: boolean }> = gql`
+  mutation GuestPass {
+    guestPass
+  }
+`;
+
 export const UPDATE_PROFILE: Doc<
   { updateProfile: Viewer },
   { input: { displayName: string; avatarColor: string } }
