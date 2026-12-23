@@ -17,6 +17,8 @@ export default defineConfig({
       '/graphql': { target: 'http://localhost:4000', ws: true },
       // The fallback for photos and videos when a direct connection isn't possible.
       '/media-relay': { target: 'http://localhost:4000', ws: true },
+      // Roulette's live chats.
+      '/roulette-live': { target: 'http://localhost:4000', ws: true },
     },
   },
   build: {

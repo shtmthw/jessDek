@@ -39,6 +39,19 @@ const schema = z.object({
     blankToUndefined,
     z.coerce.number().int().min(1).max(100_000).default(20),
   ),
+  // Roulette: live, end-to-end encrypted chats between two strangers, guests included. Off unless
+  // asked for, because someone has to read the reports. Also the off switch.
+  ROULETTE_ENABLED: z.preprocess(blankToUndefined, z.enum(['true', 'false']).default('false')),
+  // New guest passes (Roulette without an account) per address per hour.
+  GUESTS_PER_HOUR: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(1).max(100_000).default(60),
+  ),
+  // People in Roulette at once; more are told it's full.
+  ROULETTE_MAX: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(2).max(100_000).default(500),
+  ),
   WEB_DIST: z.preprocess(
     blankToUndefined,
     z.string().default(fileURLToPath(new URL('../../web/dist', import.meta.url))),
@@ -178,6 +191,11 @@ export const config = {
   previousPeppers: previousPeppers.map((p) => Buffer.from(p, 'hex')),
   trustProxy: parseTrustProxy(env.TRUST_PROXY),
   signupsPerHour: env.SIGNUPS_PER_HOUR,
+  roulette: {
+    enabled: env.ROULETTE_ENABLED === 'true',
+    guestsPerHour: env.GUESTS_PER_HOUR,
+    max: env.ROULETTE_MAX,
+  },
   webDist: env.WEB_DIST,
   cookieSecure: env.COOKIE_SECURE === 'true',
   media: {

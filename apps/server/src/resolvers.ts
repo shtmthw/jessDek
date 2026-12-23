@@ -4,11 +4,13 @@ import { requireSession, requireUser, type Context } from './context.js';
 import { config } from './config.js';
 import { fail } from './errors.js';
 import { pubsub, userTopic } from './pubsub.js';
+import { rouletteOnline } from './roulette.js';
 import * as cards from './services/cards.js';
 import * as conversations from './services/conversations.js';
 import * as deck from './services/deck.js';
 import * as devices from './services/devices.js';
 import * as epochs from './services/epochs.js';
+import { newGuestPass } from './services/guests.js';
 import * as history from './services/history.js';
 import * as vouch from './services/vouch.js';
 import * as media from './services/media.js';
@@ -44,12 +46,15 @@ async function startSession(ctx: Context, userId: string): Promise<void> {
   ctx.userId = userId;
   ctx.sessionId = sessionId;
   ctx.session.token = token;
+  // Someone with an account is not a guest any more.
+  if (ctx.guestToken !== null) ctx.session.guest = null;
 }
 
 export const resolvers = {
   Query: {
     me: async (_: unknown, __: unknown, ctx: Context) =>
       ctx.userId ? users.getUser(ctx.userId) : null,
+    roulette: () => ({ enabled: config.roulette.enabled, online: rouletteOnline() }),
     conversations: (_: unknown, __: unknown, ctx: Context) =>
       conversations.listConversations(requireUser(ctx)),
     conversation: (_: unknown, { id }: { id: string }, ctx: Context) =>
@@ -112,6 +117,14 @@ export const resolvers = {
       // Ends the session on the server too, so a copy of the cookie stops working.
       if (ctx.sessionId) await sessions.endSession(ctx.sessionId);
       ctx.session.token = null;
+      return true;
+    },
+    guestPass: async (_: unknown, __: unknown, ctx: Context) => {
+      if (!config.roulette.enabled) throw fail('FORBIDDEN', 'Roulette is off on this server');
+      // Someone signed in is let in as themselves.
+      if (ctx.userId) return true;
+      const pass = await newGuestPass(ctx.guestToken, ctx.ip);
+      if (pass) ctx.session.guest = pass;
       return true;
     },
     updateProfile: async (_: unknown, { input }: { input: unknown }, ctx: Context) => {

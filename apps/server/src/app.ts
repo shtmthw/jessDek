@@ -18,6 +18,7 @@ import {
 import { useServer } from 'graphql-ws/use/ws';
 import { createYoga, type Plugin } from 'graphql-yoga';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { clientAddress } from './address.js';
 import { SESSION_COOKIE, SESSION_IDLE_S } from './auth.js';
 import { config } from './config.js';
 import type { Context, SessionChange } from './context.js';
@@ -26,9 +27,11 @@ import { OperationLimitsRule, parseLimited } from './limits.js';
 import { outdatedClientError, sendsMessages } from './outdated.js';
 import { deny, sameOrigin } from './origin.js';
 import { closeAllRelays, closeRelaysOf, handleRelayUpgrade, setRelayLogger } from './relay.js';
+import { closeRoulette, handleRouletteUpgrade, setRouletteLogger } from './roulette.js';
 import { schema } from './schema.js';
 import { getCard } from './services/cards.js';
 import { deviceForConnection } from './services/devices.js';
+import { GUEST_COOKIE, GUEST_LIFE_S, guestTokenFrom } from './services/guests.js';
 import { getPeer, PEER_ID, registerPeer, unregisterPeer } from './services/peers.js';
 import { userConnected, userDisconnected } from './services/presence.js';
 import {
@@ -150,6 +153,7 @@ export async function buildApp() {
         userId: live?.userId ?? null,
         sessionId: live?.sessionId ?? null,
         ip: req.ip,
+        guestToken: guestTokenFrom(req.headers.cookie),
         session,
         peerId: null,
         deviceId: null,
@@ -176,6 +180,17 @@ export async function buildApp() {
       } else if (session.token === null) {
         reply.clearCookie(SESSION_COOKIE, { path: '/' });
       }
+      if (typeof session.guest === 'string') {
+        reply.setCookie(GUEST_COOKIE, session.guest, {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: config.cookieSecure,
+          path: '/',
+          maxAge: GUEST_LIFE_S,
+        });
+      } else if (session.guest === null) {
+        reply.clearCookie(GUEST_COOKIE, { path: '/' });
+      }
       reply.header('Cache-Control', 'no-store');
       return reply.status(response.status).send(response.body);
     },
@@ -195,6 +210,10 @@ export async function buildApp() {
     if (path === '/media-relay') {
       if (!config.media.enabled || !config.media.relay) return deny(socket);
       void handleRelayUpgrade(req, socket, head).catch(() => deny(socket));
+      return;
+    }
+    if (path === '/roulette-live') {
+      void handleRouletteUpgrade(req, socket, head).catch(() => deny(socket));
       return;
     }
     if (path !== '/graphql') return; // leave other upgrades (e.g. dev tooling) alone
@@ -285,7 +304,9 @@ export async function buildApp() {
         return {
           userId: live ? (socketUsers.get(socket) ?? null) : null,
           sessionId: live?.sessionId ?? null,
-          ip: ctx.extra.request.socket.remoteAddress ?? '',
+          // Behind a reverse proxy the socket's own address is the proxy's, for everyone.
+          ip: clientAddress(ctx.extra.request),
+          guestToken: null, // guests have no GraphQL connection
           session: {},
           peerId: live ? (socketPeers.get(socket) ?? null) : null,
           deviceId: live ? (socketDevices.get(socket) ?? null) : null,
@@ -297,10 +318,12 @@ export async function buildApp() {
   );
 
   setRelayLogger(app.log);
+  setRouletteLogger(app.log);
 
   app.addHook('onClose', async () => {
     stopSessionSweeps();
     closeAllRelays();
+    closeRoulette();
     await disposeWs.dispose();
     for (const client of wsServer.clients) client.terminate();
     wsServer.close();

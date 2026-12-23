@@ -40,6 +40,12 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-}
       # New accounts per address per hour (default 20).
       SIGNUPS_PER_HOUR: ${SIGNUPS_PER_HOUR:-}
+      # Roulette: live chats between two strangers, guests included. Set to "true" to turn it on, and
+      # read the reports it brings (docs/self-hosting/README.md).
+      ROULETTE_ENABLED: ${ROULETTE_ENABLED:-false}
+      # New Roulette guests per address per hour (default 60), and people in Roulette at once (default 500).
+      GUESTS_PER_HOUR: ${GUESTS_PER_HOUR:-}
+      ROULETTE_MAX: ${ROULETTE_MAX:-}
       # Set to "true" when you serve the app over HTTPS.
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       # Photos and videos travel device to device and are never stored on the server.

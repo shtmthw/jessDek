@@ -26,6 +26,11 @@ export class RateLimiter {
     }
   }
 
+  /** When `key`'s count starts over (ms), or now if it isn't being counted. */
+  resetAt(key: string): number {
+    return Math.max(Date.now(), this.hits.get(key)?.resetAt ?? 0);
+  }
+
   reset(key: string): void {
     this.hits.delete(key);
   }

@@ -9,6 +9,7 @@ import {
 } from '../auth.js';
 import { prisma } from '../db.js';
 import { retireSessionDevices } from './devices.js';
+import { sweepReports } from './reports.js';
 
 /**
  * Server-side sessions (HARDENING.md §1). The session cookie is a signed token naming a row here,
@@ -131,9 +132,12 @@ export async function sweepSessions(now = new Date()): Promise<number> {
 
 let sweepTimer: ReturnType<typeof setInterval> | undefined;
 
-/** The server's own schedule for `sweepSessions`. */
+/** The server's own schedule for `sweepSessions`, and for Roulette's old reports and bans. */
 export function startSessionSweeps(onError: (err: unknown) => void): void {
-  const run = () => void sweepSessions().catch(onError);
+  const run = () => {
+    void sweepSessions().catch(onError);
+    void sweepReports().catch(onError);
+  };
   run();
   sweepTimer = setInterval(run, 10 * 60 * 1000);
   sweepTimer.unref();

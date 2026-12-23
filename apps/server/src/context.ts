@@ -4,6 +4,8 @@ import { fail } from './errors.js';
 export interface SessionChange {
   /** string = set this token, null = clear the cookie, undefined = leave as is. */
   token?: string | null;
+  /** The same for the Roulette guest pass (services/guests.ts). */
+  guest?: string | null;
 }
 
 export interface Context {
@@ -11,6 +13,11 @@ export interface Context {
   /** The live session the request came with (services/sessions.ts); set whenever userId is. */
   sessionId: string | null;
   ip: string;
+  /**
+   * The request's Roulette guest pass, unchecked. It makes nobody signed in: only the `guestPass`
+   * mutation looks at it here (to keep a valid one), and `userId` stays null.
+   */
+  guestToken: string | null;
   session: SessionChange;
   /** The browser tab's peer id, only on a graphql-ws connection that sent a valid one. */
   peerId: string | null;

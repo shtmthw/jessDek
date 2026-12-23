@@ -352,3 +352,33 @@ model KeyEnvelope {
   @@id([epochId, deviceId])
   @@index([deviceId])
 }
+
+/// Someone reported the person they met in Roulette (services/reports.ts). Kept for 30 days. The only
+/// place the server ever holds message text, and only when the reporter chose to send it.
+model RouletteReport {
+  id           String   @id @default(cuid())
+  createdAt    DateTime @default(now())
+  reason       String
+  /// "u:<user id>" or "g:<guest id>"
+  reporterKey  String
+  /// Addresses are only ever stored as an HMAC (CRYPTO.md §5).
+  reporterAddr String
+  reportedKey  String
+  reportedAddr String
+  /// The reporter's copy of up to 20 messages (JSON). Null if they chose not to send it. Nothing
+  /// proves it is genuine.
+  lines        String?
+
+  @@index([reportedKey, createdAt])
+  @@index([reporterKey])
+  @@index([createdAt])
+}
+
+/// Kept out of Roulette until `until`. The row stays 30 days longer, so a repeat can be spotted.
+model RouletteBan {
+  /// "u:<user id>", "g:<guest id>" or "a:<address hash>"
+  key       String   @id
+  until     DateTime
+  reason    String
+  createdAt DateTime @default(now())
+}

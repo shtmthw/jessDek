@@ -10,10 +10,12 @@ import {
   signUpLimiter,
 } from '../src/services/users.js';
 import { clearRelays } from '../src/relay.js';
+import { resetRoulette } from '../src/roulette.js';
 import { clearBlockCache } from '../src/services/blocks.js';
 import { cardLimiter } from '../src/services/cards.js';
 import { deckLimiter } from '../src/services/deck.js';
 import { requestLimiter } from '../src/services/conversations.js';
+import { guestLimiter } from '../src/services/guests.js';
 import { resetMediaState } from '../src/services/media.js';
 import { sendLimiter, typingLimiter } from '../src/services/messages.js';
 import { reactLimiter } from '../src/services/reactions.js';
@@ -40,6 +42,8 @@ export async function resetDb() {
   await prisma.groupInvite.deleteMany();
   await prisma.conversation.deleteMany();
   await prisma.user.deleteMany();
+  await prisma.rouletteReport.deleteMany();
+  await prisma.rouletteBan.deleteMany();
   clearBlockCache();
   clearPeers();
   resetMediaState();
@@ -61,6 +65,8 @@ export async function resetDb() {
   resetEpochState();
   resetHistoryState();
   resetVouchState();
+  resetRoulette();
+  guestLimiter.clear();
 }
 
 export interface GqlResult<T = Record<string, any>> {
@@ -131,9 +137,11 @@ export class Client {
     for (const header of [setCookie].flat()) {
       if (!header) continue;
       const pair = header.split(';')[0]!;
-      this.cookie = pair.endsWith('=') ? '' : pair;
+      const name = pair.slice(0, pair.indexOf('=') + 1);
+      const others = this.cookie.split('; ').filter((c) => c && !c.startsWith(name));
       // An expired/cleared cookie has an empty value.
-      if (/expires=Thu, 01 Jan 1970/i.test(header) || pair.split('=')[1] === '') this.cookie = '';
+      const gone = pair === name || /expires=Thu, 01 Jan 1970/i.test(header);
+      this.cookie = (gone ? others : [...others, pair]).join('; ');
     }
     return res.json() as GqlResult<T>;
   }

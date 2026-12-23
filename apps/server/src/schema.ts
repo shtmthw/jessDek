@@ -4,6 +4,8 @@ import { resolvers } from './resolvers.js';
 export const typeDefs = /* GraphQL */ `
   type Query {
     me: Viewer
+    "Whether this server runs Roulette (live chats between two strangers), and how many people are in it now. Works signed out."
+    roulette: Roulette!
     conversations: [Conversation!]!
     conversation(id: ID!): Conversation
     "Messages are returned oldest → newest. Pass the id of the oldest loaded message as \`before\` to page back."
@@ -33,6 +35,12 @@ export const typeDefs = /* GraphQL */ `
     keyEpoch(conversationId: ID!, userId: ID!, number: Int!): KeyEpoch
     "Your own key for a chat: the latest generation that every recipient has an envelope for, and the number the next one must have."
     myKeyEpoch(conversationId: ID!): MyKeyEpoch!
+  }
+
+  type Roulette {
+    enabled: Boolean!
+    "People waiting or chatting right now: the real number."
+    online: Int!
   }
 
   "One member's key for one chat, in one generation (an epoch). The server stores it and can read none of it: browsers check the announcement's signature against the device keys they trust, and only a recipient device can open its envelope."
@@ -158,6 +166,8 @@ export const typeDefs = /* GraphQL */ `
     signUp(input: SignUpInput!): Viewer!
     signIn(input: SignInInput!): Viewer!
     signOut: Boolean!
+    "Lets this browser into Roulette without an account, for a day: sets the guest cookie, or keeps the one it has while that's good. The cookie signs nobody in; only the Roulette socket takes it."
+    guestPass: Boolean!
     updateProfile(input: UpdateProfileInput!): Viewer!
     "Saves the avatar recipe and background colour. Everyone who shares a chat with you sees it live."
     updateAvatar(input: UpdateAvatarInput!): Viewer!
