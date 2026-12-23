@@ -262,8 +262,8 @@ describe('automatic bans', () => {
 
   it('lasts a week the second time, also for a guest who came back with a new pass', async () => {
     await ban(1);
-    // Late reports from chats before the ban don't make it a second one.
-    await reported('g:late', '203.0.113.200');
+    // Late reports from chats before the ban don't make it a second one, however many come.
+    await ban(9);
     expect(await bannedFor(...VILLAIN)).toBe(24);
     await pass(2 * DAY);
     expect(await bannedUntil(...VILLAIN)).toBeNull();

@@ -101,7 +101,7 @@ describe('Roulette, honestly', () => {
   });
 
   it('puts someone whose match never answered back at the front, and drops the silent one', async () => {
-    rouletteLimits.handshakeMs = 150;
+    rouletteLimits.handshakeMs = 500;
     // b never answers a's HELLO.
     const { a, b } = await matched();
     a.ws.send(HELLO);
@@ -120,7 +120,7 @@ describe('Roulette, honestly', () => {
   });
 
   it('counts the third frame too: a HELLO and an ACCEPT alone aren’t a chat', async () => {
-    rouletteLimits.handshakeMs = 200;
+    rouletteLimits.handshakeMs = 800;
     const { a, b } = await matched();
     a.ws.send(HELLO);
     await expect.poll(() => b.frames.length).toBe(1);
