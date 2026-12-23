@@ -96,6 +96,10 @@ export const REPORT_LINES = 20;
 /** The server allows 40 frames per 10 seconds and then hangs up, so stay well under it. */
 const FRAMES_WINDOW_MS = 10_000;
 const MAX_FRAMES = 30;
+/** Room kept for games on top of that: a lost move would end one. They queue when even this is full. */
+const GAME_FRAMES = 8;
+const GAME_RETRY_MS = 250;
+const MAX_GAME_QUEUE = 20;
 const TYPING_EVERY_MS = 3_000;
 const TYPING_SHOWS_MS = 5_000;
 
@@ -144,6 +148,9 @@ export function createLive(options: LiveOptions) {
   /** When each frame of the last 10 seconds was handed over to be sealed and sent. */
   let sentAt: number[] = [];
   let typingSentAt = 0;
+  /** Game messages waiting for room, in order. */
+  let gameQueue: string[] = [];
+  let gameTimer: ReturnType<typeof setTimeout> | undefined;
   let typingTimer: ReturnType<typeof setTimeout> | undefined;
   let awayTimer: ReturnType<typeof setTimeout> | undefined;
   let reportTimer: ReturnType<typeof setTimeout> | undefined;
@@ -156,7 +163,7 @@ export function createLive(options: LiveOptions) {
     return true;
   };
 
-  /** Room for one more frame? `spare` leaves some for what matters more. */
+  /** Room for one more frame? `spare` leaves some for what matters more; games use a bit extra. */
   const roomToSend = (spare = 0): boolean => {
     const from = Date.now() - FRAMES_WINDOW_MS;
     sentAt = sentAt.filter((t) => t > from);
@@ -269,6 +276,7 @@ export function createLive(options: LiveOptions) {
         if (m.seat === 'a') countFrame(); // `ready`
         clearTimeout(reportTimer);
         reportLines = [];
+        gameQueue = [];
         set({
           phase: 'chat',
           chat: { matchId: m.matchId, seat: m.seat, you: m.you, them: m.them },
@@ -451,12 +459,25 @@ export function createLive(options: LiveOptions) {
     current.match.send('typing', '');
   }
 
-  /** A minigame's message. False when it can't go out: the game is out of step then. */
+  /**
+   * A minigame's message. It waits its turn when a lot has just been sent, because the game can't go
+   * on without it. False when there's no chat to send it in.
+   */
   function sendGame(body: string): boolean {
-    if (state.phase !== 'chat' || !current || !roomToSend()) return false;
-    countFrame();
-    current.match.send('game', body);
+    if (state.phase !== 'chat' || !current || gameQueue.length >= MAX_GAME_QUEUE) return false;
+    gameQueue.push(body);
+    flushGames();
     return true;
+  }
+
+  function flushGames(): void {
+    clearTimeout(gameTimer);
+    if (state.phase !== 'chat' || !current) return void (gameQueue = []);
+    while (gameQueue.length && roomToSend(-GAME_FRAMES)) {
+      countFrame();
+      current.match.send('game', gameQueue.shift()!);
+    }
+    if (gameQueue.length) gameTimer = setTimeout(flushGames, GAME_RETRY_MS);
   }
 
   /**
@@ -484,7 +505,7 @@ export function createLive(options: LiveOptions) {
     turn += 1;
     if (typeof document !== 'undefined')
       document.removeEventListener('visibilitychange', watchAway);
-    for (const t of [typingTimer, awayTimer, reportTimer]) clearTimeout(t);
+    for (const t of [typingTimer, awayTimer, reportTimer, gameTimer]) clearTimeout(t);
     current?.match.close();
     current = null;
     reportLines = [];

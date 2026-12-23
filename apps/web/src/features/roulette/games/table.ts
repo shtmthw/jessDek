@@ -32,7 +32,7 @@ export type OverWhy =
 /** Why an invite of yours came to nothing. */
 export type Declined = 'no' | 'lapsed' | 'cant-play';
 
-interface Playing {
+export interface Playing {
   id: string;
   game: Game;
   first: Seat;
@@ -63,7 +63,10 @@ export interface TableOptions {
   /** Which of the two this browser is. Both sides agree on it. */
   seat: Seat;
   games: readonly Game[];
-  /** Sends one message. False when it can't: the game is over then. */
+  /**
+   * Sends one message. False when it can't: the game is over then. An answer must never arrive before
+   * this returns, which no network does.
+   */
   send(message: string): boolean;
 }
 

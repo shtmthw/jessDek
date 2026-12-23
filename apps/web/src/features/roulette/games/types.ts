@@ -1,11 +1,12 @@
 import type { Seat } from '../session';
+import type { Playing } from './table';
 
 /**
  * What a minigame is. Games run in the two browsers and nowhere else: the server never learns that
  * one is being played, so it can't referee, and each browser checks everything the other sends. A
  * game knows nothing of sockets or chats, only its own rules, so other chats can carry it later.
  *
- * To add one: a folder here with its rules and its board, and an entry in `registry.ts`.
+ * To add one: a folder here with its rules and its board, and an entry in `registry.tsx`.
  */
 interface GameInfo {
   /** Part of the protocol: never reuse or rename one. */
@@ -43,3 +44,16 @@ export interface SecretGame extends GameInfo {
 }
 
 export type Game = TurnGame | SecretGame;
+
+/** What a board gets. It shows the game and passes on what you do; the rules stay with the table. */
+export interface BoardProps {
+  playing: Playing;
+  /** Your seat. */
+  seat: Seat;
+  /** The other person's random name. */
+  them: string;
+  /** Your move in a turn game. */
+  onMove(move: unknown): void;
+  /** Your secret pick in this round. */
+  onPick(pick: string): void;
+}

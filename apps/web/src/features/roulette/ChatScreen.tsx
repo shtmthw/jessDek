@@ -1,13 +1,17 @@
-import { Flag, LogOut, SkipForward } from 'lucide-react';
+import { Flag, Gamepad2, LogOut, SkipForward } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { isDialogOpen } from '@/lib/keys';
 import { exit, spring } from '@/lib/motion';
+import { GamePanel } from './games/GamePanel';
+import { InviteCard } from './games/InviteCard';
+import { PlayDialog } from './games/PlayDialog';
 import { Lines } from './Lines';
 import type { EndedWhy, Live, Snapshot } from './live';
 import { MessageBox } from './MessageBox';
+import type { GameState } from './useRoulette';
 
 const ENDED: Record<EndedWhy, string> = {
   left: 'They left',
@@ -48,16 +52,23 @@ function useEscapeTwice(active: boolean, onLeave: () => void): boolean {
 export function ChatScreen({
   live,
   state,
+  game = null,
   onReport,
 }: {
   live: Live;
   state: Snapshot;
+  /** The minigame table, while the chat is on. */
+  game?: GameState | null;
   onReport: () => void;
 }) {
   const { chat, lines, typing, why } = state;
   const on = state.phase === 'chat';
   const leave = () => void live.leave();
   const next = () => void live.next();
+  const [choosing, setChoosing] = useState(false);
+  const canInvite = Boolean(
+    game && !game.view.invite && (!game.view.playing || game.view.playing.over),
+  );
   const escArmed = useEscapeTwice(on, leave);
 
   return (
@@ -102,6 +113,16 @@ export function ChatScreen({
         </div>
       </header>
 
+      {on && game?.view.playing ? (
+        <GamePanel
+          table={game.table}
+          playing={game.view.playing}
+          seat={chat!.seat}
+          them={chat!.them.name}
+          canInvite={canInvite}
+        />
+      ) : null}
+
       {chat ? (
         <Lines
           lines={lines}
@@ -112,7 +133,9 @@ export function ChatScreen({
               between the two of you, and gone once you move on.
             </p>
           }
-        />
+        >
+          {on && game ? <InviteCard table={game.table} view={game.view} /> : null}
+        </Lines>
       ) : (
         <div className="flex-1" />
       )}
@@ -138,6 +161,18 @@ export function ChatScreen({
           key={chat?.matchId}
           onSend={(text) => live.send(text)}
           onTyping={() => live.typing()}
+          before={
+            <button
+              type="button"
+              aria-label="Play a game"
+              title="Play a game"
+              disabled={!canInvite}
+              onClick={() => setChoosing(true)}
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors enabled:hover:bg-muted enabled:hover:text-foreground disabled:opacity-40 md:size-9"
+            >
+              <Gamepad2 className="size-5" />
+            </button>
+          }
         />
       ) : (
         <motion.div
@@ -160,6 +195,12 @@ export function ChatScreen({
           </div>
         </motion.div>
       )}
+      <PlayDialog
+        open={choosing && on}
+        onOpenChange={setChoosing}
+        them={chat?.them.name ?? ''}
+        onInvite={(id) => game?.table.invite(id)}
+      />
     </div>
   );
 }

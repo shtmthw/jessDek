@@ -244,6 +244,22 @@ describe('waiting and chatting', () => {
     expect(a.socket().frames).toHaveLength(frames);
   });
 
+  it('makes game messages wait for room, in order, rather than lose one', async () => {
+    const got: string[] = [];
+    const { a } = await chatting({}, { onGame: (body: string) => void got.push(body) });
+    for (let i = 0; i < 40; i++) a.live.send(`line ${i}`); // no room left for text
+    const moves = Array.from({ length: 12 }, (_, i) => `move ${i}`);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    for (const m of moves) expect(a.live.sendGame(m)).toBe(true);
+    const frames = () => a.socket().frames.length;
+    vi.useRealTimers();
+    await until(frames, 38); // under the server's 40, with what games may use on top
+    expect(a.live.send('still too fast')).toBe('too-fast');
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11_000);
+    expect(a.live.sendGame('last')).toBe(true);
+    await until(() => got, [...moves, 'last']);
+  });
+
   it('sends one typing frame for a burst of keystrokes', async () => {
     const { b } = await chatting();
     const before = b.socket().frames.length;

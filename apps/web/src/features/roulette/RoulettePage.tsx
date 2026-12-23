@@ -82,7 +82,7 @@ function Roulette({
   }, [report]);
 
   if (!roulette) return <div className="h-full" aria-busy />;
-  const { live, state } = roulette;
+  const { live, state, game } = roulette;
   const reportable = state.report === 'none' ? state.reportable : null;
   const look = viewer ? { avatar: viewer.avatar, color: viewer.avatarColor } : guestsLook;
   const start = () => void live.start(look);
@@ -109,7 +109,7 @@ function Roulette({
     case 'ended':
       return (
         <>
-          <ChatScreen live={live} state={state} onReport={() => setReporting(true)} />
+          <ChatScreen live={live} state={state} game={game} onReport={() => setReporting(true)} />
           {dialog}
         </>
       );
