@@ -34,9 +34,12 @@ import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 export const kem = ml_kem1024_p384;
 
 /** What a derived key or a signature is for. Each job has its own, so one job's can never be another's. */
-export type KdfContext = 'media' | 'message';
-/** Signatures have one more job: a device vouching for its own KEM key (`signKemKey`). */
-export type SignContext = KdfContext | 'kem-key';
+export type KdfContext = 'media' | 'message' | 'roulette';
+/**
+ * Signatures have one more job, a device vouching for its own KEM key (`signKemKey`), and one fewer:
+ * nothing in Roulette is signed (CRYPTO.md §5).
+ */
+export type SignContext = 'media' | 'message' | 'kem-key';
 
 /** Ends the label in a key derivation's `info`. Labels are ASCII, so they never contain it. */
 const SEPARATOR = new Uint8Array([0]);
@@ -45,7 +48,7 @@ const SEPARATOR = new Uint8Array([0]);
  * Key derivation: HKDF (RFC 5869) with SHA-384, separated by job. The HKDF `info` is the label
  * `jessdek/v1/<context>`, a zero byte, then `extra`, so the same secret gives unrelated keys for
  * media and for messages. Photo and video transfers use `'media'`; chat-message encryption must use
- * `'message'` (CRYPTO.md §3). Labels never contain a zero byte, so the first one marks where the
+ * `'message'` (CRYPTO.md §3); a Roulette match uses `'roulette'` (CRYPTO.md §5). Labels never contain a zero byte, so the first one marks where the
  * label ends: no label and `extra` can run together into another label's input, whatever contexts
  * are added later.
  *
@@ -235,7 +238,8 @@ export interface MessageAead {
  *
  * The caller still owns the nonce: the same key must never see the same one twice. The key is shared
  * by all of the sender's devices, so the nonce is never a counter: use 12 random bytes per message, or
- * a key for each message (CRYPTO.md §3).
+ * a key for each message (CRYPTO.md §3). Roulette encrypts with this too, under its own keys and AAD, and
+ * may count: exactly two browsers hold a match's key, each with its own direction (CRYPTO.md §5).
  */
 export async function messageCipher(key: Uint8Array, native?: boolean): Promise<MessageAead> {
   const aead = await aes256gcm(key, native);

@@ -65,7 +65,26 @@ SERVER = ('apps/server', ['test/attacks.test.ts', 'test/devices.test.ts', 'test/
                           'test/vouch.attacks.test.ts'])
 # The group size cap (it bounds the devices one epoch must reach): run on its own, the file is slow.
 GROUPS = ('apps/server', ['test/requests.test.ts'])
+# Roulette (CRYPTO.md §5) has its own tests on both sides, so its breaks run only those.
+ROULETTE_WEB = ('apps/web', ['src/features/roulette/session.attacks.test.ts',
+                             'src/features/roulette/live.test.ts',
+                             'src/features/roulette/games/table.attacks.test.ts'])
+ROULETTE_SERVER = ('apps/server', ['test/address.test.ts', 'test/rouletteQueue.test.ts',
+                                   'test/guests.attacks.test.ts', 'test/roulette.attacks.test.ts',
+                                   'test/reports.attacks.test.ts'])
 
+R_SESSION = 'apps/web/src/features/roulette/session.ts'
+R_LIVE = 'apps/web/src/features/roulette/live.ts'
+R_TABLE = 'apps/web/src/features/roulette/games/table.ts'
+R_ADDRESS = 'apps/server/src/address.ts'
+R_GUESTS = 'apps/server/src/services/guests.ts'
+R_QUEUE = 'apps/server/src/services/rouletteQueue.ts'
+R_SOCKET = 'apps/server/src/roulette.ts'
+R_REPORTS = 'apps/server/src/services/reports.ts'
+R_CLI = 'apps/server/src/cli/reports.ts'
+R_APP = 'apps/server/src/app.ts'
+R_RESOLVERS = 'apps/server/src/resolvers.ts'
+R_SAFETY = 'apps/server/src/services/safety.ts'
 PQC = 'apps/web/src/lib/pqc.ts'
 SECURE = 'apps/web/src/features/media/secure.ts'
 FETCH = 'apps/web/src/features/media/fetch.ts'
@@ -674,6 +693,156 @@ MUTATIONS = [
     ('Review: a network failure is kept as "Couldn’t be verified"', WEB, [
         (OPEN, '        if (running.get(key) === p) retryLater(key);\n        return refused(\'UNVERIFIED\') as A;',
          '        const no = refused(\'UNVERIFIED\') as A;\n        if (running.get(key) === p) keep(no);\n        return no;')]),
+    # Roulette (CRYPTO.md §5): the match's encryption.
+    ('Roulette: the key ignores which match it is for', ROULETTE_WEB, [
+        (R_SESSION, "    transcriptHash(encodeFields('jessdek/v1/roulette', matchId), hello, accept),",
+         '    transcriptHash((void matchId, hello), accept),')]),
+    ('Roulette: the key comes from the shared secret alone', ROULETTE_WEB, [
+        (R_SESSION, "    transcriptHash(encodeFields('jessdek/v1/roulette', matchId), hello, accept),",
+         '    (void [matchId, hello, accept], transcriptHash()),')]),
+    ('Roulette: the key is derived in the media context', ROULETTE_WEB, [
+        (R_SESSION, "    'roulette',\n    shared,", "    'media',\n    shared,")]),
+    ('Roulette: the AAD leaves out the match', ROULETTE_WEB, [
+        (R_SESSION, "encodeFields('jessdek/v1/roulette-frame', matchId, sender, counterBytes(counter))",
+         "encodeFields('jessdek/v1/roulette-frame', (void matchId, ''), sender, counterBytes(counter))")]),
+    ('Roulette: frames aren’t counted, so one can be replayed', ROULETTE_WEB, [
+        (R_SESSION, 'const counter = sent++;', 'const counter = sent;'),
+        (R_SESSION, 'const counter = received++;', 'const counter = received;')]),
+    ('Roulette: both directions share their nonces and AAD, so a frame can be sent back', ROULETTE_WEB, [
+        (R_SESSION, "const seatByte = (seat: Seat) => (seat === 'a' ? 1 : 2);",
+         "const seatByte = (seat: Seat) => (seat === 'a' ? 1 : 1);"),
+        (R_SESSION, "encodeFields('jessdek/v1/roulette-frame', matchId, sender, counterBytes(counter))",
+         "encodeFields('jessdek/v1/roulette-frame', matchId, (void sender, 'a'), counterBytes(counter))")]),
+    ('Roulette: the first sealed frame may be anything', ROULETTE_WEB, [
+        (R_SESSION, "      if (kind !== 'ready' || body !== '') throw new MatchError('HANDSHAKE');\n", '')]),
+    ('Roulette: another version’s handshake is taken', ROULETTE_WEB, [
+        (R_SESSION, "  if (frame[1] !== ROULETTE_VERSION) throw new MatchError('VERSION', frame[1]);\n", '')]),
+    ('Roulette: a chat goes on after a frame that didn’t open', ROULETTE_WEB, [
+        (R_SESSION, '  function fail(err: unknown): void {\n    if (over) return;',
+         '  function fail(err: unknown): void {\n    if (over || open) return;')]),
+    ('Roulette: text of any length is shown', ROULETTE_WEB, [
+        (R_SESSION, "    if (!KINDS.has(kind) || (kind === 'text' && !isText(body))) throw",
+         '    if (!KINDS.has(kind)) throw')]),
+    ('Roulette: a frame of an unknown kind is passed on', ROULETTE_WEB, [
+        (R_SESSION, "    if (!KINDS.has(kind) || (kind === 'text' && !isText(body))) throw",
+         "    if (kind === 'text' && !isText(body)) throw")]),
+    ('Roulette: a report sends the messages though they said not to', ROULETTE_WEB, [
+        (R_LIVE, 'const lines = withLines ? reportLines.map(({ mine, text }) => ({ mine, text })) : null;',
+         'const lines = (void withLines, reportLines.map(({ mine, text }) => ({ mine, text })));')]),
+    ('Roulette: the browser doesn’t hold back before the frame limit', ROULETTE_WEB, [
+        (R_LIVE, '    return sentAt.length < MAX_FRAMES - spare;', '    return (void [MAX_FRAMES, spare], true);')]),
+    # Roulette: the minigames' secret picks and moves.
+    ('Roulette games: the commitment leaves out the seat, so it can be copied', ROULETTE_WEB, [
+        (R_TABLE, "        uint32(round, 'round'),\n        seat,\n", "        uint32(round, 'round'),\n        (void seat, ''),\n")]),
+    ('Roulette games: the commitment leaves out the round', ROULETTE_WEB, [
+        (R_TABLE, "        uint32(round, 'round'),", "        uint32((void round, 0), 'round'),")]),
+    ('Roulette games: the commitment leaves out the game', ROULETTE_WEB, [
+        (R_TABLE, '        chatId,\n        gameId,\n        uint32', "        chatId,\n        (void gameId, ''),\n        uint32")]),
+    ('Roulette games: the commitment leaves out the chat', ROULETTE_WEB, [
+        (R_TABLE, '        chatId,\n        gameId,\n        uint32', "        (void chatId, ''),\n        gameId,\n        uint32")]),
+    ('Roulette games: a pick is shown before the other side has committed', ROULETTE_WEB, [
+        (R_TABLE, '    if (theirCommit) reveal();', '    reveal();')]),
+    ('Roulette games: a commitment can be replaced by another', ROULETTE_WEB, [
+        (R_TABLE, "    if (theirCommit || typeof hash !== 'string'", "    if (typeof hash !== 'string'")]),
+    ('Roulette games: a pick isn’t checked against its commitment', ROULETTE_WEB, [
+        (R_TABLE, '      commitment(chatId, playing.id, playing.rounds.length, other, theirs, theirSalt) !==\n        theirCommit\n',
+         '      (void commitment, false)\n')]),
+    ('Roulette games: a losing pick can be kept back for good', ROULETTE_WEB, [
+        (R_TABLE, '    revealTimer = setTimeout(outOfStep, REVEAL_MS);', '    void REVEAL_MS;')]),
+    ('Roulette games: a move that isn’t allowed is passed over in silence', ROULETTE_WEB, [
+        (R_TABLE, "    if (state === 'illegal') return outOfStep();", "    if (state === 'illegal') return;")]),
+    # Roulette: addresses and guest passes.
+    ('Roulette: a client picks its own address in X-Forwarded-For', ROULETTE_SERVER, [
+        (R_ADDRESS, '(proxyAddr(req, trusted) ?? own)', '(proxyAddr(req, () => (void trusted, true)) ?? own)')]),
+    ('Roulette: the GraphQL socket sees the proxy’s address for everyone', ROULETTE_SERVER, [
+        (R_APP, '          ip: clientAddress(ctx.extra.request),',
+         "          ip: (void clientAddress, ctx.extra.request.socket.remoteAddress ?? ''),")]),
+    ('Roulette: every IPv6 address counts on its own', ROULETTE_SERVER, [
+        (R_ADDRESS, '  if (!isIPv6(address)) return address;', '  if (isIPv6(address)) return address;')]),
+    ('Roulette: a guest pass needs no audience', ROULETTE_SERVER, [
+        (R_GUESTS, '      audience: AUDIENCE,\n', '')]),
+    ('Roulette: a guest pass never runs out', ROULETTE_SERVER, [
+        (R_GUESTS, '      audience: AUDIENCE,\n', '      audience: AUDIENCE,\n      currentDate: new Date(0),\n')]),
+    ('Roulette: guest passes without end', ROULETTE_SERVER, [
+        (R_GUESTS, '  guestLimiter.hit(network);\n', '')]),
+    ('Roulette: a resolver answers people who aren’t signed in', ROULETTE_SERVER, [
+        (R_RESOLVERS, '      users.searchUsers(requireUser(ctx), query),', "      users.searchUsers(ctx.userId ?? '', query),")]),
+    # Roulette: who meets whom.
+    ('Roulette: someone who blocked or reported the other is paired with them', ROULETTE_SERVER, [
+        (R_QUEUE, 'if (a.key === b.key || a.apart.has(b.key) || b.apart.has(a.key)) return false;',
+         'if (a.key === b.key) return false;')]),
+    ('Roulette: only one side’s list of people to avoid counts', ROULETTE_SERVER, [
+        (R_QUEUE, 'a.apart.has(b.key) || b.apart.has(a.key)', 'a.apart.has(b.key)')]),
+    ('Roulette: two people meet again at once', ROULETTE_SERVER, [
+        (R_QUEUE, '    return (this.resting.get(pairKey(a.key, b.key)) ?? 0) <= this.now();', '    return true;')]),
+    ('Roulette: a block doesn’t reach people already waiting', ROULETTE_SERVER, [
+        (R_SAFETY, '  rouletteQueue.separate(`u:${userId}`, `u:${targetId}`);\n', '  void rouletteQueue;\n')]),
+    ('Roulette: someone in two tabs meets themselves', ROULETTE_SERVER, [
+        (R_SOCKET, "      key: session ? `u:${session.userId}` : `g:${guest!.guestId}`,",
+         "      key: (session ? `u:${session.userId}` : `g:${guest!.guestId}`) + `#${randomUUID()}`,")]),
+    ('Roulette: people who reported each other meet again', ROULETTE_SERVER, [
+        (R_SOCKET, '    reportedPeople(person.key),\n', '    (void reportedPeople, [] as string[]),\n')]),
+    # Roulette: the socket.
+    ('Roulette: another site’s page can connect', ROULETTE_SERVER, [
+        (R_SOCKET, '  if (!sameOrigin(req)) return deny(socket);', '  void sameOrigin;')]),
+    ('Roulette: joining without saying you’re 18', ROULETTE_SERVER, [
+        (R_SOCKET, '      if (message.adult !== true) return person.ws.close(ROULETTE_CLOSE.badMessage);\n', '')]),
+    ('Roulette: next goes around the question about being 18', ROULETTE_SERVER, [
+        (R_SOCKET, '      if (!person.adult) return person.ws.close(ROULETTE_CLOSE.badMessage);\n', '')]),
+    ('Roulette: a pass that ran out starts another chat', ROULETTE_SERVER, [
+        (R_SOCKET, '  if (!person.member && person.passUntil <= Date.now())', '  if (!person.member && person.passUntil <= 0)')]),
+    ('Roulette: a handshake frame is passed on out of turn', ROULETTE_SERVER, [
+        (R_SOCKET, "    if (from !== (match.step === 1 ? 'b' : 'a')) return;\n", '')]),
+    ('Roulette: a frame of any size is passed on', ROULETTE_SERVER, [
+        (R_SOCKET, '  if (frame.length > MAX_FRAME) return person.ws.close(ROULETTE_CLOSE.tooBig);\n', '  void MAX_FRAME;\n')]),
+    ('Roulette: frames without end', ROULETTE_SERVER, [
+        (R_SOCKET, '  frameLimiter.hit(person.key);\n', '')]),
+    ('Roulette: Next without end', ROULETTE_SERVER, [
+        (R_SOCKET, '  turnLimiter.hit(person.key);\n', '')]),
+    ('Roulette: messages to the server without end', ROULETTE_SERVER, [
+        (R_SOCKET, '  jsonLimiter.hit(person.key);\n', '')]),
+    ('Roulette: the server keeps everything for someone who never reads', ROULETTE_SERVER, [
+        (R_SOCKET, '  if (to.ws.bufferedAmount + frame.length > rouletteLimits.maxUnsent) {',
+         '  if ((void rouletteLimits.maxUnsent, false)) {')]),
+    ('Roulette: guests from one address can fill it', ROULETTE_SERVER, [
+        (R_SOCKET, '    if (here.length >= rouletteLimits.socketsPerNetwork && !people.has(key)) {',
+         '    if ((void [here, key], false)) {')]),
+    ('Roulette: a guest’s avatar and colour aren’t checked', ROULETTE_SERVER, [
+        (R_SOCKET, "  if (typeof color !== 'string' || !HEX_COLOR.test(color)) return null;",
+         "  if (typeof color !== 'string') return (void HEX_COLOR, null);")]),
+    ('Roulette: a member’s look is whatever their browser says', ROULETTE_SERVER, [
+        (R_SOCKET, '    look = { avatar: user.avatar, color: user.avatarColor };', "    look ??= { avatar: null, color: '#000000' };")]),
+    # Roulette: reports and bans.
+    ('Roulette reports: anyone can report any chat', ROULETTE_SERVER, [
+        (R_SOCKET, "  const seat = chat && (['a', 'b'] as const).find((s) => chat.people[s].key === person.key);",
+         "  const seat = chat && ((['a', 'b'] as const).find((s) => chat.people[s].key === person.key) ?? 'a');")]),
+    ('Roulette reports: a chat can be reported for ever', ROULETTE_SERVER, [
+        (R_SOCKET, '    setTimeout(() => chats.delete(match.id), rouletteLimits.reportMs).unref();',
+         '    void rouletteLimits.reportMs;')]),
+    ('Roulette reports: one press more files another report', ROULETTE_SERVER, [
+        (R_SOCKET, '    chat.reportedBy.add(seat);\n', '')]),
+    ('Roulette reports: addresses are stored in the clear', ROULETTE_SERVER, [
+        (R_REPORTS, "  createHmac('sha384', addressKey).update(network).digest('hex');",
+         '  (void [createHmac, addressKey], network);')]),
+    ('Roulette bans: one person with three passes at one address gets someone banned', ROULETTE_SERVER, [
+        (R_REPORTS, '  if (independent(reports) < REPORTS_TO_BAN) return false;',
+         '  if (new Set(reports.map((r) => r.reporterKey)).size < REPORTS_TO_BAN) return false;')]),
+    ('Roulette bans: people and addresses are counted apart', ROULETTE_SERVER, [
+        (R_REPORTS, '  if (independent(reports) < REPORTS_TO_BAN) return false;',
+         '  if (Math.min(new Set(reports.map((r) => r.reporterKey)).size, new Set(reports.map((r) => r.reporterAddr)).size) < REPORTS_TO_BAN) return false;')]),
+    ('Roulette bans: a guest gets around one with a new pass', ROULETTE_SERVER, [
+        (R_REPORTS, "  key.startsWith('g:') ? [key, `a:${hashAddress(network)}`] : [key];", '  (void network, [key]);')]),
+    ('Roulette bans: one on an address stops the accounts there too', ROULETTE_SERVER, [
+        (R_REPORTS, "  key.startsWith('g:') ? [key, `a:${hashAddress(network)}`] : [key];",
+         '  [key, `a:${hashAddress(network)}`];')]),
+    ('Roulette bans: a late report turns a first ban into a second', ROULETTE_SERVER, [
+        (R_REPORTS, '  if (before.some((b) => b.until.getTime() > now)) return false;\n', '')]),
+    ('Roulette bans: the reports behind a lifted ban count again', ROULETTE_SERVER, [
+        (R_REPORTS, '  const since = Math.max(now - WINDOW_MS, ...before.map((b) => b.createdAt.getTime()));',
+         '  const since = now - WINDOW_MS;')]),
+    ('Roulette reports: the command prints a stranger’s control characters', ROULETTE_SERVER, [
+        (R_CLI, "    console.log(`  ${line.mine ? 'reporter' : 'reported'}: ${printable(line.text)}`);",
+         "    console.log(`  ${line.mine ? 'reporter' : 'reported'}: ${line.text}`);")]),
     ('Messages: the message of any attachment is given to anyone', SERVER, [
         (MESSAGES, '  await requireMember(userId, attachment.message.conversationId);\n  return prisma.message.findUniqueOrThrow({',
          '  return prisma.message.findUniqueOrThrow({')]),
@@ -706,7 +875,9 @@ if ONLY:
 os.makedirs(BACKUP, exist_ok=True)
 results = []
 missed = []
-baseline = {name: run(t) for name, t in [('web', WEB), ('server', SERVER), ('groups', GROUPS)]}
+baseline = {name: run(t) for name, t in [('web', WEB), ('server', SERVER), ('groups', GROUPS),
+                                         ('roulette web', ROULETTE_WEB),
+                                         ('roulette server', ROULETTE_SERVER)]}
 for label, (failed, total, _ok) in baseline.items():
     if failed:
         raise SystemExit(f'baseline {label} has failures: {failed}')
