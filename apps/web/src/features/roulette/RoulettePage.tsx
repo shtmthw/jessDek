@@ -1,8 +1,9 @@
 import { useQuery } from '@apollo/client';
-import { ArrowLeft, Dices } from 'lucide-react';
+import { ArrowLeft, Dices, Flag } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { toast } from 'sonner';
 import { Button, buttonClass } from '@/components/Button';
 import { Wordmark } from '@/components/Wordmark';
 import { ROULETTE } from '@/lib/gql';
@@ -12,6 +13,7 @@ import { OutdatedBanner } from '../OutdatedBanner';
 import { useViewerOrGuest } from '../session/ViewerProvider';
 import { ChatScreen } from './ChatScreen';
 import type { Snapshot } from './live';
+import { ReportDialog } from './ReportDialog';
 import { guestLook, rollLook, type GuestLook } from './look';
 import { StartScreen } from './StartScreen';
 import { useRoulette } from './useRoulette';
@@ -68,15 +70,49 @@ function Roulette({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- when the phase changes, not the callback
   }, [phase, notice]);
 
+  // Reported, or not: said once, wherever they are by then.
+  const report = roulette?.state.report;
+  const [reporting, setReporting] = useState(false);
+  const before = useRef(report);
+  useEffect(() => {
+    if (before.current === 'sending' && report === 'sent') toast.success('Report sent');
+    if (before.current === 'sending' && report === 'none')
+      toast.error('The report couldn’t be sent');
+    before.current = report;
+  }, [report]);
+
   if (!roulette) return <div className="h-full" aria-busy />;
   const { live, state } = roulette;
+  const reportable = state.report === 'none' ? state.reportable : null;
   const look = viewer ? { avatar: viewer.avatar, color: viewer.avatarColor } : guestsLook;
   const start = () => void live.start(look);
+
+  const dialog = state.reportable ? (
+    <ReportDialog
+      open={reporting && reportable !== null}
+      onOpenChange={setReporting}
+      live={live}
+      name={state.reportable.them.name}
+      lines={live.reportLines()}
+      chatting={state.phase === 'chat'}
+    />
+  ) : null;
+  // Out of the chat, the last one can still be reported for its 10 minutes.
+  const reportLast = reportable ? (
+    <Button variant="ghost" size="sm" className="mt-3" onClick={() => setReporting(true)}>
+      <Flag className="size-4" aria-hidden /> Report {reportable.them.name}
+    </Button>
+  ) : null;
 
   switch (state.phase) {
     case 'chat':
     case 'ended':
-      return <ChatScreen live={live} state={state} />;
+      return (
+        <>
+          <ChatScreen live={live} state={state} onReport={() => setReporting(true)} />
+          {dialog}
+        </>
+      );
     case 'joining':
     case 'waiting':
     case 'connecting':
@@ -88,6 +124,8 @@ function Roulette({
             member={!guest}
             onStop={() => void live.leave()}
           />
+          {reportLast}
+          {dialog}
         </Frame>
       );
     case 'refused':
@@ -104,6 +142,8 @@ function Roulette({
             onRoll={guest ? () => setGuestsLook(rollLook()) : undefined}
             onStart={start}
           />
+          {reportLast}
+          {dialog}
         </Frame>
       );
   }

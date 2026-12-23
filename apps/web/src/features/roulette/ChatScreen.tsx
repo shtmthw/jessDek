@@ -1,4 +1,4 @@
-import { LogOut, SkipForward } from 'lucide-react';
+import { Flag, LogOut, SkipForward } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { Avatar } from '@/components/Avatar';
@@ -15,7 +15,7 @@ const ENDED: Record<EndedWhy, string> = {
   idle: 'Nobody said anything for 5 minutes, so the chat ended',
   lost: 'Your connection dropped',
   broken: 'Something didn’t arrive intact, so the chat ended',
-  reported: 'You reported them. They only see that you left',
+  reported: 'You ended the chat. They only see that you left',
 };
 
 /** The second Esc has to come within this. */
@@ -45,7 +45,15 @@ function useEscapeTwice(active: boolean, onLeave: () => void): boolean {
 }
 
 /** The chat, and what is left of it to read once it has ended. */
-export function ChatScreen({ live, state }: { live: Live; state: Snapshot }) {
+export function ChatScreen({
+  live,
+  state,
+  onReport,
+}: {
+  live: Live;
+  state: Snapshot;
+  onReport: () => void;
+}) {
   const { chat, lines, typing, why } = state;
   const on = state.phase === 'chat';
   const leave = () => void live.leave();
@@ -71,6 +79,18 @@ export function ChatScreen({ live, state }: { live: Live; state: Snapshot }) {
           <h1 className="min-w-0 flex-1 text-[17px] font-semibold tracking-tight">Roulette</h1>
         )}
         <div className="-mr-1.5 flex items-center gap-1">
+          {/* It stays after the chat has ended: the worst people leave first. */}
+          {state.reportable && state.report === 'none' ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Report"
+              title={`Report ${state.reportable.them.name}`}
+              onClick={onReport}
+            >
+              <Flag className="size-[18px]" />
+            </Button>
+          ) : null}
           <Button variant="ghost" size="icon" aria-label="Leave" title="Leave" onClick={leave}>
             <LogOut className="size-[18px]" />
           </Button>

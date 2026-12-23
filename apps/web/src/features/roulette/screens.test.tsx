@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { ChatScreen } from './ChatScreen';
+import { ReportDialog } from './ReportDialog';
 import type { Live, Snapshot } from './live';
 import { StartScreen } from './StartScreen';
 import { QUIET_MS, WaitingScreen } from './WaitingScreen';
@@ -138,7 +139,11 @@ describe('the chat', () => {
   it('shows a stranger’s links and markup as plain text', () => {
     const text = 'https://evil.example <img src=x onerror=alert(1)>';
     const { container } = render(
-      <ChatScreen live={fakeLive()} state={snapshot({ lines: [line(1, false, text)] })} />,
+      <ChatScreen
+        onReport={() => undefined}
+        live={fakeLive()}
+        state={snapshot({ lines: [line(1, false, text)] })}
+      />,
     );
     expect(screen.getByRole('log').textContent).toContain(text);
     expect(container.querySelectorAll('a, img')).toHaveLength(0);
@@ -146,7 +151,7 @@ describe('the chat', () => {
 
   it('sends on Enter, and keeps in the box what couldn’t be sent', () => {
     const live = fakeLive();
-    render(<ChatScreen live={live} state={snapshot()} />);
+    render(<ChatScreen onReport={() => undefined} live={live} state={snapshot()} />);
     fireEvent.change(box(), { target: { value: '  hi  ' } });
     expect(live.typing).toHaveBeenCalled();
     fireEvent.keyDown(box(), { key: 'Enter' });
@@ -166,7 +171,7 @@ describe('the chat', () => {
   it('leaves on the second Esc, not on one, nor on two far apart', () => {
     vi.useFakeTimers();
     const live = fakeLive();
-    render(<ChatScreen live={live} state={snapshot()} />);
+    render(<ChatScreen onReport={() => undefined} live={live} state={snapshot()} />);
     const esc = () => fireEvent.keyDown(box(), { key: 'Escape' });
     esc();
     expect(screen.getByText('Press Esc again to leave')).toBeTruthy();
@@ -180,7 +185,13 @@ describe('the chat', () => {
   it('keeps the messages readable after they left, with Next and Leave', () => {
     const live = fakeLive();
     const lines = [line(1, false, 'bye now')];
-    render(<ChatScreen live={live} state={snapshot({ phase: 'ended', why: 'left', lines })} />);
+    render(
+      <ChatScreen
+        onReport={() => undefined}
+        live={live}
+        state={snapshot({ phase: 'ended', why: 'left', lines })}
+      />,
+    );
     expect(screen.getByText('They left')).toBeTruthy();
     expect(screen.getByRole('log').textContent).toContain('bye now');
     expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull();
@@ -193,10 +204,80 @@ describe('the chat', () => {
   it('says so when a match never became a chat', () => {
     render(
       <ChatScreen
+        onReport={() => undefined}
         live={fakeLive()}
         state={snapshot({ phase: 'ended', why: 'dropped', chat: null })}
       />,
     );
     expect(screen.getByText('It took too long to connect to someone')).toBeTruthy();
   });
+});
+
+describe('the report sheet', () => {
+  const lines = Array.from({ length: 3 }, (_, i) => ({
+    id: i,
+    mine: i === 1,
+    text: `line ${i}`,
+    at: 0,
+  }));
+  const sheet = (props: Partial<Parameters<typeof ReportDialog>[0]> = {}) => {
+    const live = fakeLive();
+    const onOpenChange = vi.fn();
+    render(
+      <ReportDialog
+        open
+        onOpenChange={onOpenChange}
+        live={live}
+        name="Bold Yak"
+        lines={lines}
+        chatting
+        {...props}
+      />,
+    );
+    return { live, onOpenChange };
+  };
+  const submit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Send report' });
+
+  it('needs a reason, shows exactly what will be sent and to whom, and sends it', () => {
+    const { live, onOpenChange } = sheet();
+    expect(submit().disabled).toBe(true);
+    expect(screen.getByText('Send the last 3 messages')).toBeTruthy();
+    expect(screen.getByText(/whoever runs this site/)).toBeTruthy();
+    expect(screen.getByRole('list', { name: 'Messages that will be sent' }).textContent).toBe(
+      'Them: line 0You: line 1Them: line 2',
+    );
+    fireEvent.click(screen.getByRole('radio', { name: 'Threats or harassment' }));
+    fireEvent.click(submit());
+    expect(live.report).toHaveBeenCalledWith('threats', true);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('sends none of the messages when they say so', () => {
+    const { live } = sheet();
+    fireEvent.click(screen.getByRole('switch', { name: 'Send the last 3 messages' }));
+    expect(screen.queryByRole('list')).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Spam or scam' }));
+    fireEvent.click(submit());
+    expect(live.report).toHaveBeenCalledWith('spam', false);
+  });
+
+  it('can report a chat in which nothing was said', () => {
+    const { live } = sheet({ lines: [] });
+    expect(screen.queryByRole('switch')).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Something else' }));
+    fireEvent.click(submit());
+    expect(live.report).toHaveBeenCalledWith('other', false);
+  });
+});
+
+it('keeps Report in reach after the chat has ended, until it is sent', () => {
+  const onReport = vi.fn();
+  const ended = snapshot({ phase: 'ended', why: 'left' });
+  const { rerender } = render(<ChatScreen live={fakeLive()} state={ended} onReport={onReport} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Report' }));
+  expect(onReport).toHaveBeenCalled();
+  rerender(
+    <ChatScreen live={fakeLive()} state={{ ...ended, report: 'sent' }} onReport={onReport} />,
+  );
+  expect(screen.queryByRole('button', { name: 'Report' })).toBeNull();
 });

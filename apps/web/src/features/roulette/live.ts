@@ -497,6 +497,8 @@ export function createLive(options: LiveOptions) {
 
   return {
     snapshot: () => state,
+    /** What a report of `reportable` would send: this browser's copy of its last messages. */
+    reportLines: () => reportLines,
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
       return () => void listeners.delete(listener);
