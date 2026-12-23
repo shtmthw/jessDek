@@ -1,14 +1,14 @@
 import { MockedProvider } from '@apollo/client/testing';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { ROULETTE } from '@/lib/gql';
+import { ROULETTE_ENABLED } from '@/lib/gql';
 import { AuthPage } from './AuthPage';
 
 const page = (enabled: boolean) =>
   render(
     <MockedProvider
       mocks={[
-        { request: { query: ROULETTE }, result: { data: { roulette: { enabled, online: 0 } } } },
+        { request: { query: ROULETTE_ENABLED }, result: { data: { roulette: { enabled } } } },
       ]}
     >
       <MemoryRouter>

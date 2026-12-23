@@ -7,7 +7,7 @@ import { Button, buttonClass } from '@/components/Button';
 import { Field, Input } from '@/components/Input';
 import { Logo } from '@/components/Logo';
 import { Segmented } from '@/components/Segmented';
-import { ME, ROULETTE, SIGN_IN, SIGN_UP } from '@/lib/gql';
+import { ME, ROULETTE_ENABLED, SIGN_IN, SIGN_UP } from '@/lib/gql';
 import { INSECURE_BODY, INSECURE_TITLE, isInsecureContext } from '@/lib/insecure';
 import { prefersReducedMotion } from '@/lib/media';
 import { exit, spring } from '@/lib/motion';
@@ -67,7 +67,7 @@ export function AuthPage() {
   const [signUp, signUpState] = useMutation(SIGN_UP);
   const loading = signInState.loading || signUpState.loading;
   // Roulette needs no account. With it turned off, there is no button.
-  const { data: roulette } = useQuery(ROULETTE);
+  const { data: roulette } = useQuery(ROULETTE_ENABLED);
 
   const set = (key: keyof typeof values) => (e: { target: { value: string } }) => {
     setValues((v) => ({ ...v, [key]: e.target.value }));

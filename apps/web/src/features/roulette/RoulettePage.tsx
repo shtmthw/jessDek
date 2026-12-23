@@ -49,6 +49,8 @@ export function RoulettePage() {
   );
 }
 
+const ASK_EVERY_MS = 15_000;
+
 function Roulette({
   guest,
   online,
@@ -64,10 +66,17 @@ function Roulette({
   const phase = roulette?.state.phase;
   const notice = roulette?.state.notice;
 
-  // The number on the start screen, and whether Roulette is still on after a connection broke.
+  // The number on the start screen, kept true while they look at it, and whether Roulette is still on
+  // after a connection broke. Waiting, the server says both by itself.
+  const ask = useRef(onAskServer);
+  ask.current = onAskServer;
   useEffect(() => {
-    if (phase === 'start') onAskServer();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- when the phase changes, not the callback
+    if (phase !== 'start') return;
+    ask.current();
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') ask.current();
+    }, ASK_EVERY_MS);
+    return () => clearInterval(t);
   }, [phase, notice]);
 
   // Reported, or not: said once, wherever they are by then.

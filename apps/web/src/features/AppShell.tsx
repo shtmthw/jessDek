@@ -39,7 +39,7 @@ import { Logo } from '@/components/Logo';
 import { Wordmark } from '@/components/Wordmark';
 import { cn } from '@/lib/cn';
 import { hasTray } from '@/features/media/trayStore';
-import { CONVERSATIONS, ROULETTE } from '@/lib/gql';
+import { CONVERSATIONS, ROULETTE_ENABLED } from '@/lib/gql';
 import {
   COMPOSER_ID,
   SEARCH_ID,
@@ -322,7 +322,7 @@ export function AppShell() {
   }, [width, paneX]);
 
   const { data } = useQuery(CONVERSATIONS, { fetchPolicy: 'cache-first' });
-  const { data: server } = useQuery(ROULETTE, { fetchPolicy: 'cache-first' });
+  const { data: server } = useQuery(ROULETTE_ENABLED, { fetchPolicy: 'cache-first' });
   // Message requests to you wait under Requests: they aren't chats yet.
   const conversations = useMemo(
     () => data?.conversations.filter((c) => !isIncomingRequest(c)),

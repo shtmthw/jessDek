@@ -470,6 +470,17 @@ describe('reporting', () => {
     expect(a.live.snapshot().report).toBe('none');
   });
 
+  it('opens one connection when Report and Start are pressed at the same moment', async () => {
+    const { a } = await chatting();
+    a.socket().close(1006);
+    await until(a.phase, 'ended');
+    void a.live.report('spam', false);
+    void a.live.next();
+    await until(() => a.live.snapshot().report, 'sent');
+    await until(a.phase, 'waiting');
+    expect(a.sockets).toHaveLength(2);
+  });
+
   it('sends no words when they untick it', async () => {
     const { a } = await chatting();
     a.live.send('private');

@@ -643,6 +643,15 @@ export const ROULETTE: Doc<{ roulette: { enabled: boolean; online: number } }> =
   }
 `;
 
+/** Only whether it runs here, for the ways in: the number of people changes all the time. */
+export const ROULETTE_ENABLED: Doc<{ roulette: { enabled: boolean } }> = gql`
+  query RouletteEnabled {
+    roulette {
+      enabled
+    }
+  }
+`;
+
 /** Lets this browser into Roulette without an account (a cookie for a day). Signs nobody in. */
 export const GUEST_PASS: Doc<{ guestPass: boolean }> = gql`
   mutation GuestPass {

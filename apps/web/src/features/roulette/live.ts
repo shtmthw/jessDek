@@ -136,6 +136,8 @@ export function createLive(options: LiveOptions) {
   };
 
   let ws: WebSocket | null = null;
+  /** A connection on its way, shared by whoever asks meanwhile. */
+  let opening: Promise<void> | null = null;
   /** The match being agreed or chatted in. */
   let current: Current | null = null;
   let session: Awaited<ReturnType<LiveOptions['loadSession']>> | null = null;
@@ -175,8 +177,13 @@ export function createLive(options: LiveOptions) {
   // ---- the connection ----
 
   /** An open connection, made if there is none. Rejects when it can't be. */
-  async function connection(): Promise<WebSocket> {
-    if (ws?.readyState === 1) return ws;
+  function connection(): Promise<void> {
+    if (ws?.readyState === 1) return Promise.resolve();
+    opening ??= connect().finally(() => (opening = null));
+    return opening;
+  }
+
+  async function connect(): Promise<void> {
     await options.admit();
     if (destroyed) throw new Error('gone');
     const socket = options.connect();
@@ -188,7 +195,7 @@ export function createLive(options: LiveOptions) {
       else current?.match.receive(e.data);
     };
     return new Promise((resolve, reject) => {
-      socket.onopen = () => resolve(socket);
+      socket.onopen = () => resolve();
       socket.onclose = (e) => {
         reject(new Error('closed'));
         if (ws === socket) onClosed(e.code);
