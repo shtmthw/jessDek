@@ -745,13 +745,15 @@ The rules:
   info `jessdek/v1/roulette-address`), because a plain hash of an IPv4 address can be reversed by trying
   them all. IPv6 is cut to its first 64 bits first. Rotating the pepper (docs/self-hosting) changes the
   key, so address bans from before it stop matching.
-- **As built (2026-12-23; no screens yet, and `ROULETTE_ENABLED` is off):** the match's encryption is
+- **As built (2026-12-23; `ROULETTE_ENABLED` is off by default):** the match's encryption is
   `apps/web/src/features/roulette/session.ts`, the browser's connection `live.ts`, the secret picks
-  `games/table.ts`. On the server: `roulette.ts` (the socket), `services/rouletteQueue.ts`,
+  `games/table.ts`; the page loads them when Start is pressed. On the server: `roulette.ts` (the socket), `services/rouletteQueue.ts`,
   `services/guests.ts`, `services/reports.ts` and `address.ts`.
 - **Tests:** `session.attacks.test.ts` (the server as the attacker: altered, replayed, reordered,
   dropped, reflected and moved frames, a bent handshake, another version; the unsigned handshake's
   man in the middle *succeeds* there, marked KNOWN GAP), `games/table.attacks.test.ts` (copied, changed
   and withheld picks), and the server's `guests.attacks.test.ts` (every operation in the schema with only
   a guest pass; a pass as a session and the reverse), `roulette.attacks.test.ts` and
-  `reports.attacks.test.ts`. The "Roulette" canaries **haven't been run yet**.
+  `reports.attacks.test.ts`. In real browsers (Chromium and Firefox), `e2e/tests/roulette.spec.ts`, and
+  `plaintext.spec.ts` searches the whole database and both sockets for a string said in Roulette and finds
+  it only once it is reported. The "Roulette" canaries **haven't been run yet**.

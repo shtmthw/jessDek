@@ -8,7 +8,7 @@ What jessDek protects, and how. The full detail is in [CRYPTO.md](../planning/CR
 
 - **Passwords** are hashed with argon2id and then encrypted under a key kept outside the database (a *pepper*), so a copy of the database alone can't be cracked. Hosting it? Back the pepper up: see [Self-hosting](../self-hosting/README.md#secrets-the-pepper-and-the-session-secret).
 - **Sessions** live in an `httpOnly`, `SameSite=Lax` cookie that names a session the server keeps. A session ends after 30 days without use, when you sign out, or when its device is removed, and ending it works from the server: a copied cookie stops working and the browser's open connections close.
-- **Limits.** Sign-ins and sign-ups are rate limited, every input is validated, and every operation checks that you're a member of the chat it touches.
+- **Limits.** Sign-ins, sign-ups and guest passes are rate limited, every input is validated, and every operation checks that you're a member of the chat it touches.
 
 ## Devices you trust
 
@@ -39,6 +39,34 @@ The honest limits:
   new device checks each key against the commitment its original sender signed. With a single
   browser and a sign-out there is no other device to help, so a new sign-in then reads only from the
   epoch that first includes it ([CRYPTO.md](../planning/CRYPTO.md) §3, step 11).
+
+## Roulette
+
+[Roulette](../features/README.md#roulette) pairs two strangers for one live chat. It is off unless
+whoever runs the server turns it on.
+
+- **Encrypted end to end, with a key per match.** The two browsers agree a fresh key with ML-KEM-1024
+  and P-384, and seal every message and game move with AES-256-GCM. The key and the messages exist only
+  in the two open pages and go when the chat ends. The server passes the frames on without storing
+  or logging them.
+- **Nobody checks for a server in the middle.** This is weaker than the rest of jessDek, on purpose.
+  Signing the handshake would show a stranger the long-lived key a member's contacts see, and guests
+  have no key at all, so it isn't signed. A malicious server could therefore sit between two strangers
+  and read the chat, and neither would see a sign of it. Don't say anything in Roulette that you
+  wouldn't want the person running the server to be able to read.
+- **Strangers don't learn who you are.** Each match gives both people a new random name. Your
+  username, display name, card and account id are never sent. Your avatar is, so an unusual one could be
+  recognised.
+- **Guests have no account.** A guest is a signed cookie that lasts a day. It opens Roulette and
+  nothing else.
+- **Reports are the one place the server holds what someone wrote.** Reporting a chat can include the
+  reporter's own copy of its last 20 messages. Whoever runs the server can read them, nothing proves
+  they are genuine, and they are deleted after 30 days. Three independent reports in a day keep
+  someone out for 24 hours, and a second time within 30 days for a week.
+- **Internet addresses** in reports and bans are kept only as a keyed hash (HMAC-SHA-384), never in the
+  clear.
+- **What the server still sees:** who was paired with whom, when, and each frame's time and size rounded
+  up to 256-byte steps. Not the words, and not whether a game is being played.
 
 ## Who can reach you
 

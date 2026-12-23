@@ -6,6 +6,7 @@ Everything jessDek does. To run your own, see [Self-hosting](../self-hosting/REA
 
 - [Chats](#chats)
 - [Discover: the card deck](#discover-the-card-deck)
+- [Roulette](#roulette)
 - [Message requests and group invites](#message-requests-and-group-invites)
 - [Photos and videos](#photos-and-videos)
 - [Devices you trust](#devices-you-trust)
@@ -48,6 +49,25 @@ The **compass** next to New chat opens **Discover**: a deck of cards from everyo
 - **Full quality or Light.** Every card is drawn in full by default: stickers, patterns, finishes and shadows. **Light** draws simpler cards (the same colours, avatar and text) with snappier motion, which is much easier on older phones and laptops. Switch it with the feather button in the deck's header or in **Settings → Discover**. It's kept per device, and a card you open is always shown in full.
 
 Cards load lazily from both ends of the deck: five each side to start, then five more whenever a side runs low, with at most ten kept each side. Decks of up to 21 people arrive in one go. Someone who blocks you while their card is already loaded drops out of the deck when you open it. The rules are in [CARD_LOADING.md](../planning/CARD_LOADING.md) and [DECK_QUALITY_PLAN.md](../planning/DECK_QUALITY_PLAN.md).
+
+## Roulette
+
+The **dice** next to the compass open **Roulette**: a live chat with whoever else is waiting at that moment. It works without an account too, from **Try Roulette** on the sign-in page. It is only there if whoever runs the server [turned it on](../self-hosting/README.md#roulette).
+
+- **Start.** Tick that you're 18 or over and press Start. The next person to wait is matched with you at once, and a chime plays. If it's quiet, it says so, with the real number of people there. Keep the tab in view: one in the background for a minute stops waiting.
+- **A stranger, and only that.** You both get a new random name, such as "Sunny Otter", for every chat. They see your avatar, never your username or card. Guests get a random avatar and can roll another.
+- **Text and games only.** Messages of up to 500 characters. No photos or videos, and links aren't clickable.
+- **Next** ends the chat and finds someone else, and `Esc` twice leaves. The two of you aren't matched again for five minutes. If they leave, you can still read the chat until you move on.
+- **Nothing is kept.** The chat is [encrypted between the two browsers](../security/README.md#roulette) and gone when you move on. There is no way to stay in touch afterwards.
+- **Report** is in the header, and stays for ten minutes after a chat ends. You choose a reason and whether to send your copy of the last messages. Reporting ends the chat, and the other person only sees that you left. People you blocked, or who blocked you, are never matched with you.
+
+**Play** (the gamepad in the message box) invites them to a game, on a board above the chat:
+
+- **This or that.** Ten quick questions, both answered in secret. See how many you share.
+- **Rock paper scissors.** Pick in secret, first to three.
+- **Four in a row.** Take turns dropping pieces on a 7 by 6 board.
+
+Neither side can peek at a secret pick or change one: each browser commits to its pick before either is shown, and checks every move the other makes.
 
 ## Message requests and group invites
 

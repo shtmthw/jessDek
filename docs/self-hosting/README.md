@@ -61,8 +61,11 @@ Set these in `.env` next to `docker-compose.yml`.
 | `POSTGRES_PASSWORD`  | `realtime`  | Database password                                                                                                                                              |
 | `PASSWORD_PEPPER`    | _(generated)_ | 64 hex characters (`openssl rand -hex 32`). Encrypts every stored password hash (argon2id, then AES-256-GCM), so a copy of the database alone can't be cracked. If unset, the Docker image generates one into the `jessdek_secrets` volume. `PASSWORD_PEPPER_FILE` reads it from a file instead. Keep it out of the database's backups' location, but back it up: changing or losing it locks everyone out |
 | `PASSWORD_PEPPER_PREVIOUS` | _(none)_ | Peppers being rotated out, comma-separated. At startup every password hash sealed under one of them is re-sealed under `PASSWORD_PEPPER`; remove it after that start. See [Rotating the pepper](#rotating-the-pepper) |
-| `TRUST_PROXY`        | private and loopback | Which hops may report the client's address in `X-Forwarded-For` (used by the sign-in and sign-up limits): `true`, `false`, a hop count, or addresses and CIDRs. The default trusts a reverse proxy on the same machine or network. Use `false` if clients reach the app directly but appear with private addresses (Docker Desktop); never `true` on the open internet, or anyone can dodge the limits |
+| `TRUST_PROXY`        | private and loopback | Which hops may report the client's address in `X-Forwarded-For` (used by the sign-in, sign-up and Roulette limits): `true`, `false`, a hop count, or addresses and CIDRs. The default trusts a reverse proxy on the same machine or network. Use `false` if clients reach the app directly but appear with private addresses (Docker Desktop); never `true` on the open internet, or anyone can dodge the limits |
 | `SIGNUPS_PER_HOUR`   | `20`        | New accounts per address per hour                                                                                                                              |
+| `ROULETTE_ENABLED`   | `false`     | Turns [Roulette](#roulette) on. Also its off switch |
+| `GUESTS_PER_HOUR`    | `60`        | New Roulette guests per address per hour |
+| `ROULETTE_MAX`       | `500`       | People in Roulette at once; more are told it's full |
 | `COOKIE_SECURE`      | `false`     | Set to `true` when serving over HTTPS so cookies are marked `Secure`                                                                                           |
 | `MEDIA_ENABLED`      | `true`      | Turns photos and videos on or off                                                                                                                              |
 | `MEDIA_RELAY`        | `true`      | Lets the server pass media between two devices (in memory, nothing kept) when they can't connect directly                                                      |
@@ -70,9 +73,29 @@ Set these in `.env` next to `docker-compose.yml`.
 | `MEDIA_MAX_VIDEO_MB` | `100`       | Largest video                                                                                                                                                  |
 | `ICE_SERVERS`        | public STUN | JSON list of STUN/TURN servers for direct connections, e.g. `[{"urls":"turn:turn.example.com","username":"u","credential":"p"}]`. `[]` means same-network only |
 
+## Roulette
+
+[Roulette](../features/README.md#roulette) pairs strangers, guests without an account included, for live chats. It is off by default. To turn it on, set `ROULETTE_ENABLED=true` in `.env` and run `docker compose up -d`. Setting it back to `false` turns it off for everyone.
+
+**Turn it on only if someone will read the reports.** The chats are end-to-end encrypted, so the server can't filter them, and reports are the only way to learn of abuse. Three independent reports in a day keep someone out for 24 hours by themselves (a week the second time within 30 days). The rest is up to you:
+
+```bash
+docker compose exec app node dist/cli/reports.js list              # the newest reports
+docker compose exec app node dist/cli/reports.js show <report id>  # one report, with the messages sent along
+docker compose exec app node dist/cli/reports.js delete <report id>
+docker compose exec app node dist/cli/reports.js ban <key> [hours] [reason]
+docker compose exec app node dist/cli/reports.js unban <key>
+```
+
+`show` prints the keys to ban by: `u:` for an account, `g:` for a guest's pass and `a:` for an address, which only stops guests. A ban counts from the person's next match. The messages in a report are the reporter's own copy, so read them as a claim. The server logs one line for each report, without its text, and deletes reports after 30 days.
+
+- **Get the address right.** Limits and bans on guests go by address. Behind a proxy or tunnel that isn't on a private or loopback address, set `TRUST_PROXY`, or everyone counts as one.
+- **Rotating the pepper** also changes how addresses are hashed, so bans on an address stop applying.
+- **Before you advertise it,** check which rules apply to you. The UK's online safety rules, for one, can cover a chat service run by one person: Ofcom has a [regulation checker](https://www.ofcom.org.uk/os-toolkit/regulation-checker/regulation-checker). The 18+ box is a claim, not proof.
+
 ## Behind a reverse proxy
 
-If you put jessDek behind Caddy, nginx or Traefik, the proxy must forward WebSocket upgrades on `/graphql` **and `/media-relay`**, and preserve the `Host` header. Serve it over HTTPS and set `COOKIE_SECURE=true`. Plain HTTP is insecure: the page's own code arrives unauthenticated, so anyone on the path can swap in code that reads everything, and encryption only stops passive recording. jessDek still works over plain HTTP, but it says so: a warning shows above the sign-in form and a banner stays across the top of the app on every plain-HTTP page (not on `localhost`).
+If you put jessDek behind Caddy, nginx or Traefik, the proxy must forward WebSocket upgrades on `/graphql`, `/media-relay` **and `/roulette-live`**, and preserve the `Host` header. Serve it over HTTPS and set `COOKIE_SECURE=true`. Plain HTTP is insecure: the page's own code arrives unauthenticated, so anyone on the path can swap in code that reads everything, and encryption only stops passive recording. jessDek still works over plain HTTP, but it says so: a warning shows above the sign-in form and a banner stays across the top of the app on every plain-HTTP page (not on `localhost`).
 
 Photos and videos are encrypted by the browsers themselves whatever the proxy does (see [Security and privacy](../security/README.md)). Everything else (messages, sign-ins) is protected by the proxy's TLS. To keep that safe from a quantum computer decrypting recorded traffic later, the proxy should offer the hybrid key exchange `X25519MLKEM768`, which current browsers already use. Caddy 2.10+ does by default, and so does nginx built against OpenSSL 3.5+. To check (with OpenSSL 3.5+ on your machine): `openssl s_client -groups X25519MLKEM768 -connect your.host:443 </dev/null`. It should connect and report `Negotiated TLS1.3 group: X25519MLKEM768`.
 

@@ -11,6 +11,7 @@ flowchart LR
   end
   S --> P[(PostgreSQL)]
   B <-. "photos and videos: WebRTC, or the in-memory relay" .-> B2[Another browser]
+  B <-. "Roulette: sealed frames through /roulette-live" .-> B2
 ```
 
 - **One conversation model.** Direct messages and groups are both conversations with members. Each direct-message pair has a unique key, so two people can never end up with two separate chats. A message request is a direct chat with a state (pending or declined), and the single message is enforced with an atomic claim, so two sends at once can't both get through. Group invites live in their own table, so someone who hasn't joined is never a member and can't see or hear anything from the group.
@@ -21,7 +22,9 @@ flowchart LR
 - **Pulled from whoever has it.** A device asks which online members of the chat have a file, and the first to answer sends it, so group media stays available after the sender goes offline. With nothing stored on the server, a photo can only be downloaded while someone who has it is online. The app says so ("Waiting for Alice to come online") and fills in by itself when they return. If it's waiting on a device you haven't approved, it says that instead. Photos are re-encoded before sending, which removes location data; videos are sent as they are.
 - **Drawn, not uploaded.** Avatars, cards and chat themes are small JSON recipes (at most 1 KiB, 4 KiB and 512 bytes). The server checks each one against a schema before storing it, and the browser draws it as SVG, so there are no image uploads and a change reaches everyone straight away.
 - **The deck is a circle, not a shuffle.** The match filter (someone else who shares an interest, with no block either way) is written once and used by every deck query. Only the starting card is random. From there the deck walks the matches in id order, a page at a time in each direction, and wraps at the end, so nothing is ordered at random and going round brings you back to the start. The full rules are in [CARD_LOADING.md](../planning/CARD_LOADING.md).
-- **Presence** is tracked in memory by counting each user's open sockets. This works for a single instance; running several instances behind a load balancer is not supported.
+- **Roulette is one socket of its own.** `/roulette-live` takes a session or a guest pass, keeps the line of waiting people in memory, and passes binary frames between the two in a pair without reading them. It isn't GraphQL, so guests never get a GraphQL connection, the frames stay in order (their encryption counts them), and being in Roulette doesn't make a member look online. The handshake doubles as the ready check: its three frames must pass within 8 seconds, or the silent side is dropped and the other goes back to the front. A guest is a signed cookie rather than a user row, so every resolver treats one as signed out, and a test calls everything in the schema to keep it that way.
+- **Minigames run in the two browsers.** Each game is a pure function both sides run on every move, so they always agree or the game stops. Secret picks are committed as a hash first and revealed once both hashes are in. The server is never told a game is being played. Adding one is a folder in `apps/web/src/features/roulette/games` and an entry in its registry.
+- **Presence** is tracked in memory by counting each user's open sockets. This works for a single instance, as do the relay and Roulette; running several instances behind a load balancer is not supported.
 
 ## Stack
 

@@ -23,9 +23,10 @@
 - **Devices you approve.** Each browser you sign in on gets its own post-quantum device keys. New devices are held back until the people you chat with approve them (compare the short code first if you like), and you can review or remove your own in **Settings → Your devices**. A new device reads older history only with help from another signed-in device of the same account, and checks every recovered key against the commitment its original sender signed.
 - **Photos and videos, device to device.** Sent straight between browsers over a post-quantum handshake signed by both devices, and never stored on the server.
 - **Meet people.** **Discover** deals a deck of cards from people who share an interest with you, and suggests a first line to say hi.
+- **Roulette.** A live, encrypted chat with a stranger, with three minigames to break the ice. You both get a random name, and it needs no account. Whoever runs the server turns it on.
 - **Nobody arrives uninvited.** A new chat starts as a message request you accept or decline, and groups invite people instead of adding them.
 - **Make it yours.** Dress up a cartoon avatar, design a card anyone can open at `/@username`, and give every chat its own theme.
-- **Yours to host.** One Docker image plus PostgreSQL. The server holds no message content: it sees only metadata such as who is in each chat, who sent to which chat and when, message sizes and reply links.
+- **Yours to host.** One Docker image plus PostgreSQL. The server holds no message content: it sees only metadata such as who is in each chat, who sent to which chat and when, message sizes and reply links. The one exception is what someone chooses to send along when they report a Roulette chat, which is deleted after 30 days.
 
 ## A look around
 

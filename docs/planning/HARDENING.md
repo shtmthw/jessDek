@@ -48,6 +48,14 @@ out either; it just made a new key, and its contacts had to approve it again.
   doesn't say which accounts exist. The dummy hash is made at startup (`preparePasswordCheck`), not
   on the first such sign-in, which would otherwise take twice as long.
 - **Sign-up:** `SIGNUPS_PER_HOUR` per address (default 20). Each runs argon2id.
+- **WebSockets see the same address** (2026-12-23). They used the socket's own, which behind a proxy or
+  tunnel is the proxy's for everyone, so sign-in attempts over the GraphQL socket all counted against
+  one address. `clientAddress` (`apps/server/src/address.ts`) reads `X-Forwarded-For` under the same
+  `TRUST_PROXY` rule as `req.ip`.
+- **Roulette** (`apps/server/src/roulette.ts`, CRYPTO.md §5): 60 guest passes per address an hour and 50
+  guest sockets at once, an IPv6 address counting as its first 64 bits; 40 frames per 10 seconds of at
+  most 2 KiB each, 20 matches and 60 messages to the server a minute per person; a receiver that
+  leaves 256 KiB unread is cut off.
 - **Pepper rotation:** `PASSWORD_PEPPER_PREVIOUS` (docs/self-hosting/README.md, "Rotating the pepper").
   `resealPasswordHashes` re-seals at startup; an old pepper never opens a hash at sign-in, and a
   damaged value under it is left alone with a warning instead of stopping the server.
