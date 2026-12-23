@@ -11,7 +11,7 @@
 | Job | Algorithm | In `pqc.ts` |
 | --- | --- | --- |
 | Key exchange | **ML-KEM-1024** (FIPS 203, CNSA 2.0) **+ ECDH P-384** (CNSA 1.0), as the CFRG's MLKEM1024-P384 hybrid; breaking it takes breaking both | `kem` |
-| Key derivation | **HKDF-SHA-384** (RFC 5869), separated by job: `kdf(context, secret, extra)` with the info `jessdek/v1/<context>` ‖ 0x00 ‖ `extra`, where the context is `'media'` or `'message'` | `kdf`, `transcriptHash` |
+| Key derivation | **HKDF-SHA-384** (RFC 5869), separated by job: `kdf(context, secret, extra)` with the info `jessdek/v1/<context>` ‖ 0x00 ‖ `extra`, where the context is `'media'`, `'message'` or `'roulette'` (§5) | `kdf`, `transcriptHash` |
 | Encryption | **AES-256-GCM** (WebCrypto; the same cipher in JavaScript on plain-HTTP pages). Messages go through `messageCipher`, which refuses to work without the AAD that `messageAad` builds (§3) | `aes256gcm`, `messageCipher`, `messageAad` |
 | Hashing | **SHA-384** (file hashes; `digest.ts` below) | `fileHash`, re-exported from `lib/digest.ts` |
 | Signatures | **ML-DSA-87** (FIPS 204, CNSA 2.0): each device's key ([CNSA_PLAN.md](CNSA_PLAN.md) phase C1), separated by job like `kdf` (the FIPS 204 context string is `jessdek/v1/<context>`, where the context is `'media'`, `'message'` or `'kem-key'`) | `sign` |
@@ -114,7 +114,9 @@ Algorithms"), MDN's browser-compatibility tables for SubtleCrypto, Firefox relea
 standards-positions #641, and the WICG repository above. **Checked 2026-12-16:** Chromium ships
 ML-KEM-768/1024 and ML-DSA-44/65/87 in WebCrypto (stable since Chrome 155); Firefox 157 has ML-KEM
 only, behind `dom.webcrypto.encapsulation.enabled` (off by default), and no ML-DSA in Firefox 162 or
-163. The condition (Chromium and Firefox) is still unmet.
+163. The condition (Chromium and Firefox) is still unmet. **Checked 2026-12-23** (before Roulette):
+unchanged. No Firefox release note mentions ML-DSA in WebCrypto, and its ML-KEM is still on by default
+only in Nightly.
 
 ### Device keys
 
@@ -171,6 +173,9 @@ only, behind `dom.webcrypto.encapsulation.enabled` (off by default), and no ML-D
 | Photo and video transfers, direct (WebRTC) and through the relay | The suite: a fresh key per transfer, bound to its handshake, every frame sealed, the handshake signed by both devices' ML-DSA-87 keys (`apps/web/src/features/media/secure.ts`) | Yes | Partly: ML-KEM-1024, ML-DSA-87, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the key exchange is CNSA 1.0, kept on purpose |
 | Device keys | **ML-DSA-87**, one per signed-in browser (`apps/web/src/features/devices`), and an **MLKEM1024-P384** KEM key signed by it; public keys and that signature on the server (`Device`) | Yes | Partly: ML-DSA-87 and ML-KEM-1024 are; the KEM key's P-384 half is CNSA 1.0, as in the media handshake |
 | Chat messages | The suite, on **epoch keys**: one key per user per chat, sealed to each recipient device with **ML-KEM-1024 + P-384** (`kdf('message', …)`); every message and reaction sealed with **AES-256-GCM** under a per-message key and its AAD, and signed by the sending device with **ML-DSA-87** (`apps/web/src/features/messages/`) | Yes | Partly: ML-KEM-1024, ML-DSA-87, HKDF-SHA-384, AES-256-GCM and SHA-384 are; the P-384 half of the KEM is CNSA 1.0, kept on purpose |
+| Roulette chats (text and game moves between two strangers, §5) | The suite: a fresh **ML-KEM-1024 + P-384** key per match, `kdf('roulette', …)` bound to the match and the whole handshake, every frame sealed with **AES-256-GCM** and its AAD. **Not signed**, on purpose (§5) | Yes | Partly: as for transfers, the P-384 half is CNSA 1.0 |
+| Roulette guest passes | HMAC-SHA-256 with `JWT_SECRET`, like the session cookie, for the audience `jessdek-guest`; neither token is accepted as the other (§5) | Yes (128-bit against Grover's algorithm) | No, for the same reason as session cookies |
+| Internet addresses in Roulette reports and bans | **HMAC-SHA-384** under a key derived from the pepper with HKDF-SHA-384 and its own label, never the address itself (§5) | Yes | Yes |
 | File hashes (integrity of photos and videos) | **SHA-384** for every new file (`apps/web/src/lib/digest.ts`). Files sent before keep their SHA-256 hash: the server never had the bytes, so it can't re-hash them. A digest is lowercase hex, and its length says which algorithm made it: 96 characters is SHA-384, 64 is SHA-256 (`digestAlgorithm`). The server accepts only 96 on a new upload, and receivers check each file with its own algorithm | Yes (SHA-256 keeps 128-bit security even against quantum search) | Yes for new files. Files sent before still use SHA-256 |
 | Session cookies | HMAC-SHA-256 with a `JWT_SECRET` of at least 32 characters, naming a server-side session (a random UUID) that must still be live ([HARDENING.md](HARDENING.md) §1). The Docker image generates the secret (256 random bits, kept in the `jessdek_secrets` volume). Only the length is checked, not the randomness, so a hand-made secret should come from `openssl rand -hex 32`; the placeholder in `.env.example` is refused | Yes (128-bit against Grover's algorithm) | No, on purpose: HMAC-SHA-384 would add no real security here, because the key's length is what limits it |
 | Passwords | Two layers (`apps/server/src/auth.ts`): **argon2id**, then the hash is encrypted with **AES-256-GCM** under a *pepper*, a key kept outside the database (`PASSWORD_PEPPER`, or a file; the Docker image keeps it in its own volume). The account id is bound in as associated data. A stolen database alone can't be cracked: every guess needs the pepper first. Older hashes are sealed at startup; a bare argon2id hash is never accepted, and the server won't start if hashes were sealed under another pepper. The pepper can be rotated (`PASSWORD_PEPPER_PREVIOUS`: hashes move to the new one at startup, and the old one never opens a hash at sign-in) | Yes: both layers are symmetric (Grover halves AES-256 to 128 bits) | argon2id isn't covered by CNSA 2.0 (its approved alternative, PBKDF2, is weaker against cracking on graphics cards, so argon2id stays); AES-256 is |
@@ -527,8 +532,8 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
     The schema, the live database and `prisma/seed.ts` hold content only as sealed bytes (routing
     data — ids, senders, times, the reply link, the sending device, the epoch — stays in the clear).
     Server code reads no message text: chat-list and request previews are built in the browser by
-    opening the newest message (`open.ts`), there is no report feature that sends a message's text,
-    and request bodies are never logged (production disables request logging; nothing logs a body).
+    opening the newest message (`open.ts`), there is no report feature that sends a message's text
+    (Roulette has one since, for its own chats only: §5), and request bodies are never logged (production disables request logging; nothing logs a body).
     An audit of every table, column, resolver, subscription payload, preview path and the media
     relay found no plaintext, and `api.test.ts` ("never stores media bytes") lists every `Bytes`
     column by name so a new one fails the test.
@@ -623,6 +628,12 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
 
 ## 4. Known limits
 
+- **Roulette has no check against a server in the middle.** Its handshake is unsigned (§5), so a
+  malicious server could run one handshake with each of two strangers and read, or change, everything
+  they say. Neither would see a sign of it. Elsewhere jessDek has this gap only the first time two
+  people see each other's devices, and there they can compare codes; in Roulette there is nothing to
+  compare. An honest server, or anyone recording the traffic (now or with a quantum computer later),
+  can read nothing.
 - **A removed device's seed, with a dishonest server, can still pass off backdated content.** A
   removed device's key stays good for its history (`historyKeyFor`), so a contact's old messages
   keep verifying after they sign out. To stop its seed being used for new content, each browser
@@ -675,3 +686,72 @@ Message encryption is a separate piece of work. Whoever builds it must follow th
   JavaScript would pass whatever the code did. WebCrypto's AES-GCM is the browser's native code; the
   noble libraries aim for constant-time algorithms but say themselves that JavaScript can't promise
   it.
+
+## 5. Roulette: a key per match, unsigned
+
+Roulette pairs two strangers for one live chat. It is a third job beside
+media and messages, with its own rules. Where it departs from §3, that is a decision, not an oversight:
+
+- **Decision (the user's, 2026-12-23): the handshake is not signed.** §3 says every message is signed by
+  a device key. Guests have none, and a member's signature would hand a stranger that member's long-lived
+  public key, the same one their contacts see, which could later be tied to their account. A throwaway
+  signing key per match was rejected: nobody could tell whose it is, so it would stop nothing. The cost is
+  the first known limit in §4.
+- **Decision (the user's, 2026-12-23): the nonce is a counter.** §3 bans counters for messages because
+  several devices share a message key and can't share a count. A Roulette key is held by exactly two
+  browsers, is made for one match and never stored, and each side counts in its own direction, so no
+  (key, nonce) pair can repeat. It is the media pattern (§1).
+
+The rules:
+
+- **Same suite, own context.** `kem`, `kdf('roulette', …)` (never `'media'` or `'message'`),
+  `transcriptHash`, `messageCipher` (so nothing can be sealed without AAD) and `encodeFields`, all from
+  `apps/web/src/lib/pqc.ts`. `'roulette'` is not a signing context: nothing in Roulette is signed.
+- **Handshake (version 1).** Seat a is whoever waited longer.
+  - a → b: HELLO, `0x01 ‖ version ‖ KEM public key` (1667 bytes), from a key pair made for this match.
+  - b → a: ACCEPT, `0x02 ‖ version ‖ KEM ciphertext` (1667 bytes).
+  - Both: the key is `kdf('roulette', shared secret, SHA-384(binding ‖ HELLO ‖ ACCEPT))`, with the binding
+    `encodeFields('jessdek/v1/roulette', match id)` and both frames whole.
+  - a → b: one sealed `ready` frame. If it opens, b knows both hold the same key; a knows it from the
+    first frame b seals.
+- **Its own version number** (`ROULETTE_VERSION`), starting at 1. Bump it on any change to the frames, the
+  payload or the key derivation; never reset or reuse a number, and never touch the media
+  `HANDSHAKE_VERSION` for it. The first two bytes, tag ‖ version, keep their meaning in every version: b
+  answers another version's HELLO with the 2-byte notice ACCEPT ‖ its version, both sides give up, and the
+  side with the lower number is asked to reload. As in §1, the notice proves nothing and grants nothing.
+- **Frames.** After the handshake every frame is `messageCipher` under the match's key. The nonce is the
+  sender's seat (1 for a, 2 for b), three zero bytes and a 64-bit counter from 0. The AAD is
+  `encodeFields('jessdek/v1/roulette-frame', match id, sender's seat, counter)`. Neither is sent: the
+  receiver builds both from what it expects next, so a frame that was altered, replayed, reordered,
+  dropped, sent back to its sender or moved to another match doesn't open, and the chat ends there.
+- **Payload.** `encodePadded([kind, body])` (§3, step 4), where the kind is `ready`, `text`, `typing` or
+  `game`: at most 1536 bytes, in 256-byte steps. The receiver treats what opens as untrusted input: a
+  known kind, text of 1 to 500 characters (UTF-16 units), shown as plain text and never as a link.
+- **Minigames** hide simultaneous picks with a commitment: SHA-384 of
+  `encodeFields('jessdek/v1/roulette-commit', match id, game id, round, seat, pick, salt)` with 32 random
+  bytes of salt, revealed only once both commitments are in. The seat is inside so a copied commitment
+  can't be opened as one's own.
+- **Nothing is kept.** The key pair, the key and the messages live in the page's memory and go when the
+  chat ends. The server forwards frames without reading, logging or storing them.
+- **What the server sees:** who was paired with whom (account or guest pass, and address), when, and each
+  frame's time and size in 256-byte steps. Not the text, not that a game is being played.
+- **The one exception is a report.** Someone who reports a chat may attach their own copy of its last 20
+  messages. It is sent in the clear, on purpose, for whoever runs the site to read; it is deleted after
+  30 days; and nothing proves it is genuine. It is the only message text the server ever holds.
+- **Guest passes** are a JWT (HMAC-SHA-256, `JWT_SECRET`) holding a random guest id, for the audience
+  `jessdek-guest`, for 24 hours. They have no `sub` or `sid`, so `readSession` refuses them, and the
+  guest reader refuses any token without the audience, so neither works as the other.
+- **Addresses** in reports and bans are HMAC-SHA-384 under a key derived from the pepper (HKDF-SHA-384,
+  info `jessdek/v1/roulette-address`), because a plain hash of an IPv4 address can be reversed by trying
+  them all. IPv6 is cut to its first 64 bits first. Rotating the pepper (docs/self-hosting) changes the
+  key, so address bans from before it stop matching.
+- **As built (2026-12-23; no screens yet, and `ROULETTE_ENABLED` is off):** the match's encryption is
+  `apps/web/src/features/roulette/session.ts`, the browser's connection `live.ts`, the secret picks
+  `games/table.ts`. On the server: `roulette.ts` (the socket), `services/rouletteQueue.ts`,
+  `services/guests.ts`, `services/reports.ts` and `address.ts`.
+- **Tests:** `session.attacks.test.ts` (the server as the attacker: altered, replayed, reordered,
+  dropped, reflected and moved frames, a bent handshake, another version; the unsigned handshake's
+  man in the middle *succeeds* there, marked KNOWN GAP), `games/table.attacks.test.ts` (copied, changed
+  and withheld picks), and the server's `guests.attacks.test.ts` (every operation in the schema with only
+  a guest pass; a pass as a session and the reverse), `roulette.attacks.test.ts` and
+  `reports.attacks.test.ts`. The "Roulette" canaries **haven't been run yet**.
